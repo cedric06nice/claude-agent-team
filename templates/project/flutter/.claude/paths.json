@@ -1,0 +1,18 @@
+{
+  "stack": "flutter",
+  "src": ["lib/*"],
+  "test": ["test/*", "integration_test/*"],
+  "deps": ["pubspec.yaml", "pubspec.lock"],
+  "docs": ["README.md", "docs/*"],
+  "version": ["pubspec.yaml"],
+  "notes": ["CHANGELOG.md", "fastlane/metadata/*"],
+  "coverage_min": 75,
+  "commands": {
+    "test": "flutter test",
+    "coverage": "flutter test --coverage",
+    "lint": "flutter analyze",
+    "format": "dart format lib test",
+    "format_check": "dart format --output=none --set-exit-if-changed lib test",
+    "deps_add": "flutter pub add"
+  }
+}

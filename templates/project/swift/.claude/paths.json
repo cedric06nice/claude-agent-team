@@ -1,0 +1,17 @@
+{
+  "stack": "swift",
+  "src": ["MyApp/*"],
+  "test": ["MyAppTests/*", "MyAppUITests/*"],
+  "deps": [],
+  "docs": ["README.md", "docs/*"],
+  "version": ["MyApp.xcodeproj/project.pbxproj"],
+  "notes": ["CHANGELOG.md", "fastlane/metadata/*"],
+  "coverage_min": 75,
+  "commands": {
+    "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -quiet",
+    "coverage_report": "xcrun xccov view --report --only-targets",
+    "lint": "swiftlint lint --strict",
+    "format": "swift format --in-place --recursive MyApp MyAppTests",
+    "format_check": "swift format lint --strict --recursive MyApp MyAppTests"
+  }
+}

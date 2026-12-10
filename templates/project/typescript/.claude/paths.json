@@ -1,0 +1,18 @@
+{
+  "stack": "typescript",
+  "src": ["src/*"],
+  "test": ["test/*", "src/*.test.ts"],
+  "deps": ["package.json", "bun.lock", "bun.lockb"],
+  "docs": ["README.md", "docs/*"],
+  "version": ["package.json"],
+  "notes": ["CHANGELOG.md"],
+  "coverage_min": 75,
+  "commands": {
+    "test": "bun test",
+    "coverage": "bun test --coverage",
+    "lint": "bunx tsc --noEmit",
+    "format": "bunx biome format --write src test",
+    "format_check": "bunx biome check src test",
+    "deps_add": "bun add"
+  }
+}

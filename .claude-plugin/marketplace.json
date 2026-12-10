@@ -1,0 +1,12 @@
+{
+  "name": "cedric06nice-tools",
+  "description": "Cédric's Claude Code plugins",
+  "owner": { "name": "Cédric", "url": "https://github.com/cedric06nice" },
+  "plugins": [
+    {
+      "name": "tdd-team",
+      "source": "./plugins/tdd-team",
+      "description": "Orchestrated TDD agent team: Clean Architecture by feature, separate test and code agents, least-privilege guard hook, derived versioning."
+    }
+  ]
+}
