@@ -1,7 +1,7 @@
 {
   "name": "cedric06nice-tools",
-  "description": "Cédric's Claude Code plugins",
-  "owner": { "name": "Cédric", "url": "https://github.com/cedric06nice" },
+  "description": "Cedric's Claude Code plugins",
+  "owner": { "name": "Cedric", "url": "https://github.com/cedric06nice" },
   "plugins": [
     {
       "name": "tdd-team",
