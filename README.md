@@ -27,8 +27,6 @@ claude-agent-team/
 /plugin install tdd-team --marketplace cedric06nice/claude-agent-team
 ```
 
-Full setup: [INSTALL.md](INSTALL.md).
-
 ## Pipeline
 
 | # | Stage | Agents (‖ = parallel) |
