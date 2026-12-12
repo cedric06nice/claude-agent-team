@@ -302,6 +302,8 @@ deny_write  $v src/a.ts
 deny $v 'git reset --hard HEAD~1'
 deny $v 'git commit --amend -m x'
 deny $v 'git commit -m "release 1.2.0"'
+allow $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # exactly 72 characters, 76 bytes
+deny  $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # 73 characters
 
 # --- merge-guard (branch not pushed yet, HEAD is a 🔖 commit) --------------------
 g=merge-guard
