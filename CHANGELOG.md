@@ -7,6 +7,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **changelog:** Keep hand-written sections
 - **release:** Update an existing CHANGELOG.md
 
 ## [1.5.1] - 2026-12-12
