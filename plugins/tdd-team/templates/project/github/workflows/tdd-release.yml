@@ -1,0 +1,30 @@
+# Written by /tdd-team:init (release "ci" in .claude/paths.json).
+# After each merge to main: tags a merged release PR, then opens or rebuilds the release PR
+# (branch release/next) with the next version and CHANGELOG.md. You release by merging that PR.
+# Needs the TDD_RELEASE_TOKEN secret; the init output lists the settings to make once.
+name: tdd-release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tdd-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.TDD_RELEASE_TOKEN || github.token }}
+      - uses: cedric06nice/claude-agent-team/actions/release@TDD_TEAM_REF
+        with:
+          token: ${{ secrets.TDD_RELEASE_TOKEN }}

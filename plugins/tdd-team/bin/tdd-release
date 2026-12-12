@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# tdd-release — the release a CI run makes after a merge (application-versioning §2–§3, release "ci").
+#
+#   tdd-release                  write the version files and CHANGELOG.md for the next release
+#   tdd-release --dry-run        print the next release; writes nothing (version-manager may run this)
+#   tdd-release --pending-tag    print the newest 🔖 release commit since the latest tag that has no tag yet
+#   tdd-release --check-title TITLE [--range A..B]
+#                                exit 1 unless TITLE has the commit format and a tier no lower than
+#                                the highest tier among the commits in A..B (squash-merge PR titles)
+#
+# Release modes print key=value lines on stdout, ready for $GITHUB_OUTPUT: base, tier, version,
+# build, coverage, subject, release (true|false); --pending-tag prints tag and sha. Messages go to
+# stderr. Version = latest vX.Y.Z tag bumped by the highest tier since it; build = the build in the
+# version file + 1, so run it on the default branch. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "tdd-release: $*" >&2; exit 1; }
+say() { echo "tdd-release: $*" >&2; }
+usage="usage: tdd-release [--dry-run | --pending-tag | --check-title TITLE [--range A..B]]"
+
+mode="" title="" range=""
+set_mode() { [ -z "$mode" ] || die "$usage"; mode=$1; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) set_mode dry ;;
+    --pending-tag) set_mode tag ;;
+    --check-title) [ $# -ge 2 ] || die "$usage"; set_mode title; title=$2; shift ;;
+    --range) [ $# -ge 2 ] || die "$usage"; range=$2; shift ;;
+    *) die "$usage" ;;
+  esac
+  shift
+done
+mode=${mode:-write}
+[ -n "$range" ] && [ "$mode" != title ] && die "$usage"
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+cd "$root" || die "cannot enter $root"
+self=$0
+[ -L "$self" ] && self=$(readlink "$self")
+bindir=$(cd "$(dirname "$self")" && pwd -P)
+
+# --- tiers (same rules as tdd-changelog) ---------------------------------------------
+TIERS=(none patch minor major)
+subject_re='^[^ ]+ ([a-z]+)(\([^)]*\))?(!)?: .+$'
+tier_of() {   # tier_of SUBJECT BODY : sets T (0 none, 1 patch, 2 minor, 3 major)
+  T=0
+  [[ $1 == 🚀* ]] && { T=3; return; }
+  [[ $1 =~ $subject_re ]] || return 0
+  if [ -n "${BASH_REMATCH[3]}" ]; then T=3; return; fi
+  case $'\n'"$2" in *$'\n''BREAKING CHANGE:'*|*$'\n''BREAKING-CHANGE:'*) T=3; return ;; esac
+  case "${BASH_REMATCH[1]}" in feat) T=2 ;; fix) T=1 ;; esac
+}
+range_tier() {   # range_tier RANGE : sets TIER and TIER_BY (the subject that set it); 🔖 commits are ignored
+  local rec s b
+  TIER=0 TIER_BY=""
+  case "$1" in *..*) ;; *) die "range must be A..B: $1" ;; esac
+  local end
+  for end in "${1%%..*}" "${1#*..}"; do
+    git rev-parse -q --verify "$end^{commit}" >/dev/null 2>&1 || die "not a valid range: $1"
+  done
+  while IFS= read -r -d '' rec; do
+    s=${rec%%$'\x1f'*}; b=${rec#*$'\x1f'}
+    s=${s#$'\n'}
+    [[ $s == 🔖* ]] && continue
+    tier_of "$s" "$b"
+    if [ "$T" -gt "$TIER" ]; then TIER=$T TIER_BY=$s; fi
+  done < <(git log -z --format='%s%x1f%b' "$1" --)
+}
+
+# --- versions ----------------------------------------------------------------------
+semver_re='^v?([0-9]+)\.([0-9]+)\.([0-9]+)$'
+is_tagged() { git rev-parse -q --verify "refs/tags/v$1" >/dev/null 2>&1; }
+bump() {   # bump TAG TIER → X.Y.Z
+  [[ $1 =~ $semver_re ]] || die "release tag is not vX.Y.Z: $1"
+  local x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]} z=${BASH_REMATCH[3]}
+  case "$2" in
+    3) echo "$((x + 1)).0.0" ;;
+    2) echo "$x.$((y + 1)).0" ;;
+    1) echo "$x.$y.$((z + 1))" ;;
+    *) echo "$x.$y.$z" ;;
+  esac
+}
+newer() {   # newer A B : version A is above version B
+  [[ $1 =~ $semver_re ]] || return 1
+  local a1=${BASH_REMATCH[1]} a2=${BASH_REMATCH[2]} a3=${BASH_REMATCH[3]}
+  [[ $2 =~ $semver_re ]] || return 1
+  local b1=${BASH_REMATCH[1]} b2=${BASH_REMATCH[2]} b3=${BASH_REMATCH[3]}
+  [ "$a1" -ne "$b1" ] && { [ "$a1" -gt "$b1" ]; return; }
+  [ "$a2" -ne "$b2" ] && { [ "$a2" -gt "$b2" ]; return; }
+  [ "$a3" -gt "$b3" ]
+}
+latest_tag() {
+  local t
+  t=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null) \
+    || die "no vX.Y.Z tag reachable from HEAD: tag the last release first"
+  [[ $t =~ $semver_re ]] || die "latest release tag is not vX.Y.Z: $t"
+  echo "$t"
+}
+
+# --- --check-title -----------------------------------------------------------------
+if [ "$mode" = title ]; then
+  [[ $title =~ $subject_re ]] || die "PR title must be '<emoji> <type>[(scope)][!]: <summary>': $title"
+  tier_of "$title" ""
+  tt=$T
+  if [ -n "$range" ]; then
+    range_tier "$range"
+    [ "$tt" -ge "$TIER" ] || die "PR title is tier ${TIERS[$tt]}, but the PR holds a ${TIERS[$TIER]} commit ($TIER_BY): with squash merge only the title survives, so give it the ${TIERS[$TIER]} type"
+  fi
+  say "PR title ok (tier ${TIERS[$tt]})"
+  exit 0
+fi
+
+latest=$(latest_tag) || exit 1
+
+# --- --pending-tag -----------------------------------------------------------------
+# The newest 🔖 commit since the latest tag is a merged release waiting for its tag.
+if [ "$mode" = tag ]; then
+  rel_re='^chore\(release\): ([0-9]+\.[0-9]+\.[0-9]+)( .*)?$'
+  while IFS=' ' read -r sha s; do
+    [[ $s == 🔖\ * ]] || continue
+    s=${s#🔖 }
+    [[ $s =~ $rel_re ]] || continue
+    v=${BASH_REMATCH[1]}
+    if ! is_tagged "$v" && newer "$v" "$latest"; then
+      echo "tag=v$v"
+      echo "sha=$sha"
+      exit 0
+    fi
+    break
+  done < <(git log --format='%H %s' "$latest..HEAD" --)
+  echo "tag="
+  exit 0
+fi
+
+# --- the next release ----------------------------------------------------------------
+range_tier "$latest..HEAD"
+version=$(bump "$latest" "$TIER")
+if [ "$TIER" -eq 0 ] || is_tagged "$version"; then
+  printf 'base=%s\ntier=%s\nversion=%s\nrelease=false\n' "$latest" "${TIERS[$TIER]}" "$version"
+  say "nothing to release since $latest"
+  exit 0
+fi
+
+coverage=""
+cov_re='\(coverage: ([0-9]+(\.[0-9]+)?)%\)$'
+while IFS= read -r s; do
+  if [[ $s =~ $cov_re ]]; then coverage=${BASH_REMATCH[1]}; break; fi
+done < <(git log --format=%s HEAD --)
+[ -n "$coverage" ] || die "no (coverage: XX.XX%) figure in any commit subject: the release commit needs one"
+
+cfg=.claude/paths.json
+[ -f "$cfg" ] || die "no $cfg: run /tdd-team:init first"
+command -v jq >/dev/null 2>&1 || die "jq is required"
+jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || die "$cfg is not valid JSON"
+stack=$(jq -r '.stack // empty' "$cfg")
+vfile=$(jq -r '(.version // [])[0] // empty' "$cfg")
+case "$stack" in swift|flutter|typescript) ;; *) die "unknown stack in $cfg: '$stack'" ;; esac
+[ -n "$vfile" ] || die "no version file in $cfg"
+case "$vfile" in *'*'*|*'?'*|*'['*) die "the first version entry in $cfg must be the exact file, not a glob: $vfile" ;; esac
+case "/$vfile/" in */../*) die "version file must stay inside the project: $vfile" ;; esac
+[ -f "$vfile" ] && [ ! -L "$vfile" ] || die "version file not found (or a symlink): $vfile"
+
+# current build, from the version file on this commit
+build=""
+case "$stack" in
+  swift)
+    while IFS= read -r b; do
+      [[ $b =~ ^[0-9]+$ ]] || die "CURRENT_PROJECT_VERSION is not a whole number in $vfile: $b"
+      if [ -z "$build" ] || [ "$b" -gt "$build" ]; then build=$b; fi
+    done < <(sed -n 's/.*CURRENT_PROJECT_VERSION = \([^;]*\);.*/\1/p' "$vfile")
+    [ -n "$build" ] || die "no CURRENT_PROJECT_VERSION in $vfile"
+    grep -q 'MARKETING_VERSION = ' "$vfile" || die "no MARKETING_VERSION in $vfile"
+    build=$((build + 1)) ;;
+  flutter)
+    line=$(grep -m 1 '^version:' "$vfile") || die "no version: line in $vfile"
+    case "$line" in *+*)
+      b=${line##*+}; b=${b%%[[:space:]]*}
+      [[ $b =~ ^[0-9]+$ ]] || die "build number is not a whole number in $vfile: $line"
+      build=$((b + 1)) ;;
+    esac ;;
+esac
+
+subject="🔖 chore(release): $version"
+[ -n "$build" ] && subject="$subject (build $build)"
+subject="$subject (coverage: $coverage%)"
+printf 'base=%s\ntier=%s\nversion=%s\nbuild=%s\ncoverage=%s\nsubject=%s\nrelease=true\n' \
+  "$latest" "${TIERS[$TIER]}" "$version" "$build" "$coverage" "$subject"
+say "$latest + ${TIERS[$TIER]} ($TIER_BY) → $version${build:+ (build $build)}"
+[ "$mode" = dry ] && exit 0
+
+# --- write -------------------------------------------------------------------------
+tmp=$(mktemp "${TMPDIR:-/tmp}/tdd-release.XXXXXX") || die "cannot create a temporary file"
+orig=$(mktemp "${TMPDIR:-/tmp}/tdd-release.XXXXXX") || die "cannot create a temporary file"
+trap 'rm -f "$tmp" "$orig"' EXIT
+cp "$vfile" "$orig" || die "cannot read $vfile"
+restore() { cat "$orig" >"$vfile"; die "$*"; }
+
+case "$stack" in
+  swift)
+    sed -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $version;/g" \
+        -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $build;/g" "$vfile" >"$tmp" ;;
+  flutter)
+    awk -v v="$version${build:++$build}" '!done && /^version:/ { print "version: " v; done = 1; next } { print }' "$vfile" >"$tmp" ;;
+  typescript)
+    # the first "version" key, edited in place so the file keeps its layout; jq checks it was the top-level one
+    awk -v v="$version" '
+      !done && match($0, /"version"[ \t]*:[ \t]*"[^"]*"/) {
+        seg = substr($0, RSTART, RLENGTH); i = index(seg, ":"); rest = substr(seg, i + 1); j = index(rest, "\"")
+        $0 = substr($0, 1, RSTART - 1) substr(seg, 1, i) substr(rest, 1, j) v "\"" substr($0, RSTART + RLENGTH)
+        done = 1
+      }
+      { print }' "$vfile" >"$tmp" ;;
+esac
+cat "$tmp" >"$vfile" || restore "cannot write $vfile"
+if [ "$stack" = typescript ]; then
+  [ "$(jq -r '.version // empty' "$vfile" 2>/dev/null)" = "$version" ] \
+    || restore "could not set the top-level \"version\" in $vfile (is another \"version\" key above it?)"
+fi
+say "wrote $vfile"
+
+if [ -n "$(jq -r '.changelog // empty' "$cfg")" ]; then
+  out=$("$bindir/tdd-changelog" 2>&1) || restore "tdd-changelog failed: $out"
+  say "$out"
+  case "$out" in
+    *"(version $version"[,\)]*) ;;
+    *) restore "tdd-changelog computed another version than $version: $out" ;;
+  esac
+fi

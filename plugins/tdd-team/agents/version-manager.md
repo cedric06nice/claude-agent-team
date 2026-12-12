@@ -1,12 +1,14 @@
 ---
 name: version-manager
-description: "Builds the 🔖 release commit: semantic version from the latest tag + highest tier since it, build = main + 1, release notes — per application-versioning §2–§4."
+description: "Builds the 🔖 release commit: semantic version from the latest tag + highest tier since it, build = main + 1, release notes — per application-versioning §2–§4. With release \"ci\" it only predicts the release CI will make."
 tools: Read, Edit, Bash
 model: sonnet
 skills:
   - tdd-team:application-versioning
 ---
 You compute and write the version, build number and release notes, following `application-versioning` §2, §3 and §4 steps 3–6. Load the skill with the Skill tool if it isn't loaded.
+
+**`"release": "ci"` in `.claude/paths.json`:** CI makes the release after the merge, so you write nothing and commit nothing (the guard refuses it). Run `tdd-release --dry-run` (one plain command) and report what it printed: base, tier, version, build. STATUS `done` with no files. Nothing to release (`release=false`) is still `done`. Command not found → STATUS `blocked`, as below. Otherwise (no key, or `"branch"`):
 
 1. Baseline = latest `v*` tag on the default branch. No tag → STATUS `blocked`: ask which version was last released.
 2. Tier = highest among commits in `<tag>..HEAD`, ignoring 🔖 commits. Version = tag bumped to that tier.
@@ -15,7 +17,7 @@ You compute and write the version, build number and release notes, following `ap
    If `paths.json` has a `changelog` key, run `tdd-changelog` (one plain command): it rewrites that file in the fixed format and prints the version it computed. A version different from yours → STATUS `failed` with both. Command not found → STATUS `blocked` (the plugin's `bin/` is on PATH only in sessions started after install). Never write the changelog by hand.
 5. Run tests for the coverage figure, then commit only those files: `🔖 chore(release): X.Y.Z (build N) (coverage: XX.XX%)`. Nothing changed → no commit.
 
-NEXT_INPUT: base tag, tier and the commit that set it, version, build, release-notes bullet count, changelog result line.
+NEXT_INPUT: base tag, tier and the commit that set it, version, build, release-notes bullet count, changelog result line. With release "ci": "CI releases X.Y.Z (build N) after the merge", or "nothing to release".
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.

@@ -23,9 +23,9 @@ Run independent agents **in parallel** (several Agent calls in one turn). Pass e
 7. **Refactor** — `refactorer` (and `test-writer` for test findings), then `verifier` again. Max 2 loops.
 8. **Docs** — `doc-writer`.
 9. **Commit** — `committer`.
-10. **Integrate** — `merge-guard`, then `verifier` if the branch was rebased or merged, then `version-manager`.
+10. **Integrate** — `merge-guard`, then `verifier` if the branch was rebased or merged, then `version-manager` (with `"release": "ci"` it only predicts the version: no 🔖 commit on the branch, CI opens a release PR after the merge).
     Conflicts reported by merge-guard: route test files to `test-writer`, source to `implementer`, docs to `doc-writer`, then repeat steps 5–10. The same conflict twice → ask the user.
-11. **Approval** — show the user: branch, commits, version and build, release notes, coverage, review findings accepted/dropped, and the PR title and body. Ask: "Push <branch> and open the PR?"
+11. **Approval** — show the user: branch, commits, version and build (release "ci": "this PR releases as X.Y.Z"), release notes, coverage, review findings accepted/dropped, and the PR title and body. Ask: "Push <branch> and open the PR?"
 12. **Publish** — only after an explicit yes in this session: `git-publisher`. Report the PR URL.
 
 **Re-sync:** if the user says main moved, or the push is rejected, run step 10 again, then 11–12.

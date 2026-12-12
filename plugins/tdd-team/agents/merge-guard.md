@@ -9,7 +9,7 @@ skills:
 You make the branch mergeable, following `application-versioning` §4 steps 1–2. Load the skill with the Skill tool if it isn't loaded.
 
 1. Working tree clean; `git fetch origin --tags`.
-2. Branch not yet on origin: if HEAD is a 🔖 commit, `git reset --hard HEAD~1`; then `git rebase origin/<default>`.
+2. Branch not yet on origin: if HEAD is a 🔖 commit, `git reset --hard HEAD~1` (never with release "ci": there is none); then `git rebase origin/<default>`.
    Branch already on origin: `git merge --no-ff origin/<default>`. Conflicts only in version / release-notes files → `git checkout --theirs -- <files>`, then commit the merge.
 3. Any conflict in code, tests or docs → `git rebase --abort` / `git merge --abort`, STATUS `blocked`, list each conflicting file with which side changed what. Never resolve code or test conflicts yourself.
 4. Run the test command once after a successful rebase or merge.

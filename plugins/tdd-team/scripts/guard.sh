@@ -50,6 +50,8 @@ jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
 # --- helpers -----------------------------------------------------------------
 globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' "$cfg"; }
 cfgcmd() { jq -r --arg k "$1" '.commands[$k] // empty' "$cfg"; }
+# release "ci": CI writes the version and release notes after the merge, so no agent does
+ci_release() { [ "$(jq -r '.release // "branch"' "$cfg")" = ci ]; }
 in_git() { git -C "$root" "$@" 2>/dev/null; }
 
 # matches REL KEY... : REL matches any glob listed under KEY (* and ** match across /)
@@ -112,6 +114,7 @@ if [ "$tool" != Bash ]; then
     doc-writer)
       matches "$rel" docs || deny "doc-writer writes docs only (paths.json → docs): $rel" ;;
     version-manager)
+      ci_release && deny "release is \"ci\" in paths.json: CI writes version and release notes after the merge: $rel"
       matches "$rel" version notes || deny "version-manager writes version and release-notes files only: $rel" ;;
     *)
       deny "$role may not write files" ;;
@@ -446,6 +449,19 @@ case "$role" in
     is_exact format_check && allow ;;
 
   committer|version-manager|merge-guard)
+    if [ "$role" = version-manager ]; then
+      # the read-only release preview; every other tdd-release mode is for CI
+      if [ "${W[0]}" = tdd-release ]; then
+        [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --dry-run ] && allow
+        deny "only 'tdd-release --dry-run'"
+      fi
+      if ci_release; then
+        case "${W[0]} ${W[1]:-}" in
+          "git add"|"git commit"|"tdd-changelog ")
+            deny "release is \"ci\" in paths.json: no 🔖 commit on branches, CI makes the release after the merge" ;;
+        esac
+      fi
+    fi
     if [ "${W[0]}" = git ]; then
       case "${W[1]}" in
         add)

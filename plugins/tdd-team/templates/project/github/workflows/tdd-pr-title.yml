@@ -1,0 +1,20 @@
+# Written by /tdd-team:init (release "ci" in .claude/paths.json).
+# With squash merge the PR title becomes the commit on main and sets the next version, so it must
+# use the commit format with the PR's highest tier: '✨ feat(menu): add category filter'.
+name: tdd-pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: cedric06nice/claude-agent-team/actions/pr-title@TDD_TEAM_REF

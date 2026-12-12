@@ -5,11 +5,15 @@ A Claude Code plugin marketplace with one plugin, **tdd-team**: an orchestrator 
 ```
 claude-agent-team/
 ├── .claude-plugin/marketplace.json      marketplace "cedric06nice-tools"
+├── actions/
+│   ├── release/                         composite action behind tdd-release.yml (release PR + tag)
+│   └── pr-title/                        composite action behind tdd-pr-title.yml (squash-title tier)
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json
 │   ├── agents/                          orchestrator + 17 agents
 │   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
 │   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
+│   ├── bin/tdd-release                  computes and writes the next release (CI; --dry-run for agents)
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json
@@ -22,6 +26,7 @@ claude-agent-team/
 │       ├── global/settings.json         → merge into ~/.claude/settings.json
 │       └── project/                     → written into each repository by /tdd-team:init
 │           ├── CLAUDE.md
+│           ├── github/workflows/        tdd-release.yml, tdd-pr-title.yml (--release ci)
 │           ├── flutter/.claude/paths.json
 │           ├── swift/.claude/paths.json
 │           └── typescript/.claude/paths.json
@@ -47,6 +52,13 @@ claude-agent-team/
 | 7 | Integrate | committer → merge-guard → version-manager |
 | 8 | Ship | **you approve** → git-publisher (push branch + PR) |
 
+## Releases
+
+Two modes, set by `release` in `.claude/paths.json`:
+
+- **`branch`** (default): version-manager adds a 🔖 release commit (version, build, `CHANGELOG.md`) to every feature branch and rebuilds it at each sync; you tag `vX.Y.Z` after merging.
+- **`ci`** (`/tdd-team:init --release ci`): branches carry no 🔖 commit; version-manager only predicts the version with `tdd-release --dry-run`. After each merge the `tdd-release` workflow opens or rebuilds one release PR (`release/next`). Merging it releases: the workflow tags `vX.Y.Z`. Init writes the workflows and prints the GitHub settings (a fine-grained token as `TDD_RELEASE_TOKEN`, access to this repository's actions while it is private, branch protection); it never changes them itself. The workflows pin `actions/release` and `actions/pr-title` to the plugin's version tag.
+
 ## Least privilege
 
 `tools` in each agent removes what it doesn't need. `scripts/guard.sh` runs before every Write/Edit/Bash call made inside a tdd-team agent and checks it against the project's `.claude/paths.json`:
@@ -56,7 +68,7 @@ claude-agent-team/
 | test-writer | `test` globs | git read, test, coverage, format_check |
 | implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, coverage, lint, format, format_check, deps_add |
 | doc-writer | `docs` globs | — |
-| version-manager | `version`, `notes` globs | git read, add, commit (🔖 format checked), test, coverage, `tdd-changelog [--check]` |
+| version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, coverage, `tdd-changelog [--check]`, `tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
@@ -72,7 +84,9 @@ The guard is a policy layer, not a sandbox: commands from `paths.json` (test, li
 tests/guard.test.sh            # 400+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
-tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge
+tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci
+tests/tdd-release.test.sh      # version, build and files per stack, --pending-tag, --check-title
+tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
 tests/init-nudge.test.sh       # SessionStart reminder: silent unless a git repo lacks paths.json
 ```
 
@@ -82,6 +96,7 @@ CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).
 
 - Claude Code (recent version), `git`, `gh` (`gh auth login`), `jq` (`brew install jq`).
 - Each repository: `.claude/paths.json` and a `vX.Y.Z` tag for the last release.
+- Release `ci`: the repository on GitHub, the settings printed by `/tdd-team:init --release ci`, and a `v<plugin version>` tag on this repository (the workflows use the actions at that tag).
 
 ## Updating the plugin
 
