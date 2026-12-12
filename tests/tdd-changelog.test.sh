@@ -279,5 +279,18 @@ gen --file CHANGELOG.md; expect_code '--file: runs without paths.json' 0 $?
 case "$(file)" in *'- A'*) ok ;; *) ko '--file writes the given file' ;; esac
 gen --file ../x.md; expect_code '--file with .. is refused' 1 $?
 
+# --- a hand-written changelog is never emptied ----------------------------------------
+fresh
+commit 2026-01-01 '✨ feat: first (coverage: 1.00%)'; tag v1.0.0
+commit 2026-01-02 '🐛 fix: second (coverage: 1.00%)'
+printf '%s\n' '# Changelog' '' '## 1.0.0' '' '- Hand-written entry' >"$proj/CHANGELOG.md"
+before=$(file)
+gen; expect_code 'hand-written headings: refused' 1 $?
+expect_out 'hand-written headings: names the heading' '## 1.0.0'
+expect_out 'hand-written headings: points at --backfill' '--backfill'
+if [ "$(file)" = "$before" ]; then ok; else ko 'hand-written headings: file untouched'; fi
+gen --backfill; expect_code 'hand-written headings: --backfill rebuilds it' 0 $?
+case "$(file)" in *'## [1.0.0] - 2026-01-01'*) ok ;; *) ko 'hand-written headings: --backfill writes tagged sections' ;; esac
+
 echo "tdd-changelog tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
