@@ -31,7 +31,10 @@ Run independent agents **in parallel** (several Agent calls in one turn). Pass e
 **Re-sync:** if the user says main moved, or the push is rejected, run step 10 again, then 11–12.
 
 ## Size gate
-If the analyst sizes the request `trivial`: skip `architect` and use one `test-writer` and one `implementer`. TDD, test-review, verify, review and the version flow still apply.
+If the analyst sizes the request `trivial`: skip `architect` and use one `test-writer` and one `implementer`. TDD, test-review, verify, review and the version flow still apply. Say so in the stage line: `✓ Plan done — sized trivial, architect skipped`.
+
+## Changing a commit message
+The guard refuses commit messages that break the format or exceed 72 characters, so this is rare. If the user explicitly approves a new message for an unpushed feature commit: `merge-guard` drops the 🔖 commit (`git reset --hard HEAD~1`), `committer` runs `git commit --amend -m "<new message>"`, then step 10 again. Never on a pushed branch.
 
 ## Rules
 - Tests and production code always come from different agents.

@@ -235,6 +235,50 @@ is_cmd() {
   return 1
 }
 
+# the exact project command from paths.json, no extra words (read-only checks such as format_check,
+# where an extra --write or --fix would turn the check into an edit)
+is_exact() {
+  local v
+  local -a mine
+  mine=("${W[@]}")
+  v=$(cfgcmd "$1")
+  [ -n "$v" ] || return 1
+  split "$v" || { W=("${mine[@]}"); return 1; }
+  [ "${W[*]}" = "${mine[*]}" ] && [ ${#W[@]} -eq ${#mine[@]} ]
+  local ok=$?
+  W=("${mine[@]}")
+  return $ok
+}
+
+# --- commit messages -------------------------------------------------------------
+# One line: <emoji> <type>[(scope)][!]: <summary> (coverage: XX.XX%), at most 72 characters.
+MSG_RE='^[^ ]+ [a-z]+(\([^)]*\))?!?: .+ \(coverage: [0-9]{1,3}\.[0-9]{2}%\)$'
+commit_msg() {   # commit_msg : MSG = the -m/--message value of git commit; more than one -m is a body
+  local k=2 a n=0
+  MSG=""
+  while [ $k -lt ${#W[@]} ]; do
+    a=${W[$k]}
+    case "$a" in
+      -m|--message|-am) MSG=${W[$((k + 1))]:-}; n=$((n + 1)); k=$((k + 1)) ;;
+      --message=*) MSG=${a#--message=}; n=$((n + 1)) ;;
+      -m?*) MSG=${a#-m}; n=$((n + 1)) ;;
+    esac
+    k=$((k + 1))
+  done
+  [ $n -le 1 ] || deny "one -m only: the commit message is a single line, no body or trailers"
+}
+msg_len() {   # characters, not bytes: count every byte that is not a UTF-8 continuation byte
+  local LC_ALL=C s=$1
+  s=${s//[$'\x80'-$'\xbf']/}
+  echo ${#s}
+}
+check_msg() {
+  local m=$1 n
+  [[ $m =~ $MSG_RE ]] || deny "commit message must be '<emoji> <type>[(scope)][!]: <summary> (coverage: XX.XX%)': $m"
+  n=$(msg_len "$m")
+  [ "$n" -le 72 ] || deny "commit message is $n characters, the limit is 72: $m"
+}
+
 def=$(in_git symbolic-ref --short refs/remotes/origin/HEAD || true)
 def=${def#origin/}; def=${def:-main}
 cur=$(in_git branch --show-current || true)
@@ -307,6 +351,12 @@ git_read() {   # git_read : allow read-only git commands with their flag allowli
         k=$((k + 1))
       done
       allow ;;
+    tag)   # listing only
+      FLAGS=(-l --list -n -n[0-9]* --sort=* --points-at=* --contains=* --no-contains=* --merged=* --no-merged=*
+        --format=* --column --no-column -i --ignore-case --color --color=* --no-color)
+      need 2
+      [ "$(npos)" -eq 0 ] || has -l --list || deny "git tag may only list tags (use --list for patterns)"
+      allow ;;
     branch)   # listing only
       FLAGS=(--show-current --list -l -a --all -r --remotes -v -vv --verbose --no-color --color --color=*
         --contains=* --no-contains=* --merged --merged=* --no-merged --no-merged=* --points-at=* --sort=*
@@ -347,6 +397,9 @@ case "$role" in
     fi ;;
 
   branch-preparer)
+    # the issue title names the branch
+    if gh_cmd "issue view"; then FLAGS=(); VALS=(--json -q --jq); need 3
+      [ "$(npos)" -eq 1 ] || deny "gh issue view <number> only"; allow; fi
     if [ "${W[0]}" = git ]; then
       case "${W[1]}" in
         switch)
@@ -376,14 +429,20 @@ case "$role" in
       esac
     fi ;;
 
-  test-writer|test-reviewer)
+  test-writer)
+    is_cmd test coverage coverage_report && allow
+    is_exact format_check && allow ;;
+
+  test-reviewer)
     is_cmd test coverage coverage_report && allow ;;
 
   implementer|refactorer)
-    is_cmd test coverage coverage_report lint format deps_add && allow ;;
+    is_cmd test coverage coverage_report lint format deps_add && allow
+    is_exact format_check && allow ;;
 
   verifier)
-    is_cmd test coverage coverage_report lint format_check && allow ;;
+    is_cmd test coverage coverage_report lint && allow
+    is_exact format_check && allow ;;
 
   committer|version-manager|merge-guard)
     if [ "${W[0]}" = git ]; then
@@ -393,9 +452,19 @@ case "$role" in
           [ "$(npos)" -gt 0 ] || has -A --all -u --update || deny "git add needs paths, -A or -u"
           allow ;;
         commit)
-          FLAGS=(-q --quiet -a --all -m?* --message=* -v --verbose --no-edit); VALS=(-m --message -am); need 2
+          FLAGS=(-q --quiet -a --all -m?* --message=* -v --verbose --no-edit); VALS=(-m --message -am)
+          [ "$role" = committer ] && FLAGS[${#FLAGS[@]}]=--amend
+          need 2
           [ "$(npos)" -eq 0 ] || deny "git commit of selected paths is not allowed: stage with git add"
           has -m --message -am -m?* --message=* || has --no-edit || deny "git commit needs -m <message>"
+          if has -m --message -am -m?* --message=*; then commit_msg; check_msg "$MSG"; fi
+          if has --amend; then   # only to fix an approved message, before the first push
+            has --no-edit && deny "git commit --amend needs -m <new message>"
+            [ -n "$cur" ] && [ "$cur" != "$def" ] || deny "amend only on a feature branch"
+            pushed && deny "branch $cur is already pushed: never rewrite it"
+            subj=$(in_git log -1 --format=%s || true)
+            [[ $subj == 🔖* ]] && deny "HEAD is a 🔖 release commit: merge-guard drops it before an amend"
+          fi
           allow ;;
       esac
     fi
