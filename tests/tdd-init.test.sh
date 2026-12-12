@@ -79,8 +79,8 @@ run --bogus; expect_code 'unknown flag: refused' 1 $?
 fresh
 run; expect_code 'nothing to detect: asks for --stack' 3 $?
 expect_out 'nothing to detect: names the flag' '--stack'
-expect_absent 'nothing to detect: wrote paths.json' \"$proj/.claude/paths.json\"
-expect_absent 'nothing to detect: wrote CLAUDE.md' \"$proj/CLAUDE.md\"
+expect_absent 'nothing to detect: wrote paths.json' "$proj/.claude/paths.json"
+expect_absent 'nothing to detect: wrote CLAUDE.md' "$proj/CLAUDE.md"
 
 fresh; touch "$proj/pubspec.yaml" "$proj/package.json"
 run; expect_code 'two stacks: asks for --stack' 3 $?
@@ -141,7 +141,7 @@ expect_lacks 'ambiguous repo with paths.json: Flutter versioning dropped' "$(md)
 fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude"
 ln -s "$tmp/elsewhere.json" "$proj/.claude/paths.json"
 run --force; expect_code 'symlinked paths.json: refused' 1 $?
-expect_absent 'symlinked paths.json: wrote through the link' \"$tmp/elsewhere.json\"
+expect_absent 'symlinked paths.json: wrote through the link' "$tmp/elsewhere.json"
 
 # --- CLAUDE.md: written when missing -----------------------------------------------
 fresh myapp; echo '{}' >"$proj/package.json"
@@ -202,7 +202,7 @@ expect_same 'merge without trailing newline: Stack heading intact' 1 "$(count "$
 fresh; touch "$proj/pubspec.yaml"
 ln -s "$tmp/elsewhere.md" "$proj/CLAUDE.md"
 run; expect_code 'symlinked CLAUDE.md: refused' 1 $?
-expect_absent 'symlinked CLAUDE.md: wrote through the link' \"$tmp/elsewhere.md\"
+expect_absent 'symlinked CLAUDE.md: wrote through the link' "$tmp/elsewhere.md"
 
 # --- runs from a subfolder, writes at the repository root ---------------------------
 fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/lib/deep"
