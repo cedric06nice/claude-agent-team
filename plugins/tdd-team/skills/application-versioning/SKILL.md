@@ -183,6 +183,10 @@ nothing another branch merged is lost. Commit summaries **are** the release note
 hand in a notes file is overwritten at the next sync. See
 [`references/release-notes.md`](references/release-notes.md).
 
+`CHANGELOG.md` is never written by hand or by a model: when `paths.json` has a `changelog` key, run the
+plugin command `tdd-changelog`. Sections whose version has a `vX.Y.Z` tag are frozen; everything else is
+rebuilt as one section for the computed version. Format and rules: [`references/release-notes.md`](references/release-notes.md).
+
 ## 4 — Sync: build the 🔖 release commit
 
 Run before every push, and again whenever `origin/<default>` moves while the PR is open.

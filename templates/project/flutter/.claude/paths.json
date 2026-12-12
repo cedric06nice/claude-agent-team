@@ -6,6 +6,7 @@
   "docs": ["README.md", "docs/*"],
   "version": ["pubspec.yaml"],
   "notes": ["CHANGELOG.md", "fastlane/metadata/*"],
+  "changelog": "CHANGELOG.md",
   "coverage_min": 75,
   "commands": {
     "test": "flutter test",

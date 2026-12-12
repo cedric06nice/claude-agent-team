@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# tdd-changelog — writes the project's CHANGELOG.md from git history (application-versioning §3).
+#
+#   tdd-changelog              rebuild the file in place
+#   tdd-changelog --check      exit 1 if the file differs from what would be written; writes nothing
+#   tdd-changelog --backfill   rebuild every section from all release tags (once per repo)
+#   tdd-changelog --file PATH  write PATH instead of paths.json → changelog (repos without paths.json)
+#
+# A section whose version has a vX.Y.Z tag is released: it is copied byte for byte. Every other
+# section is dropped and replaced by one section for the version computed from the latest tag and
+# the highest tier since it, so parallel branches and re-syncs always converge on the same file.
+# Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "tdd-changelog: $*" >&2; exit 1; }
+say() { echo "tdd-changelog: $*"; }
+usage="usage: tdd-changelog [--check] [--backfill] [--file PATH]"
+
+check=0 backfill=0 file=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) check=1 ;;
+    --backfill) backfill=1 ;;
+    --file) [ $# -ge 2 ] || die "$usage"; file=$2; shift ;;
+    *) die "$usage" ;;
+  esac
+  shift
+done
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+cd "$root" || die "cannot enter $root"
+
+# --- which file --------------------------------------------------------------------
+cfg=.claude/paths.json
+in_notes() {   # the guard lets version-manager write only paths.json → notes; never write beyond it
+  local p
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    p=${p//\*\*/*}
+    # shellcheck disable=SC2053  # the notes entries are globs
+    [[ $1 == $p ]] && return 0
+  done < <(jq -r '(.notes // [])[]' "$cfg")
+  return 1
+}
+if [ -z "$file" ]; then
+  [ -f "$cfg" ] || { say "no $cfg: no changelog to write"; exit 0; }
+  command -v jq >/dev/null 2>&1 || die "jq is required (brew install jq)"
+  jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || die "$cfg is not valid JSON"
+  file=$(jq -r '.changelog // empty' "$cfg")
+  [ -n "$file" ] || { say "no changelog key in $cfg: nothing to do"; exit 0; }
+  in_notes "$file" || die "$file is not listed under notes in $cfg"
+fi
+case "$file" in /*) die "changelog path must be relative to the project root: $file" ;; esac
+case "/$file/" in */../*|*/./*) die "changelog path must not contain . or .. segments: $file" ;; esac
+[[ $file == *$'\n'* ]] && die "changelog path must not contain newlines"
+[ -L "$file" ] && die "refusing to write through a symlink: $file"
+dir=$(dirname "$file")
+[ -d "$dir" ] || die "folder does not exist: $dir"
+
+# --- versions and tiers ------------------------------------------------------------
+semver_re='^v([0-9]+)\.([0-9]+)\.([0-9]+)$'
+is_tagged() { git rev-parse -q --verify "refs/tags/v$1" >/dev/null 2>&1; }
+
+bump() {   # bump TAG TIER → X.Y.Z
+  [[ $1 =~ $semver_re ]] || die "release tag is not vX.Y.Z: $1"
+  local x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]} z=${BASH_REMATCH[3]}
+  case "$2" in
+    3) echo "$((x + 1)).0.0" ;;
+    2) echo "$x.$((y + 1)).0" ;;
+    1) echo "$x.$y.$((z + 1))" ;;
+    *) echo "$x.$y.$z" ;;
+  esac
+}
+
+# collect RANGE: sets TIER (0 none, 1 patch, 2 minor, 3 major), DATE (newest non-🔖 commit),
+# COUNT and the four group lists, newest first.
+subject_re='^[^ ]+ ([a-z]+)(\(([^)]*)\))?(!)?: (.*)$'
+coverage_re='^(.*) \(coverage: [0-9.]+%\)$'
+pr_re='^(.*) \(#[0-9]+\)$'
+collect() {
+  local rec d s b type scope bang summary breaking group bullet first rest
+  TIER=0 DATE="" COUNT=0 CHANGED="" ADDED="" FIXED="" SECURITY=""
+  while IFS= read -r -d '' rec; do
+    d=${rec%%$'\x1f'*}; rec=${rec#*$'\x1f'}
+    s=${rec%%$'\x1f'*}; b=${rec#*$'\x1f'}
+    s=${s#$'\n'}
+    [[ $s == 🔖* ]] && continue
+    [ -z "$DATE" ] && DATE=$d
+    [[ $s == 🚀* ]] && TIER=3
+    [[ $s =~ $subject_re ]] || continue
+    type=${BASH_REMATCH[1]} scope=${BASH_REMATCH[3]} bang=${BASH_REMATCH[4]} summary=${BASH_REMATCH[5]}
+    breaking=0
+    [ -n "$bang" ] && breaking=1
+    case $'\n'"$b" in *$'\n''BREAKING CHANGE:'*|*$'\n''BREAKING-CHANGE:'*) breaking=1 ;; esac
+    group=""
+    if [ "$breaking" -eq 1 ]; then
+      TIER=3 group=changed
+    elif [ "$type" = feat ]; then
+      [ "$TIER" -lt 2 ] && TIER=2
+      group=added
+    elif [ "$type" = fix ]; then
+      [ "$TIER" -lt 1 ] && TIER=1
+      group=fixed
+      [[ $s == 🔒* ]] && group=security
+    fi
+    [ -n "$group" ] || continue
+    while [[ $summary =~ $coverage_re ]] || [[ $summary =~ $pr_re ]]; do summary=${BASH_REMATCH[1]}; done
+    first=$(printf '%s' "${summary:0:1}" | tr '[:lower:]' '[:upper:]')
+    rest=${summary:1}
+    bullet="- "
+    [ "$breaking" -eq 1 ] && bullet="$bullet**BREAKING:** "
+    [ -n "$scope" ] && bullet="$bullet**$scope:** "
+    bullet="$bullet$first$rest"
+    COUNT=$((COUNT + 1))
+    case "$group" in
+      changed) CHANGED="$CHANGED$bullet"$'\n' ;;
+      added) ADDED="$ADDED$bullet"$'\n' ;;
+      fixed) FIXED="$FIXED$bullet"$'\n' ;;
+      security) SECURITY="$SECURITY$bullet"$'\n' ;;
+    esac
+  done < <(git log -z --format='%cs%x1f%s%x1f%b' "$1" --)
+}
+
+section() {   # section VERSION DATE → the section text from the last collect, or nothing
+  [ "$COUNT" -gt 0 ] || return 0
+  local out="## [$1] - $2"
+  [ -n "$CHANGED" ] && out="$out"$'\n\n### Changed\n\n'"${CHANGED%$'\n'}"
+  [ -n "$ADDED" ] && out="$out"$'\n\n### Added\n\n'"${ADDED%$'\n'}"
+  [ -n "$FIXED" ] && out="$out"$'\n\n### Fixed\n\n'"${FIXED%$'\n'}"
+  [ -n "$SECURITY" ] && out="$out"$'\n\n### Security\n\n'"${SECURITY%$'\n'}"
+  printf '%s' "$out"
+}
+
+latest=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null) \
+  || die "no vX.Y.Z tag reachable from HEAD: tag the last release first"
+[[ $latest =~ $semver_re ]] || die "latest release tag is not vX.Y.Z: $latest"
+
+# --- sections ----------------------------------------------------------------------
+sections=()   # newest first
+collect "$latest..HEAD"
+version=$(bump "$latest" "$TIER")
+entries=$COUNT
+if ! is_tagged "$version"; then
+  s=$(section "$version" "$DATE")
+  [ -n "$s" ] && sections+=("$s")
+fi
+
+if [ "$backfill" -eq 1 ]; then
+  prev=""
+  tagged=()
+  while IFS= read -r t; do
+    [[ $t =~ $semver_re ]] || continue
+    if [ -z "$prev" ]; then collect "$t"; else collect "$prev..$t"; fi
+    s=$(section "${t#v}" "$(git log -1 --format=%cs "$t^{commit}" --)")
+    [ -n "$s" ] && tagged=("$s" ${tagged[@]+"${tagged[@]}"})
+    prev=$t
+  done < <(git tag --list 'v[0-9]*' --sort=v:refname --merged HEAD)
+  sections+=(${tagged[@]+"${tagged[@]}"})
+elif [ -f "$file" ]; then
+  keep=0 cur=""
+  flush() {
+    if [ "$keep" -eq 1 ]; then
+      while [[ $cur == *$'\n' ]]; do cur=${cur%$'\n'}; done
+      sections+=("$cur")
+    fi
+    keep=0 cur=""
+  }
+  heading_re='^## \[([0-9]+\.[0-9]+\.[0-9]+)\]'
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line == '## '* ]]; then
+      flush
+      [[ $line =~ $heading_re ]] && is_tagged "${BASH_REMATCH[1]}" && keep=1
+    fi
+    cur="$cur$line"$'\n'
+  done <"$file"
+  flush
+fi
+
+# --- write -------------------------------------------------------------------------
+out='# Changelog
+
+All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
+Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.'
+for s in ${sections[@]+"${sections[@]}"}; do out="$out"$'\n\n'"$s"; done
+
+want=$(mktemp "${TMPDIR:-/tmp}/tdd-changelog.XXXXXX") || die "cannot create a temporary file"
+trap 'rm -f "$want"' EXIT
+printf '%s\n' "$out" >"$want"
+
+if [ -f "$file" ] && cmp -s "$want" "$file"; then
+  say "$file is up to date (version $version)"
+  exit 0
+fi
+[ "$check" -eq 1 ] && die "$file is out of date: run tdd-changelog"
+cat "$want" >"$file" || die "cannot write $file"
+say "wrote $file (version $version, $entries new entries, ${#sections[@]} sections)"

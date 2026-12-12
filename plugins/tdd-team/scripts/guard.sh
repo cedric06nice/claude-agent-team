@@ -470,6 +470,13 @@ case "$role" in
       esac
     fi
     case "$role" in
+      version-manager)
+        # the plugin's changelog generator; --backfill and --file are for maintainers only
+        if [ "${W[0]}" = tdd-changelog ]; then
+          [ "${#W[@]}" -eq 1 ] && allow
+          [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --check ] && allow
+          deny "only 'tdd-changelog' or 'tdd-changelog --check'"
+        fi ;;
       committer)
         if [ "${W[0]}" = git ] && [ "${W[1]}" = restore ]; then
           FLAGS=(--staged -S -q --quiet); need 2
