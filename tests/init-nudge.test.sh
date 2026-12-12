@@ -33,8 +33,30 @@ mkdir -p "$tmp/plain"
 run "$tmp/plain"; expect_silent 'outside a git repo: silent' $?
 
 git init -q "$tmp/ready"; mkdir -p "$tmp/ready/.claude" "$tmp/ready/sub"; echo '{}' >"$tmp/ready/.claude/paths.json"
-run "$tmp/ready"; expect_silent 'paths.json present: silent' $?
+echo '{"sandbox": {"enabled": true}}' >"$tmp/ready/.claude/settings.local.json"
+run "$tmp/ready"; expect_silent 'paths.json present, sandbox on: silent' $?
 run "$tmp/ready/sub"; expect_silent 'paths.json present, started in a subfolder: silent' $?
+
+# a repository set up for the team, with the Bash sandbox off: say so
+expect_sandbox_nudge() {   # expect_sandbox_nudge NAME CODE
+  if [ "$2" -eq 0 ] && grep -qF 'sandbox' "$tmp/out" && grep -qF '/tdd-team:init' "$tmp/out"; then ok; else ko "$1: exit $2, out '$(cat "$tmp/out")'"; fi
+}
+git init -q "$tmp/off"; mkdir -p "$tmp/off/.claude"; echo '{}' >"$tmp/off/.claude/paths.json"
+before=$(snapshot "$tmp/off")
+run "$tmp/off"; expect_sandbox_nudge 'sandbox never set: nudges' $?
+if [ "$before" = "$(snapshot "$tmp/off")" ]; then ok; else ko 'sandbox nudge: wrote something'; fi
+echo '{"sandbox": {"enabled": false}}' >"$tmp/off/.claude/settings.local.json"
+run "$tmp/off"; expect_sandbox_nudge 'sandbox off locally: nudges' $?
+mkdir -p "$HOME/.claude"; echo '{"sandbox": {"enabled": true}}' >"$HOME/.claude/settings.json"
+run "$tmp/off"; expect_sandbox_nudge 'local off beats user on: nudges' $?
+rm "$tmp/off/.claude/settings.local.json"
+run "$tmp/off"; expect_silent 'sandbox on for the user: silent' $?
+echo '{"sandbox": {"enabled": false}}' >"$tmp/off/.claude/settings.json"
+run "$tmp/off"; expect_sandbox_nudge 'project off beats user on: nudges' $?
+echo 'not json' >"$tmp/off/.claude/settings.local.json"
+run "$tmp/off"; code=$?
+if [ "$code" -eq 0 ]; then ok; else ko "broken settings.local.json: exit $code"; fi
+rm -f "$HOME/.claude/settings.json"
 
 git init -q "$tmp/bare"; mkdir -p "$tmp/bare/sub"
 before=$(snapshot "$tmp/bare")

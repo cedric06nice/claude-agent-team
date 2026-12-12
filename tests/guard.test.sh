@@ -87,6 +87,26 @@ deny  code-reviewer         'git log'
 deny_write orchestrator     src/a.ts
 deny_write code-reviewer    src/a.ts
 
+# --- the Bash sandbox: tdd-team agents never ask to leave it ------------------------
+sandbox() {   # sandbox allow|deny AGENT FLAG COMMAND : FLAG is the JSON value of dangerouslyDisableSandbox
+  local want=$1 agent=$2 flag=$3 c=$4 payload code expect=2
+  payload=$(jq -cn --arg a "$agent" --arg c "$c" --arg d "$proj" --argjson f "$flag" \
+    '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c,dangerouslyDisableSandbox:$f},cwd:$d}')
+  (cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" <<<"$payload" 2>/dev/null); code=$?
+  [ "$want" = allow ] && expect=0
+  if [ "$code" -eq "$expect" ]; then pass=$((pass + 1)); else
+    fail=$((fail + 1)); printf 'FAIL  want %-5s got %s  [%s] sandbox=%s: %s\n' "$want" "$code" "$agent" "$flag" "$c"; fi
+}
+sandbox deny  verifier            true    'git status'
+sandbox deny  tdd-team:verifier   true    'bun test'
+sandbox deny  git-publisher       true    'git push -u origin feat/1-thing'
+sandbox deny  verifier            '"true"' 'git status'
+sandbox deny  verifier            1       'git status'
+sandbox allow verifier            false   'git status'
+sandbox allow verifier            null    'git status'
+sandbox allow ''                  true    'git status'
+sandbox allow other-plugin:helper true    'rm -rf /tmp/x'
+
 # --- shell syntax: anything the shell would interpret is refused ------------------
 r=requirements-analyst
 for c in 'git status; rm -rf x' 'git status && rm x' 'git status || rm x' 'git log | head' \

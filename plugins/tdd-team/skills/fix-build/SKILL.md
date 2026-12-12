@@ -14,7 +14,7 @@ Read `.claude/paths.json` → `stack` and `commands.build`.
 - **swift** (no build command):
   1. Scheme: `$ARGUMENTS`, or run `xcodebuild -list` and pick the app scheme.
   2. Simulator: run `xcrun simctl list devices available` and pick a recent iPhone. Never guess a device name.
-  3. Command: `xcodebuild build -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>' -quiet 2>&1 | tail -n 80`. Use `-workspace <name>.xcworkspace` if one exists, otherwise `-project`.
+  3. Command: `xcodebuild build -scheme <scheme> -destination 'platform=iOS Simulator,name=<device>' -quiet`, with `build` right after `xcodebuild` and no pipe: the sandbox lets only `xcodebuild build …` and `xcodebuild test …` run outside it, and a pipe would also hide the exit code. Use `-workspace <name>.xcworkspace` if one exists, otherwise `-project`.
 - **flutter** → `flutter analyze`, then `flutter build apk --debug 2>&1 | tail -n 80`.
 - **typescript** → `bunx tsc --noEmit 2>&1 | head -n 80`.
 

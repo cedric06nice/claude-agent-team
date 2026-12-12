@@ -334,5 +334,64 @@ run; expect_code 'hand-written changelog: succeeds' 0 $?
 expect_lacks 'hand-written changelog: no key (releases would drop its sections)' "$(paths)" '"changelog"'
 expect_out 'hand-written changelog: points at --backfill' 'tdd-changelog --backfill --file CHANGELOG.md'
 
+# --- the Bash sandbox: .claude/settings.local.json ---------------------------------------
+local_json() { cat "$proj/.claude/settings.local.json" 2>/dev/null; }
+sb() {   # sb NAME JQ-FILTER : the filter is true on settings.local.json
+  if jq -e "$2" "$proj/.claude/settings.local.json" >/dev/null 2>&1; then ok; else ko "$1 ($(local_json))"; fi
+}
+stub="$tmp/stub"; mkdir -p "$stub" "$tmp/vt/T" "$tmp/vt/C"
+printf '%s\n' '#!/bin/sh' 'case "$1" in' "  DARWIN_USER_TEMP_DIR) echo '$tmp/vt/T/' ;;" "  DARWIN_USER_CACHE_DIR) echo '$tmp/vt/C/' ;;" '  *) exit 1 ;;' 'esac' >"$stub/getconf"
+chmod +x "$stub/getconf"
+nostub="$tmp/nostub"; mkdir -p "$nostub"; printf '%s\n' '#!/bin/sh' 'exit 1' >"$nostub/getconf"; chmod +x "$nostub/getconf"
+
+fresh; echo '{}' >"$proj/package.json"
+run; expect_code 'sandbox: succeeds' 0 $?
+expect_out 'sandbox: says so' 'settings.local.json'
+sb 'sandbox: on, no way out' '.sandbox.enabled == true and .sandbox.allowUnsandboxedCommands == false and .sandbox.failIfUnavailable == true'
+sb 'sandbox: gh can verify TLS' '.sandbox.enableWeakerNetworkIsolation == true'
+sb 'sandbox: typescript hosts' '.sandbox.network.allowedDomains | index("registry.npmjs.org") and index("github.com") and index("api.github.com")'
+sb 'sandbox: bun cache writable' '.sandbox.filesystem.allowWrite | index("~/.bun/install/cache")'
+sb 'sandbox: typescript excludes nothing' '.sandbox | has("excludedCommands") | not'
+sb 'sandbox: no user-only keys' '.sandbox.network | has("strictAllowlist") | not'
+if git -C "$proj" check-ignore -q .claude/settings.local.json; then ok; else ko 'sandbox: settings.local.json is ignored by git'; fi
+first=$(local_json)
+run; expect_same 'sandbox: rerun leaves the file as it is' "$first" "$(local_json)"
+expect_out 'sandbox: rerun says unchanged' 'settings.local.json unchanged'
+expect_same 'sandbox: ignored once' 1 "$(grep -cxF .claude/settings.local.json "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude")"
+
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '.claude/settings.local.json' >"$proj/.gitignore"
+run; expect_same 'sandbox: already ignored, exclude untouched' 0 "$(grep -cxF .claude/settings.local.json "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude" 2>/dev/null || true)"
+
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '{"permissions": {"allow": ["Bash(ls)"]}, "sandbox": {"enabled": false, "allowUnsandboxedCommands": true, "network": {"allowedDomains": ["example.com"]}}}' >"$proj/.claude/settings.local.json"
+run; expect_code 'sandbox merge: succeeds' 0 $?
+sb 'sandbox merge: other keys kept' '.permissions.allow == ["Bash(ls)"]'
+sb 'sandbox merge: own hosts kept, team hosts added' '.sandbox.network.allowedDomains | index("example.com") and index("registry.npmjs.org")'
+sb 'sandbox merge: switched on, no way out' '.sandbox.enabled == true and .sandbox.allowUnsandboxedCommands == false'
+expect_out 'sandbox merge: says updated' 'updated the sandbox in .claude/settings.local.json'
+
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo 'not json' >"$proj/.claude/settings.local.json"
+run; expect_code 'sandbox, broken settings: init still succeeds' 0 $?
+expect_same 'sandbox, broken settings: file untouched' 'not json' "$(local_json)"
+expect_out 'sandbox, broken settings: says so' 'not valid JSON'
+
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '{}' >"$tmp/elsewhere.json"; ln -s "$tmp/elsewhere.json" "$proj/.claude/settings.local.json"
+run; expect_code 'sandbox: symlinked settings refused' 1 $?
+expect_same 'sandbox: symlink target untouched' '{}' "$(cat "$tmp/elsewhere.json")"
+
+fresh; touch "$proj/pubspec.yaml"
+run; sb 'sandbox: flutter hosts and cache' '(.sandbox.network.allowedDomains | index("pub.dev") and index("storage.googleapis.com")) and (.sandbox.filesystem.allowWrite | index("~/.pub-cache"))'
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+PATH="$stub:$PATH" run; expect_code 'sandbox swift: succeeds' 0 $?
+sb 'sandbox swift: xcodebuild test and build run outside' '.sandbox.excludedCommands | index("xcodebuild test *") and index("xcodebuild build *")'
+sb 'sandbox swift: per-user temp and cache writable' "(.sandbox.filesystem.allowWrite | index(\"$tmp/vt/T\") and index(\"$tmp/vt/C\"))"
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
+sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 2 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

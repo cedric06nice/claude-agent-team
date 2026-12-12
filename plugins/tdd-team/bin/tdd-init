@@ -10,7 +10,8 @@
 #                               GitHub settings to make by hand (init never changes them)
 #   tdd-init --release branch   back to the 🔖 release commit on each branch (the default)
 #
-# Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
+# Also turns on the Bash sandbox for the repository in .claude/settings.local.json (merged,
+# kept out of git). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
 # "changelog" when the repo already keeps a CHANGELOG.md listed under notes), and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
 # Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack).
@@ -151,6 +152,62 @@ if [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && jq -e 'type == "object" and (
   elif set_key "$cfg" changelog CHANGELOG.md; then say "set \"changelog\": \"CHANGELOG.md\" in $cfg, so releases update it"
   else say "add \"changelog\": \"CHANGELOG.md\" to $cfg yourself (no \"stack\" line to put it next to)"
   fi
+fi
+
+# --- the Bash sandbox: .claude/settings.local.json ----------------------------------
+# The team's commands (test, lint, format, git, gh) run inside the Bash sandbox with no way
+# out. The block goes in the local settings file because its paths are per machine, kept out of git.
+# Merged into what is there: other keys stay, lists gain the team's entries, the switches are set.
+sandbox_want() {
+  local hosts='[]' writes='[]' excl='[]' v d
+  case "$stack" in
+    typescript) hosts='["registry.npmjs.org"]'; writes='["~/.bun/install/cache"]' ;;
+    flutter) hosts='["pub.dev", "storage.googleapis.com"]'; writes='["~/.pub-cache"]' ;;
+    swift)
+      # xcodebuild cannot run sandboxed (xctest needs a pseudo-terminal), so test and build run outside;
+      # the guard keeps them to the bare paths.json commands. xccov and SwiftPM write the per-user dirs.
+      excl='["xcodebuild test *", "xcodebuild build *"]'
+      for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
+        d=$(getconf "$v" 2>/dev/null) || continue
+        d=$(cd "$d" 2>/dev/null && pwd -P) || continue
+        writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
+      done ;;
+  esac
+  # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
+  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" '{sandbox: (
+    {enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, enableWeakerNetworkIsolation: true,
+     network: {allowedDomains: (["github.com", "api.github.com"] + $h)}}
+    + (if $w == [] then {} else {filesystem: {allowWrite: $w}} end)
+    + (if $x == [] then {} else {excludedCommands: $x} end))}'
+}
+local_cfg=.claude/settings.local.json
+[ -L "$local_cfg" ] && die "refusing to write through a symlink: $local_cfg"
+want_sb=$(sandbox_want) || die "cannot build the sandbox settings"
+if [ ! -f "$local_cfg" ]; then
+  mkdir -p .claude || die "cannot create .claude"
+  printf '%s\n' "$want_sb" >"$local_cfg" || die "cannot write $local_cfg"
+  say "wrote the Bash sandbox settings to $local_cfg"
+elif ! jq -e 'type == "object"' "$local_cfg" >/dev/null 2>&1; then
+  say "$local_cfg is not valid JSON, left as it is: fix it and rerun init, or add this yourself: $(jq -c . <<<"$want_sb")"
+else
+  merged=$(jq --argjson w "$want_sb" '
+    def m($a; $b): reduce ($b | keys_unsorted[]) as $k ($a;
+      .[$k] = (if ($a[$k] | type) == "object" and ($b[$k] | type) == "object" then m($a[$k]; $b[$k])
+               elif ($a[$k] | type) == "array" and ($b[$k] | type) == "array" then $a[$k] + ($b[$k] - $a[$k])
+               else $b[$k] end));
+    m(.; $w)' "$local_cfg") || die "cannot merge the sandbox settings into $local_cfg"
+  if [ "$(jq -S . "$local_cfg")" = "$(jq -S . <<<"$merged")" ]; then
+    say "$local_cfg unchanged"
+  else
+    printf '%s\n' "$merged" >"$local_cfg" || die "cannot write $local_cfg"
+    say "updated the sandbox in $local_cfg"
+  fi
+fi
+if [ -f "$local_cfg" ] && ! git check-ignore -q "$local_cfg" 2>/dev/null; then
+  exclude=$(git rev-parse --git-path info/exclude) || die "cannot find .git/info/exclude"
+  mkdir -p "$(dirname "$exclude")" || die "cannot create $(dirname "$exclude")"
+  printf '%s\n' "$local_cfg" >>"$exclude" || die "cannot write $exclude"
+  say "added $local_cfg to $exclude: its paths are for this machine only, never commit it"
 fi
 
 # --- CLAUDE.md ---------------------------------------------------------------------
