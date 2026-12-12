@@ -236,6 +236,8 @@ expect_has 'ci: action pinned to the plugin version' "$(wf tdd-release.yml)" "ac
 expect_has 'ci: title action pinned too' "$(wf tdd-pr-title.yml)" "actions/pr-title@v$pver"
 expect_lacks 'ci: no placeholder left' "$(wf tdd-release.yml)$(wf tdd-pr-title.yml)" 'TDD_TEAM_REF'
 expect_has 'ci: on the default branch' "$(wf tdd-release.yml)" 'branches: [trunk]'
+expect_has 'ci: release checkout on Node 24' "$(wf tdd-release.yml)" 'actions/checkout@v7'
+expect_has 'ci: title checkout on Node 24' "$(wf tdd-pr-title.yml)" 'actions/checkout@v7'
 expect_out 'ci: token command' 'gh secret set TDD_RELEASE_TOKEN --repo someone/shop'
 expect_out 'ci: token permissions' 'Pull requests: Read and write'
 expect_out 'ci: action access command' 'repos/cedric06nice/claude-agent-team/actions/permissions/access -f access_level=user'

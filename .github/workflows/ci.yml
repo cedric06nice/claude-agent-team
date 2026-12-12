@@ -12,7 +12,7 @@ jobs:
   shellcheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: shellcheck -x plugins/tdd-team/scripts/*.sh plugins/tdd-team/bin/* tests/*.sh actions/*/*.sh
 
   hook-tests:
@@ -26,7 +26,7 @@ jobs:
             shell: /bin/bash   # bash 3.2, as on a stock Mac
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ${{ matrix.shell }} --version | head -1
       - run: ${{ matrix.shell }} tests/guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/format-on-edit.test.sh ${{ matrix.shell }}
@@ -39,8 +39,8 @@ jobs:
   plugin-validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npx -y @anthropic-ai/claude-code plugin validate .
