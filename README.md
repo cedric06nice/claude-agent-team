@@ -10,7 +10,9 @@ claude-agent-team/
 │   ├── agents/                          orchestrator + 17 agents
 │   ├── hooks/hooks.json                 PreToolUse → scripts/guard.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
-│   └── skills/application-versioning/   commit, version, release-notes workflow
+│   └── skills/
+│       ├── application-versioning/      commit, version, release-notes workflow
+│       └── fix-build/                   manual build-fix loop (/tdd-team:fix-build)
 └── templates/
     ├── global/CLAUDE.md                 → merge into ~/.claude/CLAUDE.md
     ├── global/settings.json             → merge into ~/.claude/settings.json
