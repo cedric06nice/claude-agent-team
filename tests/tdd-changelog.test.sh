@@ -2,6 +2,7 @@
 # Tests for plugins/tdd-team/bin/tdd-changelog.
 # Usage: tests/tdd-changelog.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # Each case builds a throwaway repo with fixed commit dates, runs the generator and compares the whole file.
+# shellcheck disable=SC2016  # the bash version is expanded by the shell under test, not here
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
