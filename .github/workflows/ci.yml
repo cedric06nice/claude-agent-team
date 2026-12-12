@@ -31,6 +31,8 @@ jobs:
       - run: ${{ matrix.shell }} tests/guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/format-on-edit.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-changelog.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/tdd-init.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/init-nudge.test.sh ${{ matrix.shell }}
 
   plugin-validate:
     runs-on: ubuntu-latest

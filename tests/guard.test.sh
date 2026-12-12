@@ -34,7 +34,7 @@ git -C "$tmp/seed" push -q origin main --tags 2>/dev/null
 proj="$tmp/proj"
 git clone -q "$tmp/origin.git" "$proj" 2>/dev/null
 mkdir -p "$proj/.claude"
-cp "$repo/templates/project/typescript/.claude/paths.json" "$proj/.claude/paths.json"
+cp "$repo/plugins/tdd-team/templates/project/typescript/.claude/paths.json" "$proj/.claude/paths.json"
 git -C "$proj" switch -q -c feat/1-thing
 echo 'export const b = 2' >"$proj/src/b.ts"
 git -C "$proj" add src/b.ts && git -C "$proj" commit -qm '✨ feat: b (coverage: 100.00%)'
