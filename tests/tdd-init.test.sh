@@ -294,5 +294,38 @@ ln -s "$tmp/elsewhere.yml" "$proj/.github/workflows/tdd-release.yml"
 run --release ci; expect_code 'symlinked workflow: refused' 1 $?
 expect_absent 'symlinked workflow: wrote through the link' "$tmp/elsewhere.yml"
 
+# --- an existing CHANGELOG.md is kept by releases --------------------------------------
+fresh; echo '{}' >"$proj/package.json"; echo '# Changelog' >"$proj/CHANGELOG.md"; mkdir -p "$proj/.claude"
+printf '%s\n' '{' '  "stack": "typescript",' '  "notes": ["CHANGELOG.md"]' '}' >"$proj/.claude/paths.json"
+run; expect_code 'changelog key: succeeds' 0 $?
+if jq -e '.changelog == "CHANGELOG.md" and .notes == ["CHANGELOG.md"]' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'changelog key: added, valid JSON'; fi
+expect_out 'changelog key: says so' 'set "changelog": "CHANGELOG.md"'
+run --release ci; expect_same 'changelog key: one key after a rerun' 1 "$(grep -c '"changelog"' "$proj/.claude/paths.json")"
+if jq -e '.changelog == "CHANGELOG.md" and .release == "ci"' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'changelog key: kept beside the release key'; fi
+
+fresh; echo '{}' >"$proj/package.json"; echo '# Changelog' >"$proj/CHANGELOG.md"; mkdir -p "$proj/.claude"
+echo '{"stack": "typescript", "notes": ["*.md"]}' >"$proj/.claude/paths.json"
+run; if jq -e '.changelog == "CHANGELOG.md"' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'changelog key: one-line object, notes glob'; fi
+
+fresh; echo '{}' >"$proj/package.json"; echo '# Changelog' >"$proj/CHANGELOG.md"; mkdir -p "$proj/.claude"
+echo '{"stack": "typescript", "notes": ["docs/*"]}' >"$proj/.claude/paths.json"
+run; expect_code 'changelog not in notes: succeeds' 0 $?
+expect_lacks 'changelog not in notes: no key' "$(paths)" '"changelog"'
+expect_out 'changelog not in notes: says what to add' 'notes'
+
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '{"stack": "typescript", "notes": ["CHANGELOG.md"]}' >"$proj/.claude/paths.json"
+run; expect_lacks 'no CHANGELOG.md: no key' "$(paths)" '"changelog"'
+
+fresh; echo '{}' >"$proj/package.json"; echo '# Changelog' >"$proj/CHANGELOG.md"; mkdir -p "$proj/.claude"
+echo '{"stack": "typescript", "notes": ["CHANGELOG.md", "HISTORY.md"], "changelog": "HISTORY.md"}' >"$proj/.claude/paths.json"
+run; expect_same 'own changelog key: kept' 'HISTORY.md' "$(jq -r .changelog "$proj/.claude/paths.json")"
+
+fresh; touch "$proj/pubspec.yaml"; echo '# Changelog' >"$proj/CHANGELOG.md"; mkdir -p "$proj/.claude"
+echo '{"notes": ["CHANGELOG.md"]}' >"$proj/.claude/paths.json"
+run --stack flutter; expect_code 'changelog key, no stack line: succeeds' 0 $?
+expect_out 'changelog key, no stack line: asks to add it by hand' '"changelog": "CHANGELOG.md"'
+expect_lacks 'changelog key, no stack line: file untouched' "$(paths)" '"changelog"'
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

@@ -24,7 +24,7 @@ Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was g
 - **"kept your .github/workflows/…"**: show me the diff with the template (`${CLAUDE_PLUGIN_ROOT}/templates/project/github/workflows/<file>`) and rerun with `--force` only on my yes.
 
 ## 3. Finish the files
-- `.claude/paths.json`: check that `src`, `test` and every command match this repository (folders that exist, the simulator name from `xcrun simctl list devices available`, `coverage_min` ≥ 75). Remove `changelog` if the repo keeps no `CHANGELOG.md`; if it does and has past tags, suggest `tdd-changelog --backfill`.
+- `.claude/paths.json`: check that `src`, `test` and every command match this repository (folders that exist, the simulator name from `xcrun simctl list devices available`, `coverage_min` ≥ 75). Remove `changelog` if the repo keeps no `CHANGELOG.md`. On a kept `paths.json`, init adds `"changelog": "CHANGELOG.md"` itself when `CHANGELOG.md` exists and is under `notes` (without it, releases leave the file as it is and `tdd-release` warns); relay any line asking to add it by hand. If the repo has past tags and a hand-written changelog, suggest `tdd-changelog --check` first, and `tdd-changelog --backfill` only if the user wants the file rebuilt from history.
 - `CLAUDE.md`: fill in **Stack** and **Release notes** from what the repository shows. Never rewrite sections that were already there.
 
 ## Rules

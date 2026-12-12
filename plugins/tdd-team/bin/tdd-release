@@ -219,7 +219,11 @@ if [ "$stack" = typescript ]; then
 fi
 say "wrote $vfile"
 
-if [ -n "$(jq -r '.changelog // empty' "$cfg")" ]; then
+if [ -z "$(jq -r '.changelog // empty' "$cfg")" ]; then
+  if [ -f CHANGELOG.md ]; then
+    say "warning: CHANGELOG.md left as it is: $cfg has no \"changelog\" key (rerun /tdd-team:init to add it)"
+  fi
+else
   out=$("$bindir/tdd-changelog" 2>&1) || restore "tdd-changelog failed: $out"
   say "$out"
   case "$out" in

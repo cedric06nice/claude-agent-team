@@ -66,6 +66,9 @@ expect_val() {   # expect_val NAME KEY WANT
 expect_err() {   # expect_err NAME TEXT : TEXT appears on stderr
   if grep -qF -- "$2" "$tmp/err"; then ok; else ko "$1: stderr lacks '$2' ($(cat "$tmp/err"))"; fi
 }
+expect_lacks_err() {   # expect_lacks_err NAME TEXT : TEXT does not appear on stderr
+  if grep -qF -- "$2" "$tmp/err"; then ko "$1: stderr has '$2' ($(cat "$tmp/err"))"; else ok; fi
+}
 expect_same() {   # expect_same NAME WANT GOT
   if [ "$2" = "$3" ]; then ok; else ko "$1"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | sed 's/^/      /'; fi
 }
@@ -159,6 +162,14 @@ rel; expect_code 'flutter write: runs' 0 $?
 expect_same 'flutter write: version line' 'version: 1.0.1+38' "$(grep '^version:' "$proj/pubspec.yaml")"
 expect_same 'flutter write: other lines kept' '  sdk: ^3.0.0' "$(tail -n 1 "$proj/pubspec.yaml")"
 if [ -e "$proj/CHANGELOG.md" ]; then ko 'flutter: no changelog key, no changelog'; else ok; fi
+expect_lacks_err 'flutter: no CHANGELOG.md, no warning' 'changelog'
+
+fresh flutter; tag v1.0.0
+echo '# Changelog' >"$proj/CHANGELOG.md"; git -C "$proj" add -A
+commit 2026-01-02 '🐛 fix: crash (coverage: 75.00%)'
+rel; expect_code 'flutter, CHANGELOG.md without key: still releases' 0 $?
+expect_err 'flutter, CHANGELOG.md without key: warns' 'no "changelog" key'
+expect_same 'flutter, CHANGELOG.md without key: file untouched' '# Changelog' "$(cat "$proj/CHANGELOG.md")"
 
 fresh flutter; tag v1.0.0
 printf '%s\n' 'name: pkg' 'version: 1.0.0' >"$proj/pubspec.yaml"
