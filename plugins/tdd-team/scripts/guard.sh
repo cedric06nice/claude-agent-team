@@ -354,6 +354,7 @@ git_read() {   # git_read : allow read-only git commands with their flag allowli
     tag)   # listing only
       FLAGS=(-l --list -n -n[0-9]* --sort=* --points-at=* --contains=* --no-contains=* --merged=* --no-merged=*
         --format=* --column --no-column -i --ignore-case --color --color=* --no-color)
+      VALS=(--sort --points-at --contains --no-contains --merged --no-merged)
       need 2
       [ "$(npos)" -eq 0 ] || has -l --list || deny "git tag may only list tags (use --list for patterns)"
       allow ;;
