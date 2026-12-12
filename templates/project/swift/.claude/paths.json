@@ -6,6 +6,7 @@
   "docs": ["README.md", "docs/*"],
   "version": ["MyApp.xcodeproj/project.pbxproj"],
   "notes": ["CHANGELOG.md", "fastlane/metadata/*"],
+  "changelog": "CHANGELOG.md",
   "coverage_min": 75,
   "commands": {
     "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -quiet",

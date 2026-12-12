@@ -8,6 +8,7 @@ claude-agent-team/
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json
 │   ├── agents/                          orchestrator + 17 agents
+│   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
 │   ├── hooks/hooks.json                 PreToolUse → scripts/guard.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   └── skills/
@@ -52,9 +53,9 @@ claude-agent-team/
 | test-writer | `test` globs | git read, test, coverage, format_check |
 | implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, coverage, lint, format, format_check, deps_add |
 | doc-writer | `docs` globs | — |
-| version-manager | `version`, `notes` globs | git read, add, commit (🔖 format checked), test, coverage |
+| version-manager | `version`, `notes` globs | git read, add, commit (🔖 format checked), test, coverage, `tdd-changelog [--check]` |
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
-| merge-guard | — | git read, rebase/reset only before first push, merge origin/*, test |
+| merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, test for test-reviewer and verifier) |
 
@@ -67,9 +68,10 @@ The guard is a policy layer, not a sandbox: commands from `paths.json` (test, li
 ```
 tests/guard.test.sh            # 400+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
+tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
 ```
 
-CI runs shellcheck and the suite on Linux (bash 5) and macOS (bash 3.2).
+CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).
 
 ## Requirements
 

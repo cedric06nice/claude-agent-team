@@ -6,6 +6,7 @@
   "docs": ["README.md", "docs/*"],
   "version": ["package.json"],
   "notes": ["CHANGELOG.md"],
+  "changelog": "CHANGELOG.md",
   "coverage_min": 75,
   "commands": {
     "test": "bun test",

@@ -10,8 +10,8 @@ Notes are **incremental between actual releases, not per-commit**. The release b
 that tag** — including what other branches merged but have not released — so nothing is overwritten or
 lost when branches run in parallel.
 
-Each note cannot exceed the maximum length of 4000 characters and must be in plain text, with line
-breaks as needed. HTML format is not supported.
+Store and TestFlight notes cannot exceed 4000 characters and must be plain text, with line breaks as
+needed; HTML is not supported. `CHANGELOG.md` is markdown and is never truncated.
 
 ## How to build them (inside §4, after the branch is up to date with `origin/<default>`)
 
@@ -42,9 +42,51 @@ Editing the notes is not "done" until the 🔖 commit reaches the remote and is 
 - **Android / Play** — `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt`
   (the file name follows the build number, so it is created anew at each sync; delete the one the
   previous 🔖 commit created if the build number changed).
-- **Library / app with a changelog** — root `CHANGELOG.md`, "Keep a Changelog" style: keep released
-  sections untouched and regenerate only the top `## [X.Y.Z] - Unreleased` section; on release, the
-  tag turns it into the dated version entry.
+- **Changelog** — `CHANGELOG.md`, written only by `tdd-changelog` (see below).
 
 The exact files, locales, and tone live in the project's own `CLAUDE.md` / memory — read those first
 and follow them; this page is the general pattern.
+
+## CHANGELOG.md — `tdd-changelog`
+
+The plugin ships `bin/tdd-changelog`, on the Bash PATH while the plugin is enabled. It reads the file
+name from `paths.json` → `changelog` (which must also match a `notes` glob) and writes the whole file, so
+every repo gets the same bytes from the same history.
+
+- `tdd-changelog` rewrites the file; `tdd-changelog --check` exits 1 when the file is stale and writes
+  nothing. Those two are what version-manager may run.
+- `tdd-changelog --backfill` rebuilds one section per existing release tag (dated by the tagged commit);
+  `--file PATH` targets a repo without `paths.json`. Maintainer use only.
+
+Rules:
+
+1. A section whose version has a `vX.Y.Z` tag is released and copied byte for byte.
+2. Every other section is dropped and replaced by one section for the version computed as in `SKILL.md`
+   §2 (latest tag bumped by the highest tier in `<tag>..HEAD`), dated by the newest non-🔖 commit in that
+   range, so a re-sync refreshes it. No user-facing commit since the tag → no new section.
+3. Groups, in this order, newest first inside each, empty ones left out: **Changed** (`!` or
+   `BREAKING CHANGE:`, prefixed `**BREAKING:**`), **Added** (`feat`), **Fixed** (`fix`), **Security**
+   (🔒 `fix`). Every other type, 🔖 and merge commits are left out.
+4. Bullet = summary without emoji, type, coverage suffix or PR number, first letter capitalised, scope as
+   a bold prefix: `✨ feat(menu): add category filter (coverage: 82.41%)` →
+   `- **menu:** Add category filter`.
+
+```
+# Changelog
+
+All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
+Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
+
+## [1.3.0] - 2026-12-14
+
+### Added
+
+- **menu:** Add category filter
+
+### Fixed
+
+- Crash on empty cart
+```
+
+Sync conflicts on the file are resolved like version files: take either side, then run `tdd-changelog`.
+With **squash merge** only the PR title survives, so each PR becomes one bullet.

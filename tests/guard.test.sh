@@ -306,6 +306,14 @@ deny_write  $v src/a.ts
 deny $v 'git reset --hard HEAD~1'
 deny $v 'git commit --amend -m x'
 deny $v 'git commit -m "release 1.2.0"'
+allow $v 'tdd-changelog'
+allow $v 'tdd-changelog --check'
+deny  $v 'tdd-changelog --backfill'
+deny  $v 'tdd-changelog --file x.md'
+deny  $v 'tdd-changelog --check --file x.md'
+deny  $v 'tdd-changelog x'
+deny  committer 'tdd-changelog'
+deny  doc-writer 'tdd-changelog'
 allow $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # exactly 72 characters, 76 bytes
 deny  $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # 73 characters
 
@@ -323,7 +331,8 @@ for c in 'git reset --hard HEAD~2' 'git reset --hard origin/main' 'git reset HEA
          'git rebase --root' 'git merge origin/main' 'git merge --no-ff origin/main -s ours' \
          'git merge --no-ff origin/main --no-verify' 'git merge --no-ff origin/main -X theirs' 'git merge --no-ff main' \
          'git checkout --mine -- CHANGELOG.md' 'git checkout --theirs CHANGELOG.md' 'git checkout -- src/a.ts' 'git checkout --theirs -- ' \
-         'git push origin feat/1-thing'; do
+         'git push origin feat/1-thing' 'git checkout --theirs -- src/a.ts' 'git checkout --ours -- CHANGELOG.md src/a.ts' \
+         'git checkout --theirs -- test/a.test.ts'; do
   deny $g "$c"
 done
 git -C "$proj" commit -q --allow-empty -m '✨ feat: not a release (coverage: 100.00%)'

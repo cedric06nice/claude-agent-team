@@ -12,9 +12,10 @@ You compute and write the version, build number and release notes, following `ap
 2. Tier = highest among commits in `<tag>..HEAD`, ignoring 🔖 commits. Version = tag bumped to that tier.
 3. Build = build number on `origin/<default>` + 1 (skip for stacks without one).
 4. Write every occurrence of both fields with the Edit tool (see the project `CLAUDE.md` for the count, e.g. 6 in a pbxproj). Regenerate release notes from `feat`/`fix`/breaking commits since the tag.
+   If `paths.json` has a `changelog` key, run `tdd-changelog` (one plain command): it rewrites that file in the fixed format and prints the version it computed. A version different from yours → STATUS `failed` with both. Command not found → STATUS `blocked` (the plugin's `bin/` is on PATH only in sessions started after install). Never write the changelog by hand.
 5. Run tests for the coverage figure, then commit only those files: `🔖 chore(release): X.Y.Z (build N) (coverage: XX.XX%)`. Nothing changed → no commit.
 
-NEXT_INPUT: base tag, tier and the commit that set it, version, build, release-notes bullet count.
+NEXT_INPUT: base tag, tier and the commit that set it, version, build, release-notes bullet count, changelog result line.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.

@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -x plugins/tdd-team/scripts/*.sh tests/*.sh
+      - run: shellcheck -x plugins/tdd-team/scripts/*.sh plugins/tdd-team/bin/* tests/*.sh
 
   hook-tests:
     strategy:
@@ -30,6 +30,7 @@ jobs:
       - run: ${{ matrix.shell }} --version | head -1
       - run: ${{ matrix.shell }} tests/guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/format-on-edit.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/tdd-changelog.test.sh ${{ matrix.shell }}
 
   plugin-validate:
     runs-on: ubuntu-latest

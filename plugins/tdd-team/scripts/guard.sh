@@ -470,6 +470,13 @@ case "$role" in
       esac
     fi
     case "$role" in
+      version-manager)
+        # the plugin's changelog generator; --backfill and --file are for maintainers only
+        if [ "${W[0]}" = tdd-changelog ]; then
+          [ "${#W[@]}" -eq 1 ] && allow
+          [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --check ] && allow
+          deny "only 'tdd-changelog' or 'tdd-changelog --check'"
+        fi ;;
       committer)
         if [ "${W[0]}" = git ] && [ "${W[1]}" = restore ]; then
           FLAGS=(--staged -S -q --quiet); need 2
@@ -502,8 +509,12 @@ case "$role" in
               allow ;;
             checkout)
               [ "${#W[@]}" -ge 5 ] && [ "${W[3]}" = -- ] || deny "only 'git checkout --theirs|--ours -- <files>'"
-              case "${W[2]}" in --theirs|--ours) allow ;; esac
-              deny "only 'git checkout --theirs|--ours -- <files>'" ;;
+              case "${W[2]}" in --theirs|--ours) ;; *) deny "only 'git checkout --theirs|--ours -- <files>'" ;; esac
+              # only derived files may take a side blindly: version-manager regenerates them afterwards
+              for f in "${W[@]:4}"; do
+                matches "$f" version notes || deny "take a side only on version and release-notes files; real conflict in: $f"
+              done
+              allow ;;
           esac
         fi ;;
     esac
