@@ -8,7 +8,7 @@ trap 'exit 0' EXIT
 input=$(cat 2>/dev/null)
 cwd=""
 command -v jq >/dev/null 2>&1 && cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
-[ -n "$cwd" ] && [ -d "$cwd" ] || cwd=$PWD
+if [ -z "$cwd" ] || [ ! -d "$cwd" ]; then cwd=$PWD; fi
 
 root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
 [ -f "$root/.claude/paths.json" ] && exit 0

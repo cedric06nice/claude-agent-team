@@ -2,6 +2,7 @@
 # Tests for plugins/tdd-team/scripts/init-nudge.sh (SessionStart hook).
 # Usage: tests/init-nudge.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # The hook only ever prints: it must exit 0 and write nothing, whatever it is given.
+# shellcheck disable=SC2016  # the bash version is expanded by the shell under test, not here
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -43,7 +44,7 @@ if command -v jq >/dev/null 2>&1; then
   if jq -e '.systemMessage | test("/tdd-team:init")' "$tmp/out" >/dev/null 2>&1; then ok; else ko "no paths.json: systemMessage names /tdd-team:init ($(cat "$tmp/out"))"; fi
   if jq -e '.hookSpecificOutput.hookEventName == "SessionStart" and (.hookSpecificOutput.additionalContext | test("/tdd-team:init"))' "$tmp/out" >/dev/null 2>&1; then ok; else ko "no paths.json: additionalContext for Claude ($(cat "$tmp/out"))"; fi
 else
-  grep -qF '/tdd-team:init' "$tmp/out" && ok || ko 'no paths.json: names /tdd-team:init'
+  if grep -qF '/tdd-team:init' "$tmp/out"; then ok; else ko 'no paths.json: names /tdd-team:init'; fi
 fi
 if [ "$before" = "$(snapshot "$tmp/bare")" ]; then ok; else ko 'no paths.json: wrote something'; fi
 

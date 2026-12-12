@@ -54,6 +54,16 @@ expect_lacks() {   # expect_lacks NAME HAYSTACK TEXT
 expect_same() {   # expect_same NAME WANT GOT
   if [ "$2" = "$3" ]; then ok; else ko "$1"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | sed 's/^/      /'; fi
 }
+expect_absent() {   # expect_absent NAME PATH
+  if [ -e "$2" ]; then ko "$1"; else ok; fi
+}
+expect_files() {   # expect_files NAME PATH... : every PATH is a regular file
+  local name=$1 f; shift
+  for f in "$@"; do
+    if [ ! -f "$f" ]; then ko "$name: no $f"; return; fi
+  done
+  ok
+}
 count() { printf '%s\n' "$1" | grep -cxF -- "$2"; }
 
 # --- preconditions -----------------------------------------------------------------
@@ -69,8 +79,8 @@ run --bogus; expect_code 'unknown flag: refused' 1 $?
 fresh
 run; expect_code 'nothing to detect: asks for --stack' 3 $?
 expect_out 'nothing to detect: names the flag' '--stack'
-[ -e "$proj/.claude/paths.json" ] && ko 'nothing to detect: wrote paths.json' || ok
-[ -e "$proj/CLAUDE.md" ] && ko 'nothing to detect: wrote CLAUDE.md' || ok
+expect_absent 'nothing to detect: wrote paths.json' \"$proj/.claude/paths.json\"
+expect_absent 'nothing to detect: wrote CLAUDE.md' \"$proj/CLAUDE.md\"
 
 fresh; touch "$proj/pubspec.yaml" "$proj/package.json"
 run; expect_code 'two stacks: asks for --stack' 3 $?
@@ -117,7 +127,7 @@ run; expect_code 'customised paths.json: kept, still succeeds' 0 $?
 expect_out 'customised paths.json: says it was kept' 'kept'
 expect_out 'customised paths.json: names --force' '--force'
 expect_same 'customised paths.json: untouched' '{"stack": "flutter", "src": ["app/*"]}' "$(paths)"
-[ -f "$proj/CLAUDE.md" ] && ok || ko 'customised paths.json: CLAUDE.md still merged'
+expect_files 'customised paths.json: CLAUDE.md still merged' "$proj/CLAUDE.md"
 run --force; expect_code '--force: replaces' 0 $?
 expect_out '--force: says so' 'replaced'
 expect_same '--force: template written' "$(cat "$tpl/flutter/.claude/paths.json")" "$(paths)"
@@ -131,7 +141,7 @@ expect_lacks 'ambiguous repo with paths.json: Flutter versioning dropped' "$(md)
 fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude"
 ln -s "$tmp/elsewhere.json" "$proj/.claude/paths.json"
 run --force; expect_code 'symlinked paths.json: refused' 1 $?
-[ -e "$tmp/elsewhere.json" ] && ko 'symlinked paths.json: wrote through the link' || ok
+expect_absent 'symlinked paths.json: wrote through the link' \"$tmp/elsewhere.json\"
 
 # --- CLAUDE.md: written when missing -----------------------------------------------
 fresh myapp; echo '{}' >"$proj/package.json"
@@ -192,12 +202,12 @@ expect_same 'merge without trailing newline: Stack heading intact' 1 "$(count "$
 fresh; touch "$proj/pubspec.yaml"
 ln -s "$tmp/elsewhere.md" "$proj/CLAUDE.md"
 run; expect_code 'symlinked CLAUDE.md: refused' 1 $?
-[ -e "$tmp/elsewhere.md" ] && ko 'symlinked CLAUDE.md: wrote through the link' || ok
+expect_absent 'symlinked CLAUDE.md: wrote through the link' \"$tmp/elsewhere.md\"
 
 # --- runs from a subfolder, writes at the repository root ---------------------------
 fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/lib/deep"
 dir="$proj/lib/deep" run; expect_code 'subfolder: succeeds' 0 $?
-[ -f "$proj/.claude/paths.json" ] && [ -f "$proj/CLAUDE.md" ] && ok || ko 'subfolder: files at the root'
+expect_files 'subfolder: files at the root' "$proj/.claude/paths.json" "$proj/CLAUDE.md"
 
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
