@@ -49,14 +49,14 @@ claude-agent-team/
 
 | Agent | May write | May run |
 |---|---|---|
-| test-writer | `test` globs | git read, test, coverage |
-| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, coverage, lint, format, deps_add |
+| test-writer | `test` globs | git read, test, coverage, format_check |
+| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, coverage, lint, format, format_check, deps_add |
 | doc-writer | `docs` globs | — |
-| version-manager | `version`, `notes` globs | git read, add, commit, test, coverage |
-| committer | — | git read, add, commit, restore --staged, test, coverage |
+| version-manager | `version`, `notes` globs | git read, add, commit (🔖 format checked), test, coverage |
+| committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, test |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read (+ `gh issue view` for the analyst, test for test-reviewer and verifier) |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, test for test-reviewer and verifier) |
 
 Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. The main session and other agents are not affected.
 
