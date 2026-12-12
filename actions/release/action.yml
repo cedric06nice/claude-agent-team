@@ -1,0 +1,34 @@
+name: tdd-team release
+description: >-
+  After a merge to the default branch: tags a merged release PR (vX.Y.Z), then opens or rebuilds the
+  release PR with the next version, build number and CHANGELOG.md, from the commits since the last tag.
+inputs:
+  token:
+    description: >-
+      Fine-grained token with Contents and Pull requests read/write on this repository
+      (the TDD_RELEASE_TOKEN secret). A PR or tag made with GITHUB_TOKEN would start no workflow.
+    required: true
+  branch:
+    description: Branch that carries the release commit; rebuilt by this action on every run.
+    default: release/next
+outputs:
+  tag:
+    description: The tag pushed by this run, if a release PR was just merged.
+    value: ${{ steps.release.outputs.tag }}
+  version:
+    description: The version the open release PR will release.
+    value: ${{ steps.release.outputs.version }}
+  pr:
+    description: URL of the release PR.
+    value: ${{ steps.release.outputs.pr }}
+runs:
+  using: composite
+  steps:
+    - id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        RELEASE_BRANCH: ${{ inputs.branch }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        TDD_BIN: ${{ github.action_path }}/../../plugins/tdd-team/bin
+      run: '"$GITHUB_ACTION_PATH/release.sh"'

@@ -25,7 +25,11 @@ Three things are **derived from git**, not maintained commit by commit:
 - **release notes** — every user-facing commit since that tag (§3).
 
 They are written **only** by the **🔖 release commit** at the tip of the branch (§4). Feature commits
-never touch them.
+never touch them. Where the release commit is made depends on `release` in `.claude/paths.json`:
+
+- **`"branch"`** (default): every feature branch carries its own 🔖 commit, rebuilt at each sync (§4).
+- **`"ci"`**: no branch carries one. After each merge, CI (the `tdd-release` workflow) opens or rebuilds
+  a single release PR whose only commit is the 🔖 commit; merging it tags `vX.Y.Z`. See "Release by CI".
 
 Why: several sessions can work on different issues in parallel branches. If every commit edited the
 version lines, every rebase would conflict on them, and each branch would only see its own commits, so
@@ -220,6 +224,28 @@ Run before every push, and again whenever `origin/<default>` moves while the PR 
 
 Then push **only** after the user approves: `git push -u origin <branch>` (never `--force`).
 
+## Release by CI (`"release": "ci"`)
+
+Set up with `/tdd-team:init --release ci`, which writes `.github/workflows/tdd-release.yml` and
+`tdd-pr-title.yml` and prints the GitHub settings to make by hand (a fine-grained token stored as
+`TDD_RELEASE_TOKEN`, branch protection). Then:
+
+- **On branches:** §1 as usual. §4 keeps steps 1–3 (sync, tests) and skips steps 4–5: `version-manager`
+  runs `tdd-release --dry-run` and reports the version this branch would release; it writes nothing.
+  The guard refuses version and notes writes, `git add`/`git commit` by version-manager and
+  `tdd-changelog` (write) in this mode.
+- **After every merge to the default branch** the workflow runs `bin/tdd-release`, the same §2 and §3
+  rules as a script: version = latest tag + highest tier since it, build = the build on the default
+  branch + 1, version files written per stack, `CHANGELOG.md` by `tdd-changelog`. It commits
+  `🔖 chore(release): X.Y.Z (build N) (coverage: XX.XX%)` (coverage carried from the newest commit
+  that has one) on `release/next`, rebuilt from the default branch each time, and opens or updates
+  the release PR. Nothing to release → a leftover release PR is closed.
+- **You release by merging the release PR.** The next run tags the 🔖 commit `vX.Y.Z` (with the token,
+  so tag workflows such as a TestFlight upload start). Releases are batched: merge it when you want to ship.
+- `release/next` belongs to the workflow: it is force-updated (with a lease) at every run. Don't push to it.
+- `tdd-pr-title.yml` fails a PR whose title is not in the commit format or carries a lower tier than
+  its commits: with squash merge the title is all that reaches the default branch.
+
 ## Merging and releasing
 
 - The tier of future syncs is read from the commits on `main`. With **squash merge**, only the squash
@@ -229,4 +255,4 @@ Then push **only** after the user approves: `git push -u origin <branch>` (never
 - Protect the default branch with "Require branches to be up to date before merging": when another
   branch merges first, GitHub blocks the PR until §4 runs again.
 - A **release** is a tag: after merging, tag `vX.Y.Z` (from the version file) on the default branch.
-  Only a new tag moves the baseline.
+  Only a new tag moves the baseline. With `"release": "ci"` the workflow tags it when the release PR merges.

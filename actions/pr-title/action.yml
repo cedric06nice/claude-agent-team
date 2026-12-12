@@ -1,0 +1,14 @@
+name: tdd-team PR title
+description: >-
+  Fails when the PR title is not '<emoji> <type>[(scope)][!]: <summary>' or carries a lower tier than
+  the PR's commits. With squash merge only the title reaches the default branch, so it sets the next version.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TITLE: ${{ github.event.pull_request.title }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        TDD_BIN: ${{ github.action_path }}/../../plugins/tdd-team/bin
+      run: '"$TDD_BIN/tdd-release" --check-title "$TITLE" --range "$BASE_SHA..$HEAD_SHA"'

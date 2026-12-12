@@ -313,9 +313,33 @@ deny  $v 'tdd-changelog --file x.md'
 deny  $v 'tdd-changelog --check --file x.md'
 deny  $v 'tdd-changelog x'
 deny  committer 'tdd-changelog'
+allow $v 'tdd-release --dry-run'
+deny  $v 'tdd-release'
+deny  $v 'tdd-release --pending-tag'
+deny  $v 'tdd-release --dry-run --check-title x'
+deny  committer 'tdd-release --dry-run'
 deny  doc-writer 'tdd-changelog'
 allow $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # exactly 72 characters, 76 bytes
 deny  $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # 73 characters
+
+# --- release "ci": no 🔖 commit on branches, CI makes the release after the merge -------
+cp "$proj/.claude/paths.json" "$tmp/paths.branch.json"
+jq '. + {release: "ci"}' "$tmp/paths.branch.json" >"$proj/.claude/paths.json"
+deny_write  $v package.json
+deny_write  $v CHANGELOG.md
+deny  $v 'git add package.json CHANGELOG.md'
+deny  $v 'git commit -m "🔖 chore(release): 1.2.0 (build 5) (coverage: 85.00%)"'
+deny  $v 'tdd-changelog'
+allow $v 'tdd-changelog --check'
+allow $v 'tdd-release --dry-run'
+allow $v 'git describe --tags --abbrev=0'
+allow $v 'bun test'
+allow committer 'git add -A'
+allow committer 'git commit -m "✨ feat: add filter (coverage: 85.00%)"'
+jq '. + {release: "branch"}' "$tmp/paths.branch.json" >"$proj/.claude/paths.json"
+allow_write $v package.json
+allow $v 'tdd-changelog'
+cp "$tmp/paths.branch.json" "$proj/.claude/paths.json"
 
 # --- merge-guard (branch not pushed yet, HEAD is a 🔖 commit) --------------------
 g=merge-guard

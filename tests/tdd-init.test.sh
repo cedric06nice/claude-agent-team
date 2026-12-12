@@ -209,5 +209,88 @@ fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/lib/deep"
 dir="$proj/lib/deep" run; expect_code 'subfolder: succeeds' 0 $?
 expect_files 'subfolder: files at the root' "$proj/.claude/paths.json" "$proj/CLAUDE.md"
 
+# --- CI releases: --release ci ----------------------------------------------------------
+wf() { cat "$proj/.github/workflows/$1" 2>/dev/null; }
+pver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/plugin/.claude-plugin/plugin.json")
+with_origin() {   # with_origin URL DEFAULT : an origin whose default branch is DEFAULT
+  git -C "$proj" remote add origin "$1"
+  git -C "$proj" update-ref "refs/remotes/origin/$2" HEAD
+  git -C "$proj" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$2"
+}
+
+fresh; echo '{}' >"$proj/package.json"
+run; expect_code 'default: branch releases' 0 $?
+expect_absent 'default: no workflows' "$proj/.github"
+expect_lacks 'default: no release key' "$(paths)" '"release"'
+expect_out 'default: points at CI releases' '--release ci'
+
+fresh; run --release bogus; expect_code 'unknown release mode: refused' 1 $?
+
+fresh; echo '{}' >"$proj/package.json"
+with_origin git@github.com:someone/shop.git trunk
+run --release ci; expect_code 'ci: succeeds' 0 $?
+expect_has 'ci: release key' "$(paths)" '"release": "ci",'
+if jq -e '.release == "ci" and .stack == "typescript"' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'ci: paths.json is valid JSON'; fi
+expect_files 'ci: both workflows' "$proj/.github/workflows/tdd-release.yml" "$proj/.github/workflows/tdd-pr-title.yml"
+expect_has 'ci: action pinned to the plugin version' "$(wf tdd-release.yml)" "actions/release@v$pver"
+expect_has 'ci: title action pinned too' "$(wf tdd-pr-title.yml)" "actions/pr-title@v$pver"
+expect_lacks 'ci: no placeholder left' "$(wf tdd-release.yml)$(wf tdd-pr-title.yml)" 'TDD_TEAM_REF'
+expect_has 'ci: on the default branch' "$(wf tdd-release.yml)" 'branches: [trunk]'
+expect_out 'ci: token command' 'gh secret set TDD_RELEASE_TOKEN --repo someone/shop'
+expect_out 'ci: token permissions' 'Pull requests: Read and write'
+expect_out 'ci: action access command' 'repos/cedric06nice/claude-agent-team/actions/permissions/access -f access_level=user'
+expect_out 'ci: branch protection command' 'repos/someone/shop/branches/trunk/protection'
+expect_out 'ci: says it changes no settings' 'changes no GitHub settings'
+expect_out 'ci: says what to commit' 'Commit .claude/paths.json and .github/workflows'
+run; expect_code 'ci rerun without the flag: keeps ci' 0 $?
+expect_out 'ci rerun: workflows unchanged' 'tdd-release.yml unchanged'
+expect_same 'ci rerun: one release key' 1 "$(grep -c '"release"' "$proj/.claude/paths.json")"
+expect_out 'ci rerun: paths.json unchanged' 'paths.json unchanged'
+
+fresh; echo '{}' >"$proj/package.json"
+with_origin https://github.com/someone/shop.git main
+run --release ci; expect_out 'https origin: owner/repo' '--repo someone/shop'
+
+fresh; echo '{}' >"$proj/package.json"
+with_origin https://gitlab.com/someone/shop.git main
+run --release ci; expect_out 'origin not on GitHub: placeholder repo' '<owner>/<repo>'
+
+fresh; echo '{}' >"$proj/package.json"
+run --release ci; expect_code 'no origin: still succeeds' 0 $?
+expect_out 'no origin: placeholder repo' '<owner>/<repo>'
+
+fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude" "$proj/.github/workflows"
+echo '{"stack": "flutter", "src": ["app/*"]}' >"$proj/.claude/paths.json"
+echo 'mine' >"$proj/.github/workflows/tdd-release.yml"
+run --release ci; expect_code 'ci on a customised repo: succeeds' 0 $?
+if jq -e '.release == "ci" and .src == ["app/*"]' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'ci on a customised paths.json: key added, rest kept'; fi
+expect_out 'ci on a customised repo: says the key was set' 'release'
+expect_same 'ci: own workflow kept' 'mine' "$(wf tdd-release.yml)"
+expect_out 'ci: kept workflow names --force' 'kept your .github/workflows/tdd-release.yml'
+expect_files 'ci: the missing workflow is still written' "$proj/.github/workflows/tdd-pr-title.yml"
+run --release ci --force; expect_has 'ci --force: workflow replaced' "$(wf tdd-release.yml)" 'name: tdd-release'
+
+fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude"
+printf '%s\n' '{' '  "src": ["lib/*"],' '  "stack": "flutter"' '}' >"$proj/.claude/paths.json"
+run --release ci; expect_code 'ci: stack as the last key' 0 $?
+if jq -e '.release == "ci"' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'ci: stack as the last key keeps valid JSON'; fi
+
+fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude"
+echo '{"src": ["lib/*"]}' >"$proj/.claude/paths.json"
+run --stack flutter --release ci; expect_code 'ci: paths.json without stack' 0 $?
+expect_out 'ci: no stack key, asks to add release by hand' '"release": "ci"'
+
+fresh; echo '{}' >"$proj/package.json"
+run --release ci
+run --release branch; expect_code 'back to branch: succeeds' 0 $?
+if jq -e '.release == "branch"' "$proj/.claude/paths.json" >/dev/null; then ok; else ko 'back to branch: key set to branch'; fi
+expect_out 'back to branch: says the workflows stay' 'delete'
+expect_files 'back to branch: workflows left alone' "$proj/.github/workflows/tdd-release.yml"
+
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.github/workflows"
+ln -s "$tmp/elsewhere.yml" "$proj/.github/workflows/tdd-release.yml"
+run --release ci; expect_code 'symlinked workflow: refused' 1 $?
+expect_absent 'symlinked workflow: wrote through the link' "$tmp/elsewhere.yml"
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

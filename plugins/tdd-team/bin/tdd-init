@@ -4,7 +4,11 @@
 #
 #   tdd-init                    detect the stack, write what is missing
 #   tdd-init --stack STACK      swift | flutter | typescript, when detection fails or is ambiguous
-#   tdd-init --force            replace an existing .claude/paths.json with the template
+#   tdd-init --force            replace an existing .claude/paths.json (and workflows) with the template
+#   tdd-init --release ci       CI makes the releases: sets "release": "ci" in paths.json, writes
+#                               .github/workflows/tdd-release.yml and tdd-pr-title.yml, and prints the
+#                               GitHub settings to make by hand (init never changes them)
+#   tdd-init --release branch   back to the 🔖 release commit on each branch (the default)
 #
 # Safe to rerun: an existing paths.json is kept unless --force, and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
@@ -15,14 +19,18 @@ export LC_ALL=C
 
 die() { echo "tdd-init: $*" >&2; exit 1; }
 say() { echo "tdd-init: $*"; }
-usage="usage: tdd-init [--stack swift|flutter|typescript] [--force]"
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force]"
 
-stack="" force=0
+stack="" force=0 release=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack)
       [ $# -ge 2 ] || die "$usage"
       case "$2" in swift|flutter|typescript) stack=$2 ;; *) die "unknown stack '$2'. $usage" ;; esac
+      shift ;;
+    --release)
+      [ $# -ge 2 ] || die "$usage"
+      case "$2" in ci|branch) release=$2 ;; *) die "unknown release mode '$2'. $usage" ;; esac
       shift ;;
     --force) force=1 ;;
     *) die "$usage" ;;
@@ -34,6 +42,8 @@ done
 self=$0
 [ -L "$self" ] && self=$(readlink "$self")
 tpl=$(cd "$(dirname "$self")/../templates/project" 2>/dev/null && pwd -P) || die "templates not found next to $0"
+plugin_json="$tpl/../../.claude-plugin/plugin.json"
+action_repo=cedric06nice/claude-agent-team   # where actions/release and actions/pr-title live
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root" || die "cannot enter $root"
@@ -60,7 +70,39 @@ if [ -z "$stack" ]; then
 fi
 
 # --- .claude/paths.json ------------------------------------------------------------
+release_of() {   # the "release" value in paths.json, if any
+  sed -n 's/.*"release"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$cfg" 2>/dev/null | head -n 1
+}
+# set_release FILE MODE : replace the "release" line, or add one just before the "stack" line
+set_release() {
+  local out
+  out=$(awk -v m="$2" '
+    /^[[:space:]]*"release"[[:space:]]*:/ { sub(/"release"[[:space:]]*:[[:space:]]*"[a-z]*"/, "\"release\": \"" m "\""); done = 1 }
+    { lines[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (!done && lines[i] ~ /^[[:space:]]*"stack"[[:space:]]*:/) {   # its own line
+          ind = lines[i]; sub(/[^[:space:]].*$/, "", ind)
+          print ind "\"release\": \"" m "\","
+          done = 1
+        } else if (!done && match(lines[i], /"stack"[[:space:]]*:/)) {   # inside a one-line object
+          lines[i] = substr(lines[i], 1, RSTART - 1) "\"release\": \"" m "\", " substr(lines[i], RSTART)
+          done = 1
+        }
+        print lines[i]
+      }
+      if (!done) exit 3
+    }' "$1") || return 1
+  printf '%s\n' "$out" >"$1"
+}
+[ -z "$release" ] && [ -f "$cfg" ] && release=$(release_of)
 want=$(cat "$tpl/$stack/.claude/paths.json") || die "no template for $stack"
+if [ "$release" = ci ]; then   # the template as init writes it for CI releases
+  wtmp=$(mktemp "${TMPDIR:-/tmp}/tdd-init.XXXXXX") || die "cannot create a temporary file"
+  printf '%s\n' "$want" >"$wtmp"
+  set_release "$wtmp" ci || die "the $stack template has no stack line"
+  want=$(cat "$wtmp"); rm -f "$wtmp"
+fi
 if [ "$stack" = swift ]; then
   projs=$(xcodeprojs)
   case "$projs" in
@@ -80,6 +122,12 @@ elif [ "$force" -eq 1 ]; then
   say "replaced $cfg with the $stack template"
 else
   say "kept your $cfg (it differs from the $stack template; --force replaces it)"
+fi
+if [ -n "$release" ] && [ "$(release_of)" != "$release" ]; then
+  if { [ "$release" = branch ] && [ -z "$(release_of)" ]; }; then :
+  elif set_release "$cfg" "$release"; then say "set \"release\": \"$release\" in $cfg"
+  else say "add \"release\": \"$release\" to $cfg yourself (no \"stack\" line to put it next to)"
+  fi
 fi
 
 # --- CLAUDE.md ---------------------------------------------------------------------
@@ -131,6 +179,62 @@ else
   done <<<"$tmpl"
   flush
   if [ -n "$added" ]; then say "added to $md: ${added#, }"; else say "$md already has every section"; fi
+fi
+
+# --- CI releases ----------------------------------------------------------------------
+owner_repo() {
+  local u
+  u=$(git remote get-url origin 2>/dev/null) || { echo '<owner>/<repo>'; return; }
+  u=${u%.git}
+  case "$u" in
+    *github.com[:/]*/*) u=${u#*github.com}; u=${u#?}; echo "$u" ;;
+    *) echo '<owner>/<repo>' ;;
+  esac
+}
+if [ "$release" = ci ]; then
+  def=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) && def=${def#origin/}
+  [ -n "$def" ] || def=$(git branch --show-current 2>/dev/null)
+  def=${def:-main}
+  ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$plugin_json" | head -n 1)
+  [ -n "$ver" ] || die "cannot read the plugin version from $plugin_json"
+  [ -L .github ] || [ -L .github/workflows ] && die "refusing to write through a symlink: .github"
+  mkdir -p .github/workflows || die "cannot create .github/workflows"
+  for w in tdd-release.yml tdd-pr-title.yml; do
+    f=.github/workflows/$w
+    [ -L "$f" ] && die "refusing to write through a symlink: $f"
+    body=$(sed -e "s/@TDD_TEAM_REF/@v$ver/" -e "s/branches: \[main\]/branches: [$def]/" "$tpl/github/workflows/$w") \
+      || die "no workflow template $w"
+    if [ ! -f "$f" ]; then
+      printf '%s\n' "$body" >"$f" || die "cannot write $f"; say "wrote $f"
+    elif [ "$(cat "$f")" = "$body" ]; then
+      say "$f unchanged"
+    elif [ "$force" -eq 1 ]; then
+      printf '%s\n' "$body" >"$f" || die "cannot write $f"; say "replaced $f"
+    else
+      say "kept your $f (it differs from the template; --force replaces it)"
+    fi
+  done
+  r=$(owner_repo)
+  cat <<EOM
+tdd-init: CI releases: init changes no GitHub settings. Left for you, once per repository:
+  1. A fine-grained token at https://github.com/settings/personal-access-tokens/new
+     Repository access: only $r. Permissions: Contents: Read and write, Pull requests: Read and write.
+     Then store it (gh asks for the value):
+       gh secret set TDD_RELEASE_TOKEN --repo $r
+  2. While $action_repo is private, let your repositories use its actions (once for all of them):
+       gh api -X PUT repos/$action_repo/actions/permissions/access -f access_level=user
+  3. Protect $def: changes through PRs only, branches up to date before merging:
+       gh api -X PUT repos/$r/branches/$def/protection --input - <<'JSON'
+       {"required_status_checks": {"strict": true, "contexts": []}, "enforce_admins": false,
+        "required_pull_request_reviews": {"required_approving_review_count": 0}, "restrictions": null}
+       JSON
+  4. Commit .claude/paths.json and .github/workflows on a branch and merge it through a PR; the next
+     merge to $def opens the release PR (branch release/next). You release by merging it.
+EOM
+elif [ "$release" = branch ] && [ -f .github/workflows/tdd-release.yml ]; then
+  say "release is \"branch\": delete .github/workflows/tdd-release.yml and tdd-pr-title.yml if CI should stop releasing"
+else
+  say "releases: each branch carries its 🔖 release commit; for releases made by CI after the merge, rerun with --release ci"
 fi
 
 say "next: check $cfg (folders, commands, coverage_min) and fill in CLAUDE.md's Stack and Release notes"
