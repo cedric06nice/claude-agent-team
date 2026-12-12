@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
+Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
+
+## [1.3.0] - 2026-12-12
+
+### Added
+
+- **skills:** Generate CHANGELOG.md from history
+
+### Security
+
+- **guard:** Limit conflict sides to derived files
+
+## [1.2.2] - 2026-12-12
+
+### Fixed
+
+- **skills:** Spell guard-safe git commands in versioning skill
+- **guard:** Accept spaced filter values on git tag
+
+## [1.2.1] - 2026-12-12
+
+### Fixed
+
+- **agents:** State the guard's bash rules in agent prompts
+- **hooks:** Stop formatting version, notes and deps files
+- **guard:** Enforce commit format, allow amend and tag reads
+
+## [1.2.0] - 2026-12-12
+
+### Added
+
+- **skills:** Add fix-build skill
+
+## [1.1.1] - 2026-12-12
+
+### Security
+
+- **guard:** Close flag and refspec bypasses
+
+## [1.1.0] - 2026-12-10
+
+### Added
+
+- **hooks:** Add xcode protection and multi-stack formatter
