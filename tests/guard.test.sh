@@ -126,8 +126,12 @@ for c in 'git status --porcelain' 'git status -sb' 'git log --oneline -n 5' 'git
          "git branch --list 'feat/*'" 'git branch --contains=HEAD' 'git branch --merged=origin/main' \
          'git tag' 'git tag --list' 'git tag -l' "git tag --list 'v*'" 'git tag --list --sort=-v:refname' \
          'git tag -l --sort=-creatordate' 'git tag --points-at=HEAD' 'git tag --list --contains=HEAD' \
-         'git tag --merged=origin/main'; do
+         'git tag --merged=origin/main' 'git tag --merged origin/main --sort=-v:refname' \
+         'git tag --contains HEAD' 'git tag --points-at HEAD' 'git tag --sort refname'; do
   allow $r "$c"
+done
+for c in 'git tag --contains -d' 'git tag --sort -v:refname' 'git tag --points-at HEAD v2.0.0'; do
+  deny $r "$c"
 done
 for c in 'git tag -d v1.0.0' 'git tag --delete v1.0.0' 'git tag -a v2.0.0 -m x' 'git tag -f v1.0.0' \
          'git tag v2.0.0 HEAD' 'git tag -s v2.0.0' 'git tag --list --file=x' 'git tag -m x v2'; do

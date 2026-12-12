@@ -38,7 +38,10 @@ push or a merge.
 The plugin's guard hook allows **one plain command per call**: no pipes, `;`, `&&`, redirects or
 `$(...)`. The bash snippets below show the logic; under the guard, run each `git` command on its own
 (`git describe …`, `git log --format=%s <tag>..HEAD`, `git show origin/<default>:<file>`), work out the
-tier and numbers yourself, and write files with the Edit tool. Roles: `committer` runs §1,
+tier and numbers yourself, and write files with the Edit tool. Quote every pattern, or the guard
+refuses it as a shell glob: `git describe --tags --abbrev=0 --match 'v[0-9]*' origin/<default>`,
+`git tag --list 'v*' --sort=-v:refname`. Name refs plainly (`v1.2.0`, not `v1.2.0^{commit}`) and never
+use `git -C`: you already run in the project root. Roles: `committer` runs §1,
 `merge-guard` §4 steps 1–2, `version-manager` §2, §3 and §4 steps 3–6, `git-publisher` the push.
 
 ## When to run
