@@ -19,7 +19,7 @@ pass=0 fail=0
 # --- fixture -------------------------------------------------------------------
 proj="$tmp/proj"
 mkdir -p "$proj/.claude" "$proj/src/feature" "$proj/test" "$proj/docs" "$proj/node_modules/.bin"
-cp "$repo/templates/project/typescript/.claude/paths.json" "$proj/.claude/paths.json"
+cp "$repo/plugins/tdd-team/templates/project/typescript/.claude/paths.json" "$proj/.claude/paths.json"
 echo '{}' >"$proj/biome.json"
 log="$tmp/formatted.log"
 cat >"$proj/node_modules/.bin/biome" <<EOF

@@ -9,19 +9,22 @@ claude-agent-team/
 │   ├── .claude-plugin/plugin.json
 │   ├── agents/                          orchestrator + 17 agents
 │   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
-│   ├── hooks/hooks.json                 PreToolUse → scripts/guard.sh
+│   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
+│   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
-│   └── skills/
-│       ├── application-versioning/      commit, version, release-notes workflow
-│       └── fix-build/                   manual build-fix loop (/tdd-team:fix-build)
-└── templates/
-    ├── global/CLAUDE.md                 → merge into ~/.claude/CLAUDE.md
-    ├── global/settings.json             → merge into ~/.claude/settings.json
-    └── project/                         → copy into each repository
-        ├── CLAUDE.md
-        ├── flutter/.claude/paths.json
-        ├── swift/.claude/paths.json
-        └── typescript/.claude/paths.json
+│   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json
+│   ├── skills/
+│   │   ├── application-versioning/      commit, version, release-notes workflow
+│   │   ├── fix-build/                   manual build-fix loop (/tdd-team:fix-build)
+│   │   └── init/                        set a repository up (/tdd-team:init)
+│   └── templates/
+│       ├── global/CLAUDE.md             → merge into ~/.claude/CLAUDE.md
+│       ├── global/settings.json         → merge into ~/.claude/settings.json
+│       └── project/                     → written into each repository by /tdd-team:init
+│           ├── CLAUDE.md
+│           ├── flutter/.claude/paths.json
+│           ├── swift/.claude/paths.json
+│           └── typescript/.claude/paths.json
 ```
 
 ## Install
@@ -69,6 +72,8 @@ The guard is a policy layer, not a sandbox: commands from `paths.json` (test, li
 tests/guard.test.sh            # 400+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
+tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge
+tests/init-nudge.test.sh       # SessionStart reminder: silent unless a git repo lacks paths.json
 ```
 
 CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).

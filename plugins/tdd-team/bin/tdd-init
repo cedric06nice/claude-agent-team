@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# tdd-init — sets a repository up for the tdd-team: .claude/paths.json and CLAUDE.md from the
+# plugin's templates for the detected stack.
+#
+#   tdd-init                    detect the stack, write what is missing
+#   tdd-init --stack STACK      swift | flutter | typescript, when detection fails or is ambiguous
+#   tdd-init --force            replace an existing .claude/paths.json with the template
+#
+# Safe to rerun: an existing paths.json is kept unless --force, and CLAUDE.md only ever gains the
+# template sections whose heading it lacks; text already there is never changed.
+# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack).
+# Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "tdd-init: $*" >&2; exit 1; }
+say() { echo "tdd-init: $*"; }
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--force]"
+
+stack="" force=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stack)
+      [ $# -ge 2 ] || die "$usage"
+      case "$2" in swift|flutter|typescript) stack=$2 ;; *) die "unknown stack '$2'. $usage" ;; esac
+      shift ;;
+    --force) force=1 ;;
+    *) die "$usage" ;;
+  esac
+  shift
+done
+
+# The templates ship inside the plugin, next to bin/: this is what an installed copy has.
+self=$0
+[ -L "$self" ] && self=$(readlink "$self")
+tpl=$(cd "$(dirname "$self")/../templates/project" 2>/dev/null && pwd -P) || die "templates not found next to $0"
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+cd "$root" || die "cannot enter $root"
+name=$(basename "$root")
+cfg=.claude/paths.json
+
+# --- stack -------------------------------------------------------------------------
+xcodeprojs() { find . -maxdepth 1 -name '*.xcodeproj' -type d | sed 's#^\./##; s#\.xcodeproj$##' | sort; }
+if [ -z "$stack" ] && [ -f "$cfg" ]; then   # a rerun keeps the stack the repo already chose
+  stack=$(sed -n 's/.*"stack"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$cfg" | head -n 1)
+  case "$stack" in swift|flutter|typescript) ;; *) stack="" ;; esac
+fi
+if [ -z "$stack" ]; then
+  found=""
+  { [ -n "$(xcodeprojs)" ] || [ -f Package.swift ]; } && found="$found swift"
+  [ -f pubspec.yaml ] && found="$found flutter"
+  [ -f package.json ] && found="$found typescript"
+  found=${found# }
+  case "$found" in
+    "") say "could not detect the stack (no .xcodeproj, Package.swift, pubspec.yaml or package.json); rerun with --stack swift|flutter|typescript" >&2; exit 3 ;;
+    *" "*) say "several stacks detected: $found; rerun with --stack and one of them" >&2; exit 3 ;;
+    *) stack=$found ;;
+  esac
+fi
+
+# --- .claude/paths.json ------------------------------------------------------------
+want=$(cat "$tpl/$stack/.claude/paths.json") || die "no template for $stack"
+if [ "$stack" = swift ]; then
+  projs=$(xcodeprojs)
+  case "$projs" in
+    ""|*$'\n'*) say "replace MyApp in $cfg with your app's folder, scheme and .xcodeproj names" ;;
+    *) want=${want//MyApp/$projs} ;;
+  esac
+fi
+[ -L "$cfg" ] && die "refusing to write through a symlink: $cfg"
+if [ ! -f "$cfg" ]; then
+  mkdir -p .claude || die "cannot create .claude"
+  printf '%s\n' "$want" >"$cfg" || die "cannot write $cfg"
+  say "wrote $cfg ($stack)"
+elif [ "$(cat "$cfg")" = "$want" ]; then
+  say "$cfg unchanged"
+elif [ "$force" -eq 1 ]; then
+  printf '%s\n' "$want" >"$cfg" || die "cannot write $cfg"
+  say "replaced $cfg with the $stack template"
+else
+  say "kept your $cfg (it differs from the $stack template; --force replaces it)"
+fi
+
+# --- CLAUDE.md ---------------------------------------------------------------------
+case "$stack" in
+  swift) mine='Swift / Xcode' ;;
+  flutter) mine='Flutter' ;;
+  typescript) mine='TypeScript / Bun' ;;
+esac
+tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+[ -n "$tag" ] || say "no vX.Y.Z tag yet: tag the last release (e.g. git tag v0.1.0) before running the team"
+
+# The template, made for this repo: its name, its stack's versioning line, its last release.
+render() {
+  awk -v name="$name" -v mine="- **$mine**" -v tag="$tag" '
+    /^<!-- Copy to the repository root/ { skip_blank = 1; next }
+    skip_blank && /^$/ { skip_blank = 0; next }
+    { skip_blank = 0 }
+    /^<!-- Keep only your stack -->$/ { next }
+    /^- \*\*(Flutter|Swift \/ Xcode|TypeScript \/ Bun)\*\*/ && index($0, mine) != 1 { next }
+    /^# <Project name>$/ { print "# " name; next }
+    tag != "" { gsub(/`v\?\.\?\.\?`/, "`" tag "`") }
+    { print }
+  ' "$tpl/CLAUDE.md"
+}
+
+md=CLAUDE.md
+[ -L "$md" ] && die "refusing to write through a symlink: $md"
+if [ ! -f "$md" ]; then
+  render >"$md" || die "cannot write $md"
+  say "wrote $md"
+else
+  # Each template section starts at a "## " heading and runs to the next one. A section is added
+  # only when the file has no line equal to its heading.
+  tmpl=$(render)
+  added="" chunk="" heading=""
+  flush() {
+    if [ -n "$heading" ] && ! grep -qxF -- "$heading" "$md"; then
+      while [ "${chunk%$'\n'}" != "$chunk" ]; do chunk=${chunk%$'\n'}; done
+      [ -n "$(tail -c 1 "$md")" ] && printf '\n' >>"$md"
+      printf '\n%s\n' "$chunk" >>"$md" || die "cannot write $md"
+      added="$added, ${heading#\#\# }"
+    fi
+  }
+  while IFS= read -r line; do
+    case "$line" in
+      '## '*) flush; heading=$line; chunk="$line"$'\n' ;;
+      *) [ -n "$heading" ] && chunk="$chunk$line"$'\n' ;;
+    esac
+  done <<<"$tmpl"
+  flush
+  if [ -n "$added" ]; then say "added to $md: ${added#, }"; else say "$md already has every section"; fi
+fi
+
+say "next: check $cfg (folders, commands, coverage_min) and fill in CLAUDE.md's Stack and Release notes"
