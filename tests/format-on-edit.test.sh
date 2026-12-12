@@ -2,6 +2,7 @@
 # Tests for plugins/tdd-team/scripts/format-on-edit.sh.
 # Usage: tests/format-on-edit.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # A fake Biome records every file it is asked to format, so each case checks whether the hook formatted the file.
+# shellcheck disable=SC2016  # the bash version is expanded by the shell under test, not here
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
