@@ -76,7 +76,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 
 Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. The main session and other agents are not affected.
 
-The guard is a policy layer, not a sandbox: commands from `paths.json` (test, lint, format) run project code with your user's rights. Pair it with Claude Code's sandbox if you need a hard boundary.
+The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Seatbelt on macOS), which `/tdd-team:init` turns on in the project's `.claude/settings.local.json` (kept out of git: its paths are per machine): `enabled`, `failIfUnavailable`, `allowUnsandboxedCommands: false`, the stack's package hosts plus GitHub under `network.allowedDomains`, its package cache under `filesystem.allowWrite`, and `enableWeakerNetworkIsolation` so `gh` can verify GitHub's certificate. The guard refuses any agent call that sets `dangerouslyDisableSandbox`, and the SessionStart hook warns when a repo with `paths.json` has the sandbox off. Swift is the exception: `xcodebuild test` cannot run sandboxed (xctest needs a pseudo-terminal), so init excludes `xcodebuild test *` and `xcodebuild build *` and the guard's bare-command rule is the only control on them; it also allows writes to the per-user temp and cache folders (`getconf DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`) for xccov and SwiftPM. A SwiftPM package's own `swift build` / `swift test` need `--disable-sandbox` in `paths.json`, since SwiftPM's sandbox cannot nest. The sandbox is not a full security boundary either: sandboxed commands can still read most files, so add `sandbox.credentials` entries for anything sensitive.
 
 ## Tests
 
@@ -84,10 +84,10 @@ The guard is a policy layer, not a sandbox: commands from `paths.json` (test, li
 tests/guard.test.sh            # 400+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
-tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci
+tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci, sandbox block
 tests/tdd-release.test.sh      # version, build and files per stack, --pending-tag, --check-title
 tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
-tests/init-nudge.test.sh       # SessionStart reminder: silent unless a git repo lacks paths.json
+tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, or with the sandbox off
 ```
 
 CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).

@@ -1,6 +1,6 @@
 ---
 name: init
-description: Set the current repository up for the tdd-team — writes .claude/paths.json for its stack (Swift, Flutter, TypeScript/bun), merges the template sections into CLAUDE.md, and with "ci" installs the CI release workflows. Safe to rerun. Run it with /tdd-team:init [swift|flutter|typescript] [ci].
+description: Set the current repository up for the tdd-team — writes .claude/paths.json for its stack (Swift, Flutter, TypeScript/bun), turns on Claude Code's Bash sandbox in .claude/settings.local.json, merges the template sections into CLAUDE.md, and with "ci" installs the CI release workflows. Safe to rerun. Run it with /tdd-team:init [swift|flutter|typescript] [ci].
 argument-hint: "[swift|flutter|typescript] [ci]"
 disable-model-invocation: true
 ---
@@ -21,6 +21,8 @@ Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was g
 - **"replace MyApp"** (Swift): find the app's source folder, test folders, scheme (`xcodebuild -list`) and `.xcodeproj`, and replace every `MyApp` in `.claude/paths.json` with the right name.
 - **"no vX.Y.Z tag yet"**: tell me the team needs one and suggest the command; never create or push a tag yourself.
 - **"CI releases: … Left for you"**: copy those numbered steps to me word for word, with the commands as printed. Never run `gh secret`, `gh api` or any other command that changes GitHub settings, even if I seem to agree: I run them myself.
+- **"… settings.local.json is not valid JSON"**: show me the error from `jq . .claude/settings.local.json` and the block init printed; fix the file only on my yes, then rerun.
+- **Sandbox block written or updated**: tell me the Bash sandbox is on for this repository from the next session (`/sandbox` shows it). For a SwiftPM package (no `.xcodeproj`), add `--disable-sandbox` after `swift build` / `swift test` in `paths.json`: SwiftPM's own sandbox cannot run inside Claude Code's.
 - **"kept your .github/workflows/…"**: show me the diff with the template (`${CLAUDE_PLUGIN_ROOT}/templates/project/github/workflows/<file>`) and rerun with `--force` only on my yes.
 
 ## 3. Finish the files

@@ -44,6 +44,11 @@ case "$tool" in
   Write|Edit|MultiEdit|NotebookEdit|Bash) ;;
   *) exit 0 ;;
 esac
+# Project commands run inside the Bash sandbox; asking to leave it is never an agent's call.
+if [ "$tool" = Bash ]; then
+  [ "$(jq -r '.tool_input.dangerouslyDisableSandbox // false | tostring' <<<"$input")" = false ] \
+    || deny "commands run inside the sandbox: dangerouslyDisableSandbox is not allowed"
+fi
 [ -f "$cfg" ] || deny "missing $cfg — copy the template for this stack first"
 jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
 
