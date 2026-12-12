@@ -53,10 +53,21 @@ claude-agent-team/
 | version-manager | `version`, `notes` globs | git read, add, commit, test, coverage |
 | committer | — | git read, add, commit, restore --staged, test, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, test |
-| git-publisher | — | git read, push (no force, never the default branch), gh pr create/view/edit |
+| git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read (+ `gh issue view` for the analyst, test for test-reviewer and verifier) |
 
-Pipes, `;`, `&&`, redirects and `$(…)` are blocked for every agent; `.claude/`, `.git/`, `.github/` and `CLAUDE.md` are never writable. The main session and other agents are not affected.
+Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. The main session and other agents are not affected.
+
+The guard is a policy layer, not a sandbox: commands from `paths.json` (test, lint, format) run project code with your user's rights. Pair it with Claude Code's sandbox if you need a hard boundary.
+
+## Tests
+
+```
+tests/guard.test.sh            # 400+ allow/deny cases across every role
+tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
+```
+
+CI runs shellcheck and the suite on Linux (bash 5) and macOS (bash 3.2).
 
 ## Requirements
 
