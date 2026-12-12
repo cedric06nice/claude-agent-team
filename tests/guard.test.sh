@@ -323,7 +323,8 @@ for c in 'git reset --hard HEAD~2' 'git reset --hard origin/main' 'git reset HEA
          'git rebase --root' 'git merge origin/main' 'git merge --no-ff origin/main -s ours' \
          'git merge --no-ff origin/main --no-verify' 'git merge --no-ff origin/main -X theirs' 'git merge --no-ff main' \
          'git checkout --mine -- CHANGELOG.md' 'git checkout --theirs CHANGELOG.md' 'git checkout -- src/a.ts' 'git checkout --theirs -- ' \
-         'git push origin feat/1-thing'; do
+         'git push origin feat/1-thing' 'git checkout --theirs -- src/a.ts' 'git checkout --ours -- CHANGELOG.md src/a.ts' \
+         'git checkout --theirs -- test/a.test.ts'; do
   deny $g "$c"
 done
 git -C "$proj" commit -q --allow-empty -m '✨ feat: not a release (coverage: 100.00%)'

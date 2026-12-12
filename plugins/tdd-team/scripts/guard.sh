@@ -502,8 +502,12 @@ case "$role" in
               allow ;;
             checkout)
               [ "${#W[@]}" -ge 5 ] && [ "${W[3]}" = -- ] || deny "only 'git checkout --theirs|--ours -- <files>'"
-              case "${W[2]}" in --theirs|--ours) allow ;; esac
-              deny "only 'git checkout --theirs|--ours -- <files>'" ;;
+              case "${W[2]}" in --theirs|--ours) ;; *) deny "only 'git checkout --theirs|--ours -- <files>'" ;; esac
+              # only derived files may take a side blindly: version-manager regenerates them afterwards
+              for f in "${W[@]:4}"; do
+                matches "$f" version notes || deny "take a side only on version and release-notes files; real conflict in: $f"
+              done
+              allow ;;
           esac
         fi ;;
     esac
