@@ -8,6 +8,19 @@ file_path=$(jq -r '.tool_input.file_path // empty' <<<"$input" 2>/dev/null)
 [[ -n "$file_path" && -f "$file_path" ]] || exit 0
 root=${CLAUDE_PROJECT_DIR:-$(jq -r '.cwd // empty' <<<"$input")}
 
+# Version, release-notes and dependency files are written by the release commit and package tools:
+# reformatting them would turn a one-line version bump into a whole-file diff.
+cfg="$root/.claude/paths.json"
+if [[ -f $cfg ]]; then
+  rel=${file_path#"$root"/}
+  while IFS= read -r p; do
+    [[ -z $p ]] && continue
+    p=${p//\*\*/*}
+    # shellcheck disable=SC2053
+    [[ $rel == $p ]] && exit 0
+  done < <(jq -r '((.version // []) + (.notes // []) + (.deps // []))[]' "$cfg" 2>/dev/null)
+fi
+
 case "$file_path" in
   *.swift)
     xcrun swift-format format --in-place "$file_path" >/dev/null 2>&1 ;;
