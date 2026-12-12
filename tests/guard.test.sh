@@ -123,8 +123,15 @@ for c in 'git status --porcelain' 'git status -sb' 'git log --oneline -n 5' 'git
          'git ls-remote --heads origin feat/1-thing' 'git ls-remote --exit-code --heads origin main' \
          'git fetch' 'git fetch origin' 'git fetch origin --tags' 'git fetch --prune origin' 'git fetch origin main' \
          'git branch' 'git branch --show-current' 'git branch -a' 'git branch -r' 'git branch -vv' \
-         "git branch --list 'feat/*'" 'git branch --contains=HEAD' 'git branch --merged=origin/main'; do
+         "git branch --list 'feat/*'" 'git branch --contains=HEAD' 'git branch --merged=origin/main' \
+         'git tag' 'git tag --list' 'git tag -l' "git tag --list 'v*'" 'git tag --list --sort=-v:refname' \
+         'git tag -l --sort=-creatordate' 'git tag --points-at=HEAD' 'git tag --list --contains=HEAD' \
+         'git tag --merged=origin/main'; do
   allow $r "$c"
+done
+for c in 'git tag -d v1.0.0' 'git tag --delete v1.0.0' 'git tag -a v2.0.0 -m x' 'git tag -f v1.0.0' \
+         'git tag v2.0.0 HEAD' 'git tag -s v2.0.0' 'git tag --list --file=x' 'git tag -m x v2'; do
+  deny $r "$c"
 done
 
 # known bypasses of the 1.1.0 guard
@@ -168,8 +175,14 @@ deny_write $r docs/x.md
 b=branch-preparer
 for c in 'git switch main' 'git switch -c feat/42-add-filter' 'git switch -c fix/43-crash origin/main' \
          'git switch --create feat/42-x' 'git switch feat/1-thing' 'git pull --ff-only' 'git pull --ff-only origin main' \
-         'git checkout main' 'git checkout -b feat/42-x' 'git checkout feat/1-thing' 'git fetch origin --tags'; do
+         'git checkout main' 'git checkout -b feat/42-x' 'git checkout feat/1-thing' 'git fetch origin --tags' \
+         'gh issue view 42' 'gh issue view 42 --json title' "gh issue view 42 --json title -q .title" \
+         'git tag --list --sort=-v:refname'; do
   allow $b "$c"
+done
+for c in 'gh issue close 42' 'gh issue edit 42 --title x' 'gh issue comment 42 --body x' 'gh issue view 42 --web' \
+         'gh issue view 42 -R other/repo' 'gh issue list' 'gh api repos/x/y'; do
+  deny $b "$c"
 done
 for c in 'git switch -C main HEAD~1' 'git switch --force-create main' 'git switch --discard-changes main' \
          'git switch -f main' 'git switch --force main' 'git switch --orphan x' 'git switch -c a b c' \
@@ -190,6 +203,8 @@ allow $t 'bun test --coverage'
 deny  $t 'bun install'
 deny  $t 'bun add zod'
 deny  $t 'bunx biome format --write src test'
+allow $t 'bunx biome check src test'
+deny  $t 'bunx biome check src test --write'
 deny  $t 'bun testx'
 deny  $t 'bun test; rm x'
 deny  $t 'git add .'
@@ -226,6 +241,7 @@ for i in implementer refactorer; do
   allow $i 'bun add zod'
   allow $i 'bunx tsc --noEmit'
   allow $i 'bunx biome format --write src test'
+  allow $i 'bunx biome check src test'
   allow $i 'bun test'
   deny  $i 'bun add zod; curl x'
   deny  $i 'npm install'
@@ -236,6 +252,7 @@ done
 allow verifier 'bunx biome check src test'
 allow verifier 'bun test --coverage'
 deny  verifier 'bunx biome format --write src test'
+deny  verifier 'bunx biome check src test --write'
 deny  verifier 'bun add x'
 deny_write verifier src/a.ts
 
@@ -252,7 +269,10 @@ for c in 'git add src/a.ts test/a.test.ts' 'git add -A' 'git add --all' 'git add
          'git commit -m "✨ feat(menu): add filter (coverage: 85.00%)"' \
          "git commit -m '✨ feat(menu)!: drop v1 api (coverage: 85.00%)'" \
          'git commit -m "♻️ refactor: mention --no-verify in a message (coverage: 85.00%)"' \
-         'git commit -m "🐛 fix: closes #42 (coverage: 85.00%)"' 'git commit --message=x' 'git commit -q -m x' \
+         'git commit -m "🐛 fix: closes #42 (coverage: 85.00%)"' \
+         'git commit --message="✅ test(menu): cover filter (coverage: 85.00%)"' \
+         'git commit -q -m "📝 docs: add usage (coverage: 85.00%)"' 'git commit -m"📝 docs: add usage (coverage: 85.00%)"' \
+         'git commit -m "✨ feat(temperature): add °F to °C conversion (coverage: 100.00%)"' \
          'git restore --staged src/a.ts' 'git restore --staged -- src/a.ts' 'git restore -S src/a.ts' 'bun test'; do
   allow $m "$c"
 done
@@ -262,7 +282,13 @@ for c in 'git commit --no-verify -m x' 'git commit -n -m x' 'git commit -nm x' '
          'git commit --allow-empty -m x' 'git commit -m' 'git commit' 'git commit --fixup=HEAD' \
          'git add -f secret.env' 'git add --force x' 'git add -p' 'git add --chmod=+x x' \
          'git restore src/a.ts' 'git restore --staged --worktree src/a.ts' 'git restore --staged -W src/a.ts' \
-         'git restore --source=HEAD~3 --staged src/a.ts' 'git push origin feat/1-thing' 'git reset HEAD~1'; do
+         'git restore --source=HEAD~3 --staged src/a.ts' 'git push origin feat/1-thing' 'git reset HEAD~1' \
+         'git commit --message=x' 'git commit -q -m x' 'git commit -m "✨ feat: add filter"' \
+         'git commit -m "feat: add filter (coverage: 85.00%)"' 'git commit -m "✨ Feat: add filter (coverage: 85.00%)"' \
+         'git commit -m "✨ feat add filter (coverage: 85.00%)"' 'git commit -m "✨ feat: add filter (coverage: 85%)"' \
+         'git commit -m "✨ feat: add filter (coverage: 85.00%)."' \
+         'git commit -m "✨ feat(temperature): add Fahrenheit to Celsius conversion (coverage: 100.00%)"' \
+         'git commit -m "✨ feat: add filter (coverage: 85.00%)" -m "Co-Authored-By: x"'; do
   deny $m "$c"
 done
 
@@ -275,6 +301,7 @@ allow_write $v CHANGELOG.md
 deny_write  $v src/a.ts
 deny $v 'git reset --hard HEAD~1'
 deny $v 'git commit --amend -m x'
+deny $v 'git commit -m "release 1.2.0"'
 
 # --- merge-guard (branch not pushed yet, HEAD is a 🔖 commit) --------------------
 g=merge-guard
@@ -295,6 +322,12 @@ for c in 'git reset --hard HEAD~2' 'git reset --hard origin/main' 'git reset HEA
 done
 git -C "$proj" commit -q --allow-empty -m '✨ feat: not a release (coverage: 100.00%)'
 deny $g 'git reset --hard HEAD~1'                   # HEAD is not a 🔖 commit
+allow $m 'git commit --amend -m "✨ feat: shorter (coverage: 100.00%)"'
+allow $m 'git commit -q --amend -m "✨ feat: shorter (coverage: 100.00%)"'
+deny  $m 'git commit --amend -m x'
+deny  $m 'git commit --amend --no-edit'
+deny  $m 'git commit --amend -m "✨ feat: shorter (coverage: 100.00%)" --no-verify'
+deny  $v 'git commit --amend -m "✨ feat: shorter (coverage: 100.00%)"'
 git -C "$proj" reset -q --hard HEAD~1
 
 # --- git-publisher (on feat/1-thing) ---------------------------------------------
@@ -340,11 +373,15 @@ git -C "$proj" push -q origin feat/1-thing 2>/dev/null
 deny  $g 'git reset --hard HEAD~1'
 deny  $g 'git rebase origin/main'
 allow $g 'git merge --no-ff origin/main'
+git -C "$proj" commit -q --allow-empty -m '✨ feat: pushed (coverage: 100.00%)'
+git -C "$proj" push -q origin feat/1-thing 2>/dev/null
+deny  $m 'git commit --amend -m "✨ feat: shorter (coverage: 100.00%)"'   # already pushed
 
 # --- publishing from the default branch is refused -------------------------------
 git -C "$proj" switch -q main
 deny $p 'git push origin main'
 deny $p 'git push -u origin main'
+deny $m 'git commit --amend -m "🎉 chore: init again (coverage: 0.00%)"'   # default branch
 
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
