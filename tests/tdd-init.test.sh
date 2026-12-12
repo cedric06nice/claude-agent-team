@@ -327,5 +327,12 @@ run --stack flutter; expect_code 'changelog key, no stack line: succeeds' 0 $?
 expect_out 'changelog key, no stack line: asks to add it by hand' '"changelog": "CHANGELOG.md"'
 expect_lacks 'changelog key, no stack line: file untouched' "$(paths)" '"changelog"'
 
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+printf '%s\n' '# Changelog' '' '## 0.3.0' '' '- Hand-written' >"$proj/CHANGELOG.md"
+echo '{"stack": "typescript", "notes": ["CHANGELOG.md"]}' >"$proj/.claude/paths.json"
+run; expect_code 'hand-written changelog: succeeds' 0 $?
+expect_lacks 'hand-written changelog: no key (releases would drop its sections)' "$(paths)" '"changelog"'
+expect_out 'hand-written changelog: points at --backfill' 'tdd-changelog --backfill --file CHANGELOG.md'
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

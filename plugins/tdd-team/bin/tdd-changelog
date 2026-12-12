@@ -170,7 +170,9 @@ elif [ -f "$file" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     if [[ $line == '## '* ]]; then
       flush
-      [[ $line =~ $heading_re ]] && is_tagged "${BASH_REMATCH[1]}" && keep=1
+      [[ $line =~ $heading_re ]] \
+        || die "$file has a section heading it cannot keep: \"$line\" (not \"## [X.Y.Z] - date\"); rewriting would drop it. Run tdd-changelog --backfill once to rebuild the file from the release tags (hand-written text is replaced)"
+      is_tagged "${BASH_REMATCH[1]}" && keep=1
     fi
     cur="$cur$line"$'\n'
   done <"$file"
