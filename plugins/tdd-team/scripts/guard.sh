@@ -2,7 +2,21 @@
 # tdd-team guard — PreToolUse hook enforcing least privilege per agent.
 # Applies only inside tdd-team agents; the main session and other agents pass through.
 # Rules come from the project's .claude/paths.json. Exit 2 blocks the tool call.
+#
+# Commands are split into words the way the shell would, and refused if the shell would do
+# anything beyond plain word splitting (expansion, globbing, chaining, redirection). Each
+# allowed git/gh subcommand then has an explicit flag allowlist: unknown flags, including
+# abbreviations git would accept, are refused. Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
+export LC_ALL=C
+
+# Fail closed: an internal error must block, never let the call through (exit 1 does not block).
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+fail_closed() {
+  local rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { echo "tdd-team guard: internal error ($rc), blocking" >&2; exit 2; }
+}
+trap fail_closed EXIT
 
 input=$(cat)
 command -v jq >/dev/null 2>&1 || { echo "tdd-team guard: jq is required (brew install jq)" >&2; exit 2; }
@@ -24,11 +38,19 @@ root=${root%/}
 cfg="$root/.claude/paths.json"
 
 deny() { echo "tdd-team guard ($role): $*" >&2; exit 2; }
+allow() { exit 0; }
+
+case "$tool" in
+  Write|Edit|MultiEdit|NotebookEdit|Bash) ;;
+  *) exit 0 ;;
+esac
 [ -f "$cfg" ] || deny "missing $cfg — copy the template for this stack first"
+jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
 
 # --- helpers -----------------------------------------------------------------
 globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' "$cfg"; }
 cfgcmd() { jq -r --arg k "$1" '.commands[$k] // empty' "$cfg"; }
+in_git() { git -C "$root" "$@" 2>/dev/null; }
 
 # matches REL KEY... : REL matches any glob listed under KEY (* and ** match across /)
 matches() {
@@ -44,135 +66,427 @@ matches() {
   return 1
 }
 
-# --- file writes -------------------------------------------------------------
-case "$tool" in
-  Write|Edit|MultiEdit|NotebookEdit)
-    fp=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input")
-    [ -z "$fp" ] && deny "no file path in $tool call"
-    case "$fp" in /*) ;; *) fp="$root/$fp" ;; esac
-    [[ $fp == *"/../"* || $fp == *"/.." || $fp == *"/./"* ]] && deny "path must not contain . or .. segments: $fp"
-    [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
-    rel=${fp#"$root/"}
-    [[ $rel == .claude/* || $rel == .git/* || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
-    case "$role" in
-      test-writer)
-        matches "$rel" test || deny "test-writer writes test files only (paths.json → test): $rel" ;;
-      implementer|refactorer)
-        matches "$rel" test && deny "tests belong to test-writer: $rel"
-        matches "$rel" src deps || deny "$role writes source files only (paths.json → src, deps): $rel" ;;
-      doc-writer)
-        matches "$rel" docs || deny "doc-writer writes docs only (paths.json → docs): $rel" ;;
-      version-manager)
-        matches "$rel" version notes || deny "version-manager writes version and release-notes files only: $rel" ;;
-      *)
-        deny "$role may not write files" ;;
-    esac
-    exit 0 ;;
-  Bash) ;;
-  *) exit 0 ;;
-esac
+# physical path of an existing directory, or empty
+phys() { (cd "$1" 2>/dev/null && pwd -P); }
 
-# --- shell commands ----------------------------------------------------------
+# git-publisher's PR body file: inside the git dir, so it is never committed and no other agent can write it
+gitdir=$(in_git rev-parse --absolute-git-dir || true)
+body_file=""
+[ -n "$gitdir" ] && body_file="$gitdir/tdd-team/pr-body.md"
+
+# --- file writes -------------------------------------------------------------
+if [ "$tool" != Bash ]; then
+  fp=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input")
+  [ -z "$fp" ] && deny "no file path in $tool call"
+  case "$fp" in /*) ;; *) fp="$root/$fp" ;; esac
+  [[ $fp == *"/../"* || $fp == *"/.." || $fp == *"/./"* || $fp == *"/." ]] && deny "path must not contain . or .. segments: $fp"
+  [[ $fp == *$'\n'* ]] && deny "path must not contain newlines"
+
+  if [ "$role" = git-publisher ]; then
+    [ -n "$body_file" ] && [ "$fp" = "$body_file" ] && [ ! -L "$fp" ] && allow
+    deny "git-publisher writes only the PR body file: $body_file"
+  fi
+
+  [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
+  rel=${fp#"$root/"}
+  [[ $rel == .claude/* || $rel == .git/* || $rel == .git || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
+
+  # no symlinks: the target itself, or any existing parent, must resolve inside the project unchanged
+  [ -L "$fp" ] && deny "write through a symlink: $rel"
+  proot=$(phys "$root")
+  d=${fp%/*}
+  while [ ! -d "$d" ] && [ "$d" != "$root" ] && [ -n "$d" ]; do
+    [ -L "$d" ] && deny "write through a symlink: ${d#"$root/"}"
+    d=${d%/*}
+  done
+  pd=$(phys "$d")
+  [ -n "$pd" ] || deny "cannot resolve $d"
+  [ "$pd" = "${proot}${d#"$root"}" ] || deny "write through a symlink: $rel"
+
+  case "$role" in
+    test-writer)
+      matches "$rel" test || deny "test-writer writes test files only (paths.json → test): $rel" ;;
+    implementer|refactorer)
+      matches "$rel" test && deny "tests belong to test-writer: $rel"
+      matches "$rel" src deps || deny "$role writes source files only (paths.json → src, deps): $rel" ;;
+    doc-writer)
+      matches "$rel" docs || deny "doc-writer writes docs only (paths.json → docs): $rel" ;;
+    version-manager)
+      matches "$rel" version notes || deny "version-manager writes version and release-notes files only: $rel" ;;
+    *)
+      deny "$role may not write files" ;;
+  esac
+  allow
+fi
+
+# --- shell commands: split into words ----------------------------------------
+# split CMD → W (array). Single quotes are literal; double quotes may not contain $ ` \.
+# Unquoted, only letters, digits, non-ASCII and _ . / : = @ % + , - are allowed (and ~ mid-word, as in HEAD~1).
+split() {
+  local s=$1 n=${#1} i=0 ch q="" cur="" have=0
+  W=()
+  while [ "$i" -lt "$n" ]; do
+    ch=${s:$i:1}
+    i=$((i + 1))
+    if [ "$q" = "'" ]; then
+      if [ "$ch" = "'" ]; then q=""; else cur="$cur$ch"; fi
+    elif [ "$q" = '"' ]; then
+      case "$ch" in
+        '"') q="" ;;
+        '$'|'`'|\\) SPLIT_ERR="no \$, \` or \\ inside double quotes"; return 1 ;;
+        *) cur="$cur$ch" ;;
+      esac
+    else
+      case "$ch" in
+        ' ') [ $have = 1 ] && W[${#W[@]}]=$cur; cur=""; have=0 ;;
+        "'"|'"') q=$ch; have=1 ;;
+        [A-Za-z0-9_./:@%+,-]) cur="$cur$ch"; have=1 ;;
+        '=') [ $have = 1 ] || { SPLIT_ERR="no word may start with ="; return 1; }; cur="$cur$ch" ;;
+        '~')   # tilde expands at word start and after = or : ; elsewhere (HEAD~1) it is literal
+          case "$have:${cur: -1}" in 0:*|*:=|*::) SPLIT_ERR="no ~ expansion"; return 1 ;; esac
+          cur="$cur$ch" ;;
+        *)
+          case "$ch" in [[:print:]]|[[:cntrl:]]|[[:space:]])
+            SPLIT_ERR="no chaining, pipes, redirects, globs, expansions or substitutions (found '$ch')"; return 1 ;;
+          esac
+          cur="$cur$ch"; have=1 ;;   # non-ASCII byte (emoji, accents)
+      esac
+    fi
+  done
+  [ -n "$q" ] && { SPLIT_ERR="unterminated quote"; return 1; }
+  [ $have = 1 ] && W[${#W[@]}]=$cur
+  return 0
+}
+
 c=$(jq -r '.tool_input.command // empty' <<<"$input")
+[[ $c == *$'\n'* || $c == *$'\r'* ]] && deny "one command per call, no newlines"
 c=${c#"${c%%[![:space:]]*}"}; c=${c%"${c##*[![:space:]]}"}
 [ -z "$c" ] && deny "empty command"
-[[ $c == *$'\n'* ]] && deny "one command per call, no newlines"
-if grep -qE '[;&|`<>]|\$\(' <<<"$c"; then deny "no chaining, pipes, redirects or substitutions: $c"; fi
+SPLIT_ERR=""
+split "$c" || deny "$SPLIT_ERR: $c"
+[ ${#W[@]} -gt 0 ] || deny "empty command"
 
-# project command from paths.json (exact, or followed by arguments)
-is_cmd() {
-  local k v
-  for k in "$@"; do
-    v=$(cfgcmd "$k")
-    [ -n "$v" ] && { [[ $c == "$v" || $c == "$v "* ]] && return 0; }
+# --- option parsing ------------------------------------------------------------
+# parse FROM : reads W[FROM..]. Options must match FLAGS (glob patterns, no value) or VALS
+# (take a value: "--opt v" or "--opt=v"). Fills POS (positionals), OPTS (" opt opt ").
+# After "--", everything is positional; DASHDASH records where it appeared (-1 if absent).
+FLAGS=() VALS=() POS=() OPTS=" " BAD="" DASHDASH=-1
+listed() {   # listed WORD PATTERN...
+  local w=$1 p; shift
+  for p in "$@"; do
+    # shellcheck disable=SC2053
+    [[ $w == $p ]] && return 0
   done
   return 1
 }
-
-read -r -a w <<<"$c"
-git_ok() {   # git_ok SUB... : command is "git <sub> ..." with sub in the list
-  [ "${w[0]}" = git ] || return 1
-  local s
-  for s in "$@"; do [ "${w[1]:-}" = "$s" ] && return 0; done
+parse() {
+  local i=$1 a n=${#W[@]}
+  POS=() OPTS=" " BAD="" DASHDASH=-1
+  while [ "$i" -lt "$n" ]; do
+    a=${W[$i]}
+    i=$((i + 1))
+    if [ $DASHDASH -ge 0 ] || [[ $a != -?* ]]; then POS[${#POS[@]}]=$a; continue; fi
+    if [ "$a" = -- ]; then DASHDASH=${#POS[@]}; continue; fi
+    if [ ${#FLAGS[@]} -gt 0 ] && listed "$a" "${FLAGS[@]}"; then OPTS="$OPTS$a "; continue; fi
+    if [ ${#VALS[@]} -gt 0 ]; then
+      if listed "$a" "${VALS[@]}"; then
+        [ "$i" -lt "$n" ] || { BAD="$a (missing value)"; return 1; }
+        [[ ${W[$i]} == -* ]] && { BAD="$a ${W[$i]} (values may not start with -)"; return 1; }
+        OPTS="$OPTS$a "; i=$((i + 1)); continue
+      fi
+      if [[ $a == --*=* ]] && listed "${a%%=*}" "${VALS[@]}"; then OPTS="$OPTS${a%%=*} "; continue; fi
+    fi
+    BAD=$a; return 1
+  done
+  return 0
+}
+has() {   # has PATTERN... : an option matching any pattern was given
+  local o
+  # shellcheck disable=SC2027,SC2053
+  for o in "$@"; do [[ $OPTS == *" "$o" "* ]] && return 0; done
   return 1
 }
-GIT_READ=(status log diff show rev-parse describe ls-remote symbolic-ref rev-list merge-base fetch branch)
+npos() { echo ${#POS[@]}; }
+pos() { echo "${POS[$1]:-}"; }
+need() {   # need FROM : parse or deny with the offending option
+  parse "$1" || deny "option not allowed for $role: $BAD (in: $c)"
+}
 
-if [ "${w[0]}" = git ]; then
-  [[ $c == *"--no-verify"* ]] && deny "--no-verify is never allowed"
-  [[ " $c " == *" -c "* || " $c " == *" -C "* ]] && deny "git -c / -C options are not allowed"
-  if [ "${w[1]:-}" = branch ]; then
-    [[ " $c " == *" -d "* || " $c " == *" -D "* || " $c " == *" -m "* || " $c " == *" -M "* || " $c " == *" --delete "* ]] && deny "branch deletion or renaming is not allowed"
-  fi
+# project command from paths.json: the configured words, optionally followed by plain arguments
+is_cmd() {
+  local k v j ok
+  local -a mine
+  mine=("${W[@]}")
+  for k in "$@"; do
+    v=$(cfgcmd "$k")
+    [ -z "$v" ] && continue
+    split "$v" || continue
+    ok=1
+    [ ${#W[@]} -le ${#mine[@]} ] || ok=0
+    j=0
+    while [ $ok = 1 ] && [ $j -lt ${#W[@]} ]; do
+      [ "${W[$j]}" = "${mine[$j]}" ] || ok=0
+      j=$((j + 1))
+    done
+    W=("${mine[@]}")
+    [ $ok = 1 ] && return 0
+  done
+  W=("${mine[@]}")
+  return 1
+}
+
+def=$(in_git symbolic-ref --short refs/remotes/origin/HEAD || true)
+def=${def#origin/}; def=${def:-main}
+cur=$(in_git branch --show-current || true)
+pushed() { [ -n "$cur" ] && git -C "$root" ls-remote --exit-code --heads origin "$cur" >/dev/null 2>&1; }
+safe_ref() {   # a plain branch/ref name: no refspec syntax, no option, no reflog/range magic
+  local r=$1
+  [ -n "$r" ] || return 1
+  [[ $r == -* || $r == *:* || $r == +* || $r == *..* || $r == *@\{* || $r == *[[:space:]]* ]] && return 1
+  return 0
+}
+
+# --- git -----------------------------------------------------------------------
+LOG_FLAGS=(-p -u --patch -s --no-patch --stat --stat=* --shortstat --numstat --name-only --name-status
+  --summary --raw --oneline --graph --decorate --decorate=* --no-decorate --abbrev-commit --abbrev=*
+  --no-abbrev-commit --format=* --pretty --pretty=* --date=* --relative-date --all --branches --tags --remotes
+  --no-merges --merges --first-parent --reverse --topo-order --date-order --author-date-order
+  --since=* --until=* --after=* --before=* --author=* --committer=* --grep=* -i --regexp-ignore-case
+  --all-match --invert-grep -E -F --extended-regexp --fixed-strings --max-count=* --skip=* -[0-9] -[0-9][0-9]
+  -[0-9][0-9][0-9] -n[0-9]* --follow --left-right --cherry-pick --cherry-mark --cherry --boundary --full-history
+  --simplify-by-decoration --ancestry-path --no-walk --count --cached --staged --merge-base --exit-code --quiet
+  --check -U[0-9]* --unified=* --color --color=* --no-color --word-diff --word-diff=* --color-words
+  -w -b --ignore-all-space --ignore-space-change --ignore-blank-lines --diff-filter=* -M -M[0-9]* -C -C[0-9]*
+  --find-renames --find-renames=* --find-copies --no-renames --minimal --patience --histogram --dirstat
+  --dirstat=* -z --full-index --binary --no-ext-diff --no-textconv --show-signature --parents --children
+  --name-rev --notes --no-notes --source --merge --diff-merges=* --cc -m --remerge-diff)
+LOG_VALS=(-n --max-count --skip --author --committer --grep --since --until --after --before
+  --date --diff-filter --decorate-refs --decorate-refs-exclude -L -G -S)
+
+git_read() {   # git_read : allow read-only git commands with their flag allowlists
+  local sub=${W[1]:-}
+  FLAGS=() VALS=()
+  case "$sub" in
+    status)
+      FLAGS=(-s -sb --short -b --branch --porcelain --porcelain=* --long -v --verbose -u --untracked-files=*
+        -uno -uall -unormal --ignored --ignored=* -z --ahead-behind --no-ahead-behind --show-stash --no-renames)
+      need 2; allow ;;
+    log|show|diff|rev-list|whatchanged)
+      FLAGS=("${LOG_FLAGS[@]}"); VALS=("${LOG_VALS[@]}")
+      need 2; allow ;;
+    rev-parse)
+      FLAGS=(--abbrev-ref --abbrev-ref=* --short --short=* --verify -q --quiet --show-toplevel --git-dir
+        --absolute-git-dir --is-inside-work-tree --is-shallow-repository --symbolic-full-name --show-prefix
+        --show-cdup)
+      need 2; allow ;;
+    describe)
+      FLAGS=(--tags --all --abbrev=* --always --long --exact-match --first-parent --dirty --candidates=*
+        --match=* --exclude=* --contains)
+      VALS=(--match --exclude)
+      need 2; allow ;;
+    merge-base)
+      FLAGS=(--is-ancestor --fork-point --all --octopus --independent)
+      need 2; allow ;;
+    symbolic-ref)   # read form only: exactly one name; two names would write
+      FLAGS=(--short -q --quiet)
+      need 2
+      [ "$(npos)" -eq 1 ] || deny "git symbolic-ref may only read one ref"
+      allow ;;
+    ls-remote)
+      FLAGS=(--heads --tags --refs -h -t --branches --exit-code -q --quiet --symref --sort=*)
+      need 2
+      [ "$(npos)" -eq 0 ] || [ "$(pos 0)" = origin ] || deny "git ls-remote only against origin"
+      allow ;;
+    fetch)
+      FLAGS=(--prune -p --tags -t --no-tags -q --quiet -v --verbose --dry-run)
+      need 2
+      [ "$(npos)" -eq 0 ] || [ "$(pos 0)" = origin ] || deny "git fetch only from origin"
+      local k=1
+      while [ $k -lt "$(npos)" ]; do
+        safe_ref "$(pos $k)" || deny "git fetch: plain branch names only, no refspecs: $(pos $k)"
+        k=$((k + 1))
+      done
+      allow ;;
+    branch)   # listing only
+      FLAGS=(--show-current --list -l -a --all -r --remotes -v -vv --verbose --no-color --color --color=*
+        --contains=* --no-contains=* --merged --merged=* --no-merged --no-merged=* --points-at=* --sort=*
+        --format=* --column --no-column -i --ignore-case --abbrev=* --no-abbrev)
+      need 2
+      [ "$(npos)" -eq 0 ] || has --list -l || deny "git branch may only list branches (use --list for patterns)"
+      allow ;;
+  esac
+  return 1
+}
+
+if [ "${W[0]}" = git ]; then
+  sub=${W[1]:-}
+  [ -n "$sub" ] || deny "git needs a subcommand"
+  [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed"
+  case "$role" in
+    requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
+    committer|version-manager|merge-guard|git-publisher)
+      git_read ;;
+  esac
 fi
 
-def=$(git -C "$root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)
-def=${def#origin/}; def=${def:-main}
+# --- gh ------------------------------------------------------------------------
+gh_cmd() {   # gh_cmd "issue view" … : the first two words after gh
+  [ "${W[0]}" = gh ] || return 1
+  local want
+  for want in "$@"; do [ "${W[1]:-} ${W[2]:-}" = "$want" ] && return 0; done
+  return 1
+}
 
-allow() { exit 0; }
-
+# --- per-role commands ---------------------------------------------------------
 case "$role" in
   requirements-analyst)
-    git_ok "${GIT_READ[@]}" && allow
-    [[ $c == "gh issue view"* || $c == "gh issue list"* ]] && allow ;;
+    if gh_cmd "issue view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3; allow; fi
+    if gh_cmd "issue list"; then
+      VALS=(-s --state -L --limit -l --label -A --author -a --assignee -S --search -m --milestone --json -q --jq -t --template)
+      FLAGS=(); need 3; allow
+    fi ;;
 
   branch-preparer)
-    git_ok "${GIT_READ[@]}" switch checkout && allow
-    git_ok pull && [[ " $c " == *" --ff-only "* ]] && allow ;;
+    if [ "${W[0]}" = git ]; then
+      case "${W[1]}" in
+        switch)
+          FLAGS=(-q --quiet); VALS=(-c --create); need 2
+          if has -c --create; then [ "$(npos)" -le 1 ] || deny "git switch -c <new-branch> [<start>] only"
+          else [ "$(npos)" -eq 1 ] || deny "git switch <branch> only"; fi
+          allow ;;
+        checkout)
+          FLAGS=(-q --quiet); VALS=(-b); need 2
+          [ "$DASHDASH" -lt 0 ] || deny "git checkout of paths is not allowed"
+          if has -b; then [ "$(npos)" -le 1 ] || deny "git checkout -b <new-branch> [<start>] only"; allow; fi
+          [ "$(npos)" -eq 1 ] || deny "git checkout <branch> only"
+          b=$(pos 0)
+          safe_ref "$b" || deny "not a branch name: $b"
+          in_git rev-parse --verify --quiet "refs/heads/$b" >/dev/null \
+            || in_git rev-parse --verify --quiet "refs/remotes/origin/$b" >/dev/null \
+            || deny "git checkout only switches to an existing branch: $b"
+          [ -e "$root/$b" ] && deny "ambiguous: $b is also a path, use git switch"
+          allow ;;
+        pull)
+          FLAGS=(--ff-only -q --quiet -v --verbose --prune -p --tags --no-tags); need 2
+          has --ff-only || deny "git pull needs --ff-only"
+          [ "$(npos)" -eq 0 ] || [ "$(pos 0)" = origin ] || deny "git pull only from origin"
+          [ "$(npos)" -le 2 ] || deny "git pull --ff-only [origin [<branch>]] only"
+          [ "$(npos)" -lt 2 ] || safe_ref "$(pos 1)" || deny "git pull: plain branch name only: $(pos 1)"
+          allow ;;
+      esac
+    fi ;;
 
   test-writer|test-reviewer)
-    git_ok "${GIT_READ[@]}" && allow
     is_cmd test coverage coverage_report && allow ;;
 
   implementer|refactorer)
-    git_ok "${GIT_READ[@]}" && allow
     is_cmd test coverage coverage_report lint format deps_add && allow ;;
 
   verifier)
-    git_ok "${GIT_READ[@]}" && allow
     is_cmd test coverage coverage_report lint format_check && allow ;;
 
-  committer)
-    git_ok "${GIT_READ[@]}" add commit && allow
-    git_ok restore && [[ " $c " == *" --staged "* ]] && allow
-    is_cmd test coverage coverage_report && allow ;;
-
-  version-manager)
-    git_ok "${GIT_READ[@]}" add commit && allow
-    is_cmd test coverage coverage_report && allow ;;
-
-  merge-guard)
-    git_ok "${GIT_READ[@]}" add commit && allow
-    if git_ok reset; then
-      [ "$c" = "git reset --hard HEAD~1" ] || deny "only 'git reset --hard HEAD~1' is allowed, to drop the 🔖 release commit"
-      subj=$(git -C "$root" log -1 --format=%s 2>/dev/null || true)
-      [[ $subj == 🔖* ]] || deny "HEAD is not a 🔖 release commit: $subj"
-      cur=$(git -C "$root" branch --show-current 2>/dev/null || true)
-      git -C "$root" ls-remote --exit-code --heads origin "$cur" >/dev/null 2>&1 && deny "branch $cur is already pushed: never rewrite it"
-      allow
+  committer|version-manager|merge-guard)
+    if [ "${W[0]}" = git ]; then
+      case "${W[1]}" in
+        add)
+          FLAGS=(-A --all -u --update -v --verbose --dry-run -n); need 2
+          [ "$(npos)" -gt 0 ] || has -A --all -u --update || deny "git add needs paths, -A or -u"
+          allow ;;
+        commit)
+          FLAGS=(-q --quiet -a --all -m?* --message=* -v --verbose --no-edit); VALS=(-m --message -am); need 2
+          [ "$(npos)" -eq 0 ] || deny "git commit of selected paths is not allowed: stage with git add"
+          has -m --message -am -m?* --message=* || has --no-edit || deny "git commit needs -m <message>"
+          allow ;;
+      esac
     fi
-    if git_ok rebase; then
-      cur=$(git -C "$root" branch --show-current 2>/dev/null || true)
-      git -C "$root" ls-remote --exit-code --heads origin "$cur" >/dev/null 2>&1 && deny "branch $cur is already pushed: merge origin/$def instead of rebasing"
-      [[ $c == "git rebase origin/"* || $c == "git rebase --continue" || $c == "git rebase --abort" ]] && allow
-    fi
-    git_ok merge && [[ $c == "git merge --no-ff origin/"* || $c == "git merge --abort" || $c == "git merge --continue" ]] && allow
-    git_ok checkout && [[ $c == "git checkout --theirs -- "* || $c == "git checkout --ours -- "* ]] && allow
+    case "$role" in
+      committer)
+        if [ "${W[0]}" = git ] && [ "${W[1]}" = restore ]; then
+          FLAGS=(--staged -S -q --quiet); need 2
+          has --staged -S || deny "git restore --staged only"
+          [ "$(npos)" -gt 0 ] || deny "git restore --staged needs paths"
+          allow
+        fi ;;
+      merge-guard)
+        if [ "${W[0]}" = git ]; then
+          case "${W[1]}" in
+            reset)
+              [ "${#W[@]}" -eq 4 ] && [ "${W[2]}" = --hard ] && [ "${W[3]}" = "HEAD~1" ] \
+                || deny "only 'git reset --hard HEAD~1' is allowed, to drop the 🔖 release commit"
+              subj=$(in_git log -1 --format=%s || true)
+              [[ $subj == 🔖* ]] || deny "HEAD is not a 🔖 release commit: $subj"
+              pushed && deny "branch $cur is already pushed: never rewrite it"
+              allow ;;
+            rebase)
+              if [ "${#W[@]}" -eq 3 ]; then
+                case "${W[2]}" in --continue|--abort) allow ;; esac
+                pushed && deny "branch $cur is already pushed: merge origin/$def instead of rebasing"
+                [ "${W[2]}" = "origin/$def" ] && allow
+              fi
+              deny "only 'git rebase origin/$def', --continue or --abort" ;;
+            merge)
+              if [ "${#W[@]}" -eq 3 ]; then case "${W[2]}" in --abort|--continue) allow ;; esac; fi
+              FLAGS=(--no-ff --no-edit -q --quiet); need 2
+              has --no-ff || deny "git merge needs --no-ff"
+              [ "$(npos)" -eq 1 ] && [ "$(pos 0)" = "origin/$def" ] || deny "only 'git merge --no-ff origin/$def'"
+              allow ;;
+            checkout)
+              [ "${#W[@]}" -ge 5 ] && [ "${W[3]}" = -- ] || deny "only 'git checkout --theirs|--ours -- <files>'"
+              case "${W[2]}" in --theirs|--ours) allow ;; esac
+              deny "only 'git checkout --theirs|--ours -- <files>'" ;;
+          esac
+        fi ;;
+    esac
     is_cmd test coverage coverage_report && allow ;;
 
   git-publisher)
-    git_ok "${GIT_READ[@]}" && allow
-    if git_ok push; then
-      [[ " $c " =~ \ (-f|--force|--force-with-lease|--mirror|--delete|-d|--all|--tags)(=|\ ) ]] && deny "forbidden push option: $c"
-      [[ $c == *" +"* ]] && deny "forced refspecs are not allowed"
-      cur=$(git -C "$root" branch --show-current 2>/dev/null || true)
-      [ "$cur" = "$def" ] && deny "never push from $def"
-      for a in "${w[@]:2}"; do
-        [[ $a == "$def" || $a == *":$def" || $a == "HEAD" ]] && deny "never push to $def"
+    if [ "${W[0]}" = git ] && [ "${W[1]}" = push ]; then
+      FLAGS=(-u --set-upstream -q --quiet -v --verbose --porcelain --dry-run -n); need 2
+      [ -n "$cur" ] || deny "not on a branch"
+      [ "$cur" != "$def" ] || deny "never push from $def"
+      [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push -u origin $cur'"
+      [ "$(pos 1)" = "$cur" ] || deny "push exactly the current branch, no refspecs: 'git push -u origin $cur'"
+      allow
+    fi
+    if gh_cmd "pr create" "pr edit"; then
+      FLAGS=(-d --draft); VALS=(-B --base -H --head -t --title -b --body -F --body-file -l --label -a --assignee
+        -r --reviewer -m --milestone --add-label --remove-label --add-reviewer --add-assignee)
+      need 3
+      if gh_cmd "pr create"; then
+        [ "$(npos)" -eq 0 ] || deny "gh pr create takes no positional arguments"
+      else
+        [ "$(npos)" -le 1 ] || deny "gh pr edit [<number>] only"
+        has -B --base -H --head -d --draft && deny "gh pr edit may not change base, head or draft state"
+      fi
+      # body file: only the publisher's own file
+      k=3
+      while [ $k -lt ${#W[@]} ]; do
+        a=${W[$k]}; v=""
+        case "$a" in
+          -F|--body-file) v=${W[$((k + 1))]:-} ;;
+          --body-file=*) v=${a#--body-file=} ;;
+        esac
+        if [ -n "$v" ] || [ "$a" = -F ] || [ "$a" = --body-file ]; then
+          [ -n "$body_file" ] && [ "$v" = "$body_file" ] || deny "--body-file must be $body_file"
+          [ -L "$v" ] && deny "body file is a symlink"
+        fi
+        # base and head must be plain names, base must be the default branch
+        case "$a" in
+          -B|--base) [ "${W[$((k + 1))]:-}" = "$def" ] || deny "PR base must be $def" ;;
+          --base=*) [ "${a#--base=}" = "$def" ] || deny "PR base must be $def" ;;
+        esac
+        k=$((k + 1))
       done
       allow
     fi
-    [[ $c == "gh pr create"* || $c == "gh pr view"* || $c == "gh pr edit"* || $c == "gh pr list"* || $c == "gh repo view"* ]] && allow ;;
+    if gh_cmd "pr view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3
+      [ "$(npos)" -le 1 ] || deny "gh pr view [<number|branch>] only"; allow; fi
+    if gh_cmd "pr list"; then
+      VALS=(-H --head -B --base -s --state -L --limit -A --author --json -q --jq -t --template); FLAGS=(); need 3
+      [ "$(npos)" -eq 0 ] || deny "gh pr list takes no positional arguments"; allow
+    fi
+    if gh_cmd "repo view"; then VALS=(--json -q --jq -t --template); FLAGS=(); need 3
+      [ "$(npos)" -eq 0 ] || deny "gh repo view of this repository only"; allow; fi ;;
 esac
 
 deny "command not allowed for $role: $c"

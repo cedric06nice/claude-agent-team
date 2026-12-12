@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+# Tests for plugins/tdd-team/scripts/guard.sh.
+# Usage: tests/guard.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
+# Builds a throwaway repo with an origin, then feeds the guard one hook payload per case.
+# A case passes only on the exact exit code: 0 = allowed, 2 = blocked. Anything else fails.
+# shellcheck disable=SC2016  # the cases are literal shell text, never expanded here
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/.." && pwd -P)
+guard="$repo/plugins/tdd-team/scripts/guard.sh"
+shell=${1:-bash}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/guard-test.XXXXXX")
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+
+pass=0 fail=0
+
+# --- fixture -------------------------------------------------------------------
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
+mkdir -p "$HOME"
+git init -q --bare -b main "$tmp/origin.git" 2>/dev/null || { git init -q --bare "$tmp/origin.git"; git -C "$tmp/origin.git" symbolic-ref HEAD refs/heads/main; }
+git clone -q "$tmp/origin.git" "$tmp/seed" 2>/dev/null
+git -C "$tmp/seed" checkout -q -b main 2>/dev/null
+mkdir -p "$tmp/seed/src" "$tmp/seed/test"
+echo 'export const a = 1' >"$tmp/seed/src/a.ts"
+echo '{}' >"$tmp/seed/package.json"
+git -C "$tmp/seed" add -A && git -C "$tmp/seed" commit -qm '🎉 chore: init (coverage: 0.00%)'
+git -C "$tmp/seed" tag v1.0.0
+git -C "$tmp/seed" push -q origin main --tags 2>/dev/null
+
+proj="$tmp/proj"
+git clone -q "$tmp/origin.git" "$proj" 2>/dev/null
+mkdir -p "$proj/.claude"
+cp "$repo/templates/project/typescript/.claude/paths.json" "$proj/.claude/paths.json"
+git -C "$proj" switch -q -c feat/1-thing
+echo 'export const b = 2' >"$proj/src/b.ts"
+git -C "$proj" add src/b.ts && git -C "$proj" commit -qm '✨ feat: b (coverage: 100.00%)'
+git -C "$proj" commit -q --allow-empty -m '🔖 chore(release): 1.1.0 (build 2) (coverage: 100.00%)'
+mkdir -p "$proj/test"
+ln -s ../src "$proj/test/link"
+ln -s ../src/a.ts "$proj/test/evil.test.ts"
+gitdir=$(git -C "$proj" rev-parse --absolute-git-dir)
+body="$gitdir/tdd-team/pr-body.md"
+
+# --- harness -------------------------------------------------------------------
+run() {   # run AGENT TOOL ARG [CWD] → guard exit code
+  local agent=$1 tool=$2 arg=$3 cwd=${4:-$proj} payload
+  case "$tool" in
+    Bash) payload=$(jq -cn --arg a "$agent" --arg c "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}') ;;
+    Read) payload=$(jq -cn --arg a "$agent" --arg p "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:"Read",tool_input:{file_path:$p},cwd:$d}') ;;
+    *)    payload=$(jq -cn --arg a "$agent" --arg t "$tool" --arg p "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:$t,tool_input:{file_path:$p},cwd:$d}') ;;
+  esac
+  (cd "$cwd" && CLAUDE_PROJECT_DIR="$cwd" "$shell" "$guard" <<<"$payload" 2>/dev/null)
+}
+
+check() {   # check allow|deny AGENT TOOL ARG [CWD]
+  local want=$1 code expect; shift
+  run "$@"; code=$?
+  if [ "$want" = allow ]; then expect=0; else expect=2; fi
+  if [ "$code" -eq "$expect" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    printf 'FAIL  want %-5s got %s  [%s] %s: %s\n' "$want" "$code" "$1" "$2" "$3"
+  fi
+}
+allow() { local a=$1; shift; check allow "$a" Bash "$@"; }
+deny()  { local a=$1; shift; check deny  "$a" Bash "$@"; }
+allow_write() { check allow "$1" Write "$2"; }
+deny_write()  { check deny  "$1" Write "$2"; }
+
+# --- scope -----------------------------------------------------------------------
+allow ''                    'rm -rf /'
+allow 'other-plugin:helper' 'rm -rf /'
+allow 'tdd-team:committer'  'git status'
+deny  'tdd-team:committer'  'rm -rf src'
+check allow committer Read "$proj/src/a.ts"
+check deny  committer Bash 'git status' "$tmp"            # no .claude/paths.json there
+deny  orchestrator          'git status'
+deny  architect             'git status'
+mkdir -p "$tmp/badcfg/.claude" && echo 'not json' >"$tmp/badcfg/.claude/paths.json"
+check deny  committer Bash 'git status' "$tmp/badcfg"     # unreadable paths.json
+deny  code-reviewer         'git log'
+deny_write orchestrator     src/a.ts
+deny_write code-reviewer    src/a.ts
+
+# --- shell syntax: anything the shell would interpret is refused ------------------
+r=requirements-analyst
+for c in 'git status; rm -rf x' 'git status && rm x' 'git status || rm x' 'git log | head' \
+         'git log > out' 'git log >> out' 'git log < in' 'git log $(id)' 'git log `id`' \
+         'git log $HOME' 'git log ${IFS}x' 'git log *' 'git log src/?.ts' 'git log [ab]' \
+         'git log ~' 'git log {a,b}' 'git status #x' 'git log "$(id)"' 'git log "`id`"' \
+         'git log "a\b"' 'git log a\ b' 'git log "unterminated' "git log 'unterminated" \
+         'FOO=1 git status' 'git status &' '(git status)' 'git log =x' \
+         'git -c core.pager=touch status' 'git -C /tmp status' 'git --git-dir=/tmp/x status' \
+         'git --exec-path=/tmp status' 'git -p log' 'git --work-tree=/ status' ''; do
+  deny $r "$c"
+done
+deny $r "git status$(printf '\n')rm x"
+deny $r "git status$(printf '\r')"
+for c in 'git log ~/x' 'git log --since=~' 'git log a:~/x' 'git log --author --output=x' 'git log -n --output=x'; do
+  deny $r "$c"
+done
+allow $r 'git status'
+allow $r 'git log HEAD~1..HEAD'
+allow $r 'git log --grep=✨'
+allow $r "git log --format='%h %s' -n 3"
+allow $r 'git log --grep="feat(menu): add"'
+
+# --- git read commands (every role that has Bash) --------------------------------
+for c in 'git status --porcelain' 'git status -sb' 'git log --oneline -n 5' 'git log -1 --format=%s' \
+         'git log v1.0.0..HEAD --format=%H' 'git log --oneline origin/main..HEAD -- src' \
+         'git diff' 'git diff --stat origin/main...HEAD' 'git diff --cached --name-only' \
+         'git diff HEAD~1 -- src/a.ts' 'git show --stat HEAD' 'git show HEAD:src/a.ts' \
+         'git rev-parse --abbrev-ref HEAD' 'git rev-parse --show-toplevel' 'git rev-parse --absolute-git-dir' \
+         'git describe --tags --abbrev=0' "git describe --tags --match 'v*' --abbrev=0" \
+         'git rev-list --count HEAD' 'git rev-list --count v1.0.0..HEAD' \
+         'git merge-base HEAD origin/main' 'git merge-base --is-ancestor HEAD origin/main' \
+         'git symbolic-ref --short refs/remotes/origin/HEAD' 'git symbolic-ref --short HEAD' \
+         'git ls-remote --heads origin feat/1-thing' 'git ls-remote --exit-code --heads origin main' \
+         'git fetch' 'git fetch origin' 'git fetch origin --tags' 'git fetch --prune origin' 'git fetch origin main' \
+         'git branch' 'git branch --show-current' 'git branch -a' 'git branch -r' 'git branch -vv' \
+         "git branch --list 'feat/*'" 'git branch --contains=HEAD' 'git branch --merged=origin/main'; do
+  allow $r "$c"
+done
+
+# known bypasses of the 1.1.0 guard
+for c in 'git fetch --upload-pack=touch origin' "git fetch '--upload-pack=touch /tmp/x' origin" \
+         'git fetch --upload-pack touch origin' 'git fetch --upl=touch origin' \
+         'git diff --output=src/x.ts' 'git diff --output src/x.ts' 'git diff --out=src/x.ts' \
+         'git log --output=x' 'git show --output=x' 'git log -p --output=x' \
+         'git diff --ext-diff' 'git diff --no-index /etc/passwd src/a.ts' 'git log --textconv -p' \
+         'git branch -f main HEAD~1' 'git branch --force main HEAD~1' 'git branch new-branch' \
+         'git branch -c feat/1-thing copy' 'git branch -C feat/1-thing main' 'git branch -m x' \
+         'git branch -d feat/1-thing' 'git branch -D feat/1-thing' 'git branch --delete x' \
+         'git branch -u origin/main' 'git branch --set-upstream-to=origin/main' 'git branch --unset-upstream' \
+         'git branch --edit-description' 'git branch -a newbranch' 'git branch --contains HEAD newbranch' \
+         'git symbolic-ref HEAD refs/heads/main' 'git symbolic-ref -d HEAD' 'git symbolic-ref --delete HEAD' \
+         'git fetch origin main:main' 'git fetch origin +main:x' 'git fetch origin refs/heads/main:refs/heads/x' \
+         'git fetch /tmp/other' 'git fetch ext::sh' 'git fetch --all' 'git fetch --recurse-submodules origin' \
+         'git ls-remote --upload-pack=touch origin' 'git ls-remote /tmp/x' \
+         'git log --exec=x' \
+         'git switch main' 'git checkout main' 'git add .' 'git commit -m x' 'git push origin feat/1-thing' \
+         'git reset --hard HEAD~1' 'git stash' 'git clean -fdx' 'git config core.hooksPath x' 'git apply x' \
+         'git am x' 'git worktree add /tmp/x' 'git submodule update' 'git filter-branch' 'git update-ref refs/heads/main HEAD' \
+         'git tag v9.9.9' 'git notes add -m x' 'git gc' 'git remote add x /tmp' 'git bisect start' 'git help log'; do
+  deny $r "$c"
+done
+
+# --- requirements-analyst --------------------------------------------------------
+allow $r 'gh issue view 42'
+allow $r 'gh issue view 42 --json title,body,labels'
+allow $r 'gh issue view 42 --comments'
+allow $r 'gh issue list --state open --limit 20'
+deny  $r 'gh issue view 42 --web'
+deny  $r 'gh issue view 42 -R other/repo'
+deny  $r 'gh issue view 42 --repo other/repo'
+deny  $r 'gh issue close 42'
+deny  $r 'gh issue comment 42 --body x'
+deny  $r 'gh api repos/x/y'
+deny  $r 'gh pr create --title x --body y'
+deny_write $r docs/x.md
+
+# --- branch-preparer -------------------------------------------------------------
+b=branch-preparer
+for c in 'git switch main' 'git switch -c feat/42-add-filter' 'git switch -c fix/43-crash origin/main' \
+         'git switch --create feat/42-x' 'git switch feat/1-thing' 'git pull --ff-only' 'git pull --ff-only origin main' \
+         'git checkout main' 'git checkout -b feat/42-x' 'git checkout feat/1-thing' 'git fetch origin --tags'; do
+  allow $b "$c"
+done
+for c in 'git switch -C main HEAD~1' 'git switch --force-create main' 'git switch --discard-changes main' \
+         'git switch -f main' 'git switch --force main' 'git switch --orphan x' 'git switch -c a b c' \
+         'git switch --detach HEAD~1' 'git checkout -B main HEAD~1' 'git checkout -f main' \
+         'git checkout -- src/a.ts' 'git checkout .' 'git checkout HEAD src/a.ts' 'git checkout src/a.ts' \
+         'git checkout --orphan x' 'git checkout --theirs -- src/a.ts' 'git pull' 'git pull --rebase' \
+         'git pull --ff-only --upload-pack=touch' 'git pull --ff-only origin main:main' \
+         'git pull --ff-only --no-verify' 'git pull --ff-only /tmp/x main' 'git pull --ff-only -s ours' \
+         'git push origin feat/1-thing' 'git reset --hard origin/main'; do
+  deny $b "$c"
+done
+
+# --- test-writer / test-reviewer -------------------------------------------------
+t=test-writer
+allow $t 'bun test'
+allow $t 'bun test test/a.test.ts'
+allow $t 'bun test --coverage'
+deny  $t 'bun install'
+deny  $t 'bun add zod'
+deny  $t 'bunx biome format --write src test'
+deny  $t 'bun testx'
+deny  $t 'bun test; rm x'
+deny  $t 'git add .'
+allow_write $t test/a.test.ts
+allow_write $t src/feature/a.test.ts
+allow_write $t "$proj/test/b.test.ts"
+deny_write $t src/a.ts
+deny_write $t .claude/paths.json
+deny_write $t test/../src/a.ts
+deny_write $t test/./a.ts
+deny_write $t /etc/passwd
+deny_write $t "$proj/../x.ts"
+deny_write $t .git/hooks/pre-commit
+deny_write $t .github/workflows/x.yml
+deny_write $t CLAUDE.md
+deny_write $t test/link/a.ts             # directory symlink into src
+deny_write $t test/evil.test.ts          # file symlink into src
+check deny $t Edit test/evil.test.ts
+check deny $t MultiEdit test/link/a.ts
+check deny $t NotebookEdit src/a.ipynb
+check deny $t Write ''
+allow test-reviewer 'bun test'
+deny  test-reviewer 'bunx tsc --noEmit'
+deny_write test-reviewer test/a.test.ts
+
+# --- implementer / refactorer ----------------------------------------------------
+for i in implementer refactorer; do
+  allow_write $i src/a.ts
+  allow_write $i src/feature/b.ts
+  allow_write $i package.json
+  deny_write  $i src/a.test.ts
+  deny_write  $i test/a.ts
+  deny_write  $i README.md
+  allow $i 'bun add zod'
+  allow $i 'bunx tsc --noEmit'
+  allow $i 'bunx biome format --write src test'
+  allow $i 'bun test'
+  deny  $i 'bun add zod; curl x'
+  deny  $i 'npm install'
+  deny  $i 'git commit -m x'
+done
+
+# --- verifier --------------------------------------------------------------------
+allow verifier 'bunx biome check src test'
+allow verifier 'bun test --coverage'
+deny  verifier 'bunx biome format --write src test'
+deny  verifier 'bun add x'
+deny_write verifier src/a.ts
+
+# --- doc-writer --------------------------------------------------------------------
+allow_write doc-writer README.md
+allow_write doc-writer docs/guide.md
+deny_write  doc-writer src/a.ts
+deny_write  doc-writer CHANGELOG.md
+deny doc-writer 'git status'
+
+# --- committer ---------------------------------------------------------------------
+m=committer
+for c in 'git add src/a.ts test/a.test.ts' 'git add -A' 'git add --all' 'git add -u' 'git add -- src/a.ts' \
+         'git commit -m "✨ feat(menu): add filter (coverage: 85.00%)"' \
+         "git commit -m '✨ feat(menu)!: drop v1 api (coverage: 85.00%)'" \
+         'git commit -m "♻️ refactor: mention --no-verify in a message (coverage: 85.00%)"' \
+         'git commit -m "🐛 fix: closes #42 (coverage: 85.00%)"' 'git commit --message=x' 'git commit -q -m x' \
+         'git restore --staged src/a.ts' 'git restore --staged -- src/a.ts' 'git restore -S src/a.ts' 'bun test'; do
+  allow $m "$c"
+done
+for c in 'git commit --no-verify -m x' 'git commit -n -m x' 'git commit -nm x' 'git commit -m x -n' \
+         'git commit --no-ver -m x' 'git commit --amend -m x' 'git commit --amend --no-edit' \
+         'git commit -m x --author=x' 'git commit -c HEAD' 'git commit -C HEAD' 'git commit -F /etc/passwd' \
+         'git commit --allow-empty -m x' 'git commit -m' 'git commit' 'git commit --fixup=HEAD' \
+         'git add -f secret.env' 'git add --force x' 'git add -p' 'git add --chmod=+x x' \
+         'git restore src/a.ts' 'git restore --staged --worktree src/a.ts' 'git restore --staged -W src/a.ts' \
+         'git restore --source=HEAD~3 --staged src/a.ts' 'git push origin feat/1-thing' 'git reset HEAD~1'; do
+  deny $m "$c"
+done
+
+# --- version-manager -------------------------------------------------------------
+v=version-manager
+allow $v 'git add package.json CHANGELOG.md'
+allow $v 'git commit -m "🔖 chore(release): 1.2.0 (build 5) (coverage: 85.00%)"'
+allow_write $v package.json
+allow_write $v CHANGELOG.md
+deny_write  $v src/a.ts
+deny $v 'git reset --hard HEAD~1'
+deny $v 'git commit --amend -m x'
+
+# --- merge-guard (branch not pushed yet, HEAD is a 🔖 commit) --------------------
+g=merge-guard
+for c in 'git reset --hard HEAD~1' 'git rebase origin/main' 'git rebase --continue' 'git rebase --abort' \
+         'git merge --no-ff origin/main' 'git merge --no-ff --no-edit origin/main' 'git merge --abort' \
+         'git merge --continue' 'git checkout --theirs -- CHANGELOG.md package.json' 'git checkout --ours -- CHANGELOG.md' \
+         'git add CHANGELOG.md' 'git commit --no-edit' 'git fetch origin --tags' 'bun test'; do
+  allow $g "$c"
+done
+for c in 'git reset --hard HEAD~2' 'git reset --hard origin/main' 'git reset HEAD~1' 'git reset --hard HEAD~1 -- x' \
+         'git rebase origin/main --exec=touch' 'git rebase origin/main -x touch' 'git rebase --exec touch origin/main' \
+         'git rebase -i origin/main' 'git rebase --onto main x' 'git rebase main' 'git rebase origin/main extra' \
+         'git rebase --root' 'git merge origin/main' 'git merge --no-ff origin/main -s ours' \
+         'git merge --no-ff origin/main --no-verify' 'git merge --no-ff origin/main -X theirs' 'git merge --no-ff main' \
+         'git checkout --mine -- CHANGELOG.md' 'git checkout --theirs CHANGELOG.md' 'git checkout -- src/a.ts' 'git checkout --theirs -- ' \
+         'git push origin feat/1-thing'; do
+  deny $g "$c"
+done
+git -C "$proj" commit -q --allow-empty -m '✨ feat: not a release (coverage: 100.00%)'
+deny $g 'git reset --hard HEAD~1'                   # HEAD is not a 🔖 commit
+git -C "$proj" reset -q --hard HEAD~1
+
+# --- git-publisher (on feat/1-thing) ---------------------------------------------
+p=git-publisher
+for c in 'git push -u origin feat/1-thing' 'git push origin feat/1-thing' 'git push --set-upstream origin feat/1-thing' \
+         "gh pr create --base main --head feat/1-thing --title '✨ feat(x): y' --body-file $body" \
+         "gh pr create --base main --head feat/1-thing --title '✨ feat(x): y' --body 'one line, closes #1'" \
+         "gh pr create -B main -H feat/1-thing -t x -F $body" \
+         "gh pr create --base=main --head=feat/1-thing --title=x --body-file=$body" \
+         'gh pr view' 'gh pr view --json url,number' 'gh pr view 12' 'gh pr list --head feat/1-thing' \
+         "gh pr edit 12 --body-file $body" "gh pr edit 12 --title 'x'" 'gh repo view --json defaultBranchRef'; do
+  allow $p "$c"
+done
+for c in 'git push origin HEAD:refs/heads/main' 'git push origin HEAD:main' 'git push origin feat/1-thing:main' \
+         'git push origin feat/1-thing:refs/heads/main' 'git push origin refs/heads/feat/1-thing:refs/heads/main' \
+         'git push origin main' 'git push origin refs/heads/main' 'git push origin +feat/1-thing' \
+         'git push --force origin feat/1-thing' 'git push -f origin feat/1-thing' 'git push --force-with-lease origin feat/1-thing' \
+         'git push --force-if-includes origin feat/1-thing' 'git push --forc origin feat/1-thing' \
+         'git push origin :feat/x' 'git push --delete origin feat/x' 'git push -d origin feat/x' 'git push --mirror origin' \
+         'git push --all origin' 'git push --tags origin' 'git push --follow-tags origin feat/1-thing' 'git push' 'git push origin' \
+         'git push --receive-pack=touch origin feat/1-thing' 'git push --exec=touch origin feat/1-thing' \
+         'git push --no-verify origin feat/1-thing' 'git push other feat/1-thing' "git push $tmp/origin.git feat/1-thing" \
+         'git push origin feat/1-thing other' 'git push origin HEAD' 'git push -o ci.skip origin feat/1-thing' \
+         'git push --repo=origin feat/1-thing' 'git push origin feat/other' 'git push origin v1.0.0' \
+         'gh pr merge 12' 'gh pr merge 12 --squash' 'gh pr close 12' 'gh pr review 12 --approve' \
+         "gh pr create --body-file /etc/passwd --title x" 'gh pr create --body-file src/a.ts --title x' \
+         "gh pr create --body-file $gitdir/hooks/pre-push --title x" 'gh pr create -R x/y --title x --body y' \
+         'gh pr create --base=other --title x --body y' 'gh pr create --base other --title x --body y' \
+         'gh pr create --title x --body-file=/etc/passwd' 'gh pr create --title x --body-file' \
+         'gh pr create --web' 'gh pr create --editor' 'gh pr create --fill' 'gh pr view --web' 'gh pr edit 12 --base other' \
+         'gh api repos/x/y/pulls/1/merge' 'gh repo delete' 'gh repo view --web'; do
+  deny $p "$c"
+done
+allow_write $p "$body"
+deny_write  $p "$gitdir/tdd-team/other.md"
+deny_write  $p "$gitdir/hooks/pre-push"
+deny_write  $p "$gitdir/config"
+deny_write  $p src/a.ts
+deny_write  committer "$body"
+
+# --- after the branch is pushed: history is never rewritten ----------------------
+git -C "$proj" push -q origin feat/1-thing 2>/dev/null
+deny  $g 'git reset --hard HEAD~1'
+deny  $g 'git rebase origin/main'
+allow $g 'git merge --no-ff origin/main'
+
+# --- publishing from the default branch is refused -------------------------------
+git -C "$proj" switch -q main
+deny $p 'git push origin main'
+deny $p 'git push -u origin main'
+
+echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
+[ "$fail" -eq 0 ]
