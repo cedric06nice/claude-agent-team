@@ -374,6 +374,8 @@ tdd-init: CI releases: init changes no GitHub settings. Left for you, once per r
      its verdict on every PR (yours included), then opt in with .claude/reviewer.json on $def,
      committed through a PR: {"merge": "auto"}. It merges squashed, at the sha it validated, and
      never a release PR. Without this step it marks clean PRs ready-to-merge and you merge.
+     For the scheduled loop (review-loop) add "loop": "address" to let it push fixes, and
+     "loop_merge": "auto" to let it merge with nobody at the keyboard.
        gh api -X POST repos/$r/rulesets --input - <<'JSON'
        {"name": "reviewer-team", "target": "branch", "enforcement": "active",
         "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},

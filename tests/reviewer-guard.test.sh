@@ -203,6 +203,16 @@ for r in review-lead pr-scout workspace-preparer validator correctness-auditor t
          conventions-auditor pr-commenter; do
   deny "reviewer-team:$r" 'review-merge 12'
 done
+# the loop's opt-in lives in the environment: no role may change it, or start or install the loop
+deny $m 'REVIEWER_TEAM_LOOP= review-merge 12'
+deny $m 'env -u REVIEWER_TEAM_LOOP review-merge 12'
+deny $m 'unset REVIEWER_TEAM_LOOP; review-merge 12'
+for r in review-lead pr-scout workspace-preparer validator correctness-auditor test-auditor security-auditor \
+         conventions-auditor pr-commenter merger; do
+  for c in 'review-loop run .' 'review-loop install .' 'review-loop uninstall' 'launchctl bootout gui/501/local.reviewer-team.loop'; do
+    deny "reviewer-team:$r" "$c"
+  done
+done
 
 # --- every refusal lands in the run log; logging never changes the decision ------------------
 payload=$(jq -cn --arg d "$proj" '{session_id:"g-1",agent_id:"a1",agent_type:"reviewer-team:validator",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:"rm -rf src"},cwd:$d}')

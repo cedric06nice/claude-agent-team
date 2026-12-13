@@ -192,6 +192,22 @@ pr '.files += [{path:"src/billing-ui/x.ts"}]'; rm_ 12; expect_eq 'a prefix is a 
 good; echo '{"merge":"auto","protected":["LICENSE"]}' >"$STUB/reviewer.json"
 pr '.files += [{path:"LICENSE"}]'; refused 'listed protected file' 'LICENSE'
 
+# --- a scheduled run (review-loop) needs the second opt-in ----------------------------------------
+export REVIEWER_TEAM_LOOP=1
+good; rm_ mode; expect_eq 'loop mode: merge auto alone is ready' ready "$(out)"
+good; refused 'loop: merge auto alone refuses' 'no "loop_merge": "auto"'
+good; echo '{"merge":"auto","loop_merge":"off"}' >"$STUB/reviewer.json"; refused 'loop: loop_merge off refuses' 'no "loop_merge": "auto"'
+good; echo '{"merge":"ready","loop_merge":"auto"}' >"$STUB/reviewer.json"; rm_ mode; expect_eq 'loop mode: loop_merge without merge is ready' ready "$(out)"
+refused 'loop: loop_merge without merge refuses' 'merge is off'
+good; echo '{"merge":"auto","loop_merge":"yes"}' >"$STUB/reviewer.json"; rm_ mode; expect_eq 'loop mode: bad loop_merge refused' 1 $?
+good; echo '{"merge":"auto","loop_merge":"auto"}' >"$STUB/reviewer.json"; rm_ mode; expect_eq 'loop mode: both keys is auto' auto "$(out)"
+rm_ 12; expect_eq 'loop: both keys merges' 0 $?
+expect_eq 'loop: merge logged as the loop' loop "$(jq -r '.by' "$work/merges.jsonl")"
+good; echo '{"merge":"auto","loop_merge":"auto"}' >"$STUB/reviewer.json"; touch "$work/STOP"; refused 'loop: kill switch still holds' 'kill switch'
+good; echo '{"merge":"auto","loop_merge":"auto"}' >"$STUB/reviewer.json"; pr '.labels += [{name:"hold"}]'; refused 'loop: other rails still hold' 'labelled hold'
+unset REVIEWER_TEAM_LOOP
+good; echo '{"merge":"auto","loop_merge":"auto"}' >"$STUB/reviewer.json"; rm_ 12; expect_eq 'interactive: merge logged without by' null "$(jq -r '.by' "$work/merges.jsonl")"
+
 # --- at most 3 a day ---------------------------------------------------------------------------------
 good; d=$(date -u +%Y-%m-%d)
 for i in 1 2 3; do echo "{\"ts\":\"${d}T0$i:00:00Z\",\"pr\":$i}" >>"$work/merges.jsonl"; done

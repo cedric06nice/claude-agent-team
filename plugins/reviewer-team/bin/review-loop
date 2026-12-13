@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# review-loop — the scheduled reviewer-team run on your Mac, started by launchd.
+#
+#   review-loop run [--dry-run] DIR...           one pass over each repository (a local clone)
+#   review-loop install [--at HH:MM]... DIR...   write and load the launchd agent (default 02:00)
+#   review-loop uninstall                        unload and remove it
+#   review-loop status                           the agent, its schedule and the last pass
+#
+# One pass over a repository, at most 3 rounds:
+#   1. review-lead, headless: "Scheduled run: Review open PRs". It posts reviews, verdicts and labels
+#      without asking. It merges a clean PR only where .claude/reviewer.json on the default branch
+#      says both "merge": "auto" and "loop_merge": "auto": review-merge checks the second key itself
+#      whenever REVIEWER_TEAM_LOOP is set, on top of every other rail. Elsewhere a clean PR stays
+#      ready-to-merge for you.
+#   2. Only where .claude/reviewer.json on the default branch says "loop": "address": for each open
+#      tdd-team PR labelled reviewer:changes or reviewer:questions (not hold, needs-cedric, a draft,
+#      a fork or release/next), the tdd-team orchestrator, headless: "Scheduled run: Address review
+#      on PR #N". It pushes the PR branch and posts its replies without asking. At most 3 per PR a
+#      day; a PR whose head did not move is not tried again in the same pass.
+#   3. Back to 1 while step 2 pushed something.
+# A repository is skipped when <git dir>/reviewer-team/STOP exists or another pass holds its lock.
+# Step 2 needs a clean working tree and puts your branch back afterwards; a tree left dirty stops
+# the pass for that repository. Each pass appends to <git dir>/reviewer-team/loop/report.md, with the
+# full output of every session next to it.
+#
+# Environment: REVIEW_LOOP_PERMISSION_MODE (default acceptEdits), REVIEW_LOOP_LABEL,
+# REVIEW_LOOP_NOTIFY=0 to skip the macOS notification.
+# Exit 0 done, 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: review-loop run [--dry-run] DIR... | install [--at HH:MM]... DIR... | uninstall | status"
+die() { echo "review-loop: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+
+label=${REVIEW_LOOP_LABEL:-local.reviewer-team.loop}
+agents="$HOME/Library/LaunchAgents"
+plist="$agents/$label.plist"
+support="$HOME/Library/Application Support/reviewer-team"
+logs="$HOME/Library/Logs/reviewer-team"
+max_rounds=3 max_per_day=3
+tdd='^(feat|fix|perf|refactor|docs|test|build|ci|chore|style)/'   # in variables: bash 3.2 parses them alike
+hhmm='^([01][0-9]|2[0-3]):[0-5][0-9]$'
+
+xml() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
+abs() { (cd "$1" 2>/dev/null && pwd -P); }
+
+# --- install / uninstall / status -------------------------------------------------------------------
+install_agent() {
+  local times="" dirs="" d t h m n=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --at) [ $# -ge 2 ] || bad
+            [[ $2 =~ $hhmm ]] || die "--at takes HH:MM, not: $2"
+            times="$times $2"; shift 2 ;;
+      -*) bad ;;
+      *) d=$(abs "$1") || die "no such directory: $1"
+         git -C "$d" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository: $d"
+         dirs="$dirs
+$d"; n=$((n + 1)); shift ;;
+    esac
+  done
+  [ "$n" -gt 0 ] || bad
+  [ -n "$times" ] || times=" 02:00"
+  command -v launchctl >/dev/null 2>&1 || die "launchctl not found: the loop runs on macOS only"
+
+  # launchd runs a fixed copy, so a plugin update never changes the job under it: install again after one
+  mkdir -p "$agents" "$support" "$logs" || die "cannot create the launchd folders"
+  { cp "$0" "$support/review-loop" && chmod 755 "$support/review-loop"; } || die "cannot copy review-loop to $support"
+
+  {
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    echo '<plist version="1.0">'
+    echo '<dict>'
+    echo "  <key>Label</key><string>$(xml "$label")</string>"
+    echo '  <key>ProgramArguments</key>'
+    echo '  <array>'
+    echo '    <string>/bin/bash</string>'
+    echo "    <string>$(xml "$support/review-loop")</string>"
+    echo '    <string>run</string>'
+    while IFS= read -r d; do [ -n "$d" ] && echo "    <string>$(xml "$d")</string>"; done <<<"$dirs"
+    echo '  </array>'
+    echo '  <key>StartCalendarInterval</key>'
+    echo '  <array>'
+    for t in $times; do
+      h=${t%:*} m=${t#*:}
+      echo "    <dict><key>Hour</key><integer>$((10#$h))</integer><key>Minute</key><integer>$((10#$m))</integer></dict>"
+    done
+    echo '  </array>'
+    echo '  <key>EnvironmentVariables</key>'
+    echo '  <dict>'
+    echo "    <key>PATH</key><string>$(xml "$PATH")</string>"
+    echo "    <key>HOME</key><string>$(xml "$HOME")</string>"
+    echo '  </dict>'
+    echo "  <key>StandardOutPath</key><string>$(xml "$logs/loop.log")</string>"
+    echo "  <key>StandardErrorPath</key><string>$(xml "$logs/loop.log")</string>"
+    echo '  <key>ProcessType</key><string>Background</string>'
+    echo '</dict>'
+    echo '</plist>'
+  } >"$plist.tmp" || die "cannot write $plist.tmp"
+  mv "$plist.tmp" "$plist" || die "cannot write $plist"
+  command -v plutil >/dev/null 2>&1 && { plutil -lint "$plist" >/dev/null || die "$plist is not a valid plist"; }
+
+  local dom; dom="gui/$(id -u)"
+  launchctl bootout "$dom/$label" >/dev/null 2>&1
+  launchctl bootstrap "$dom" "$plist" || die "launchctl could not load $plist"
+  echo "installed $label: runs at$times over $n repositor$([ "$n" = 1 ] && echo y || echo ies)"
+  echo "log: $logs/loop.log; stop it with: review-loop uninstall"
+}
+
+uninstall_agent() {
+  command -v launchctl >/dev/null 2>&1 && launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1
+  if [ -f "$plist" ]; then rm -f "$plist" || die "cannot remove $plist"; echo "removed $label"
+  else echo "$label is not installed"; fi
+  rm -f "$support/review-loop"
+}
+
+status_agent() {
+  if [ ! -f "$plist" ]; then echo "$label is not installed"; return 0; fi
+  echo "installed: $plist"
+  local s; s=$(sed -n 's/.*<key>Hour<\/key><integer>\([0-9]*\)<\/integer><key>Minute<\/key><integer>\([0-9]*\)<\/integer>.*/\1:\2/p' "$plist" | tr '\n' ' ')
+  echo "runs at: $s"
+  sed -n '/<string>run<\/string>/,/<\/array>/s/.*<string>\(.*\)<\/string>.*/\1/p' "$plist" | sed 1d | sed 's/^/repository: /'
+  if command -v launchctl >/dev/null 2>&1 && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "loaded: yes"
+  else echo "loaded: no (run review-loop install again)"; fi
+  [ -f "$logs/loop.log" ] && { echo "last lines of $logs/loop.log:"; tail -n 5 "$logs/loop.log"; }
+  return 0
+}
+
+# --- one pass ----------------------------------------------------------------------------------
+dry=0
+say() { echo "$*"; [ -n "${report:-}" ] && echo "- $*" >>"$report"; return 0; }
+stamp() { date +%Y%m%d-%H%M%S; }
+
+# session NAME AGENT PROMPT : one headless session, its output kept in the pass folder
+session() {
+  local name=$1 agent=$2 prompt=$3 out rc start
+  out="$pass/$name.log"
+  if [ "$dry" = 1 ]; then
+    say "would run: claude -p --agent $agent \"$prompt\""
+    return 0
+  fi
+  start=$(date +%s)
+  REVIEWER_TEAM_LOOP=1 claude -p --agent "$agent" \
+    --permission-mode "${REVIEW_LOOP_PERMISSION_MODE:-acceptEdits}" "$prompt" </dev/null >"$out" 2>&1
+  rc=$?
+  say "$agent \"$prompt\": exit $rc in $(( $(date +%s) - start ))s, output in $out"
+  return "$rc"
+}
+
+# loop_mode : "address" or "review", from .claude/reviewer.json on GitHub's default branch
+loop_mode() {
+  local def cfg
+  def=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null) && [ -n "$def" ] || return 1
+  cfg=$(gh api -H 'Accept: application/vnd.github.raw' "repos/{owner}/{repo}/contents/.claude/reviewer.json?ref=$def" 2>/dev/null) \
+    || cfg='{}'
+  case "$(jq -r 'if type == "object" then (.loop // "review" | tostring) else "review" end' <<<"$cfg" 2>/dev/null)" in
+    address) echo address ;;
+    *) echo review ;;
+  esac
+}
+
+# due : open PRs the orchestrator should address now, one number per line, oldest first
+due() {
+  gh pr list --state open --limit 100 --json number,headRefName,isDraft,isCrossRepository,labels 2>/dev/null \
+    | jq -r --arg re "$tdd" '
+        sort_by(.number)[]
+        | select((.isDraft | not) and (.isCrossRepository | not) and .headRefName != "release/next"
+                 and (.headRefName | test($re)))
+        | ([.labels[].name]) as $l
+        | select(($l | index("reviewer:changes")) or ($l | index("reviewer:questions")))
+        | select(($l | index("hold") | not) and ($l | index("needs-cedric") | not))
+        | .number'
+}
+head_of() { gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null; }
+tried_today() { local c; c=$(grep -Fxc "$1" "$counts" 2>/dev/null); echo "${c:-0}"; }
+dirty() { [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; }
+
+one_repo() {
+  local dir=$1 gitdir work lock mode round n before after orig pushed skip rc=0
+  dir=$(abs "$dir") || { echo "review-loop: no such directory: $1" >&2; return 1; }
+  cd "$dir" || return 1
+  gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || { echo "review-loop: not a git repository: $dir" >&2; return 1; }
+  work="$gitdir/reviewer-team"
+  mkdir -p "$work/loop" || { echo "review-loop: cannot create $work/loop" >&2; return 1; }
+  report="$work/loop/report.md"
+  echo "" >>"$report"
+  echo "## $(date '+%Y-%m-%d %H:%M') $dir" >>"$report"
+  if [ -e "$work/STOP" ]; then say "skipped: kill switch $work/STOP is set"; return 0; fi
+  lock="$work/loop/lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    if kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then say "skipped: another pass is running"; return 0; fi
+    rm -rf "$lock"; mkdir "$lock" 2>/dev/null || { say "skipped: cannot take the lock $lock"; return 1; }
+  fi
+  echo $$ >"$lock/pid"
+  pass="$work/loop/$(stamp)"; mkdir -p "$pass"
+  counts="$work/loop/addressed-$(date +%Y-%m-%d)"
+  mode=$(loop_mode) || { say "skipped: cannot read the repository from GitHub"; rm -rf "$lock"; return 1; }
+  say "loop mode: $mode"
+  orig=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || git rev-parse HEAD)
+  skip=" "
+
+  round=1
+  while [ "$round" -le "$max_rounds" ]; do
+    session "r$round-review" reviewer-team:review-lead "Scheduled run: Review open PRs" || rc=1
+    [ "$mode" = address ] || break
+    if dirty; then say "no address step: the working tree has uncommitted changes"; break; fi
+    pushed=0
+    for n in $(due); do
+      case "$skip" in *" $n "*) continue ;; esac
+      if [ "$(tried_today "$n")" -ge "$max_per_day" ]; then say "#$n: addressed $max_per_day times today, left for you"; skip="$skip$n "; continue; fi
+      before=$(head_of "$n")
+      echo "$n" >>"$counts"
+      session "r$round-address-$n" tdd-team:orchestrator "Scheduled run: Address review on PR #$n" || rc=1
+      [ "$dry" = 1 ] && { skip="$skip$n "; continue; }
+      after=$(head_of "$n")
+      if [ -n "$after" ] && [ "$after" != "$before" ]; then pushed=1; say "#$n: pushed ${after:0:7}"
+      else say "#$n: nothing pushed, not tried again in this pass"; skip="$skip$n "; fi
+      if dirty; then say "stopped: the working tree has uncommitted changes after #$n, left as is for you"; rm -rf "$lock"; return 1; fi
+      git checkout -q "$orig" 2>/dev/null || say "could not switch back to $orig"
+    done
+    [ "$pushed" = 1 ] || break
+    round=$((round + 1))
+  done
+  [ "$round" -gt "$max_rounds" ] && say "stopped after $max_rounds rounds"
+  say "pass done, exit $rc"
+  rm -rf "$lock"
+  return "$rc"
+}
+
+run_pass() {
+  local d rc=0 n=0 failed=0
+  while [ $# -gt 0 ]; do
+    case "$1" in --dry-run) dry=1 ;; -*) bad ;; *) break ;; esac
+    shift
+  done
+  [ $# -gt 0 ] || bad
+  command -v jq >/dev/null 2>&1 || die "jq is required"
+  command -v gh >/dev/null 2>&1 || die "gh is required"
+  [ "$dry" = 1 ] || command -v claude >/dev/null 2>&1 || die "claude is required"
+  echo "review-loop: pass started $(date '+%Y-%m-%d %H:%M:%S')"
+  for d in "$@"; do
+    n=$((n + 1))
+    (one_repo "$d") || { rc=1; failed=$((failed + 1)); }
+  done
+  echo "review-loop: pass ended $(date '+%Y-%m-%d %H:%M:%S'), $failed of $n with problems"
+  if [ "${REVIEW_LOOP_NOTIFY:-1}" != 0 ] && [ "$dry" = 0 ] && command -v osascript >/dev/null 2>&1; then
+    osascript -e "display notification \"$n repositories, $failed with problems\" with title \"reviewer-team loop\"" >/dev/null 2>&1
+  fi
+  return "$rc"
+}
+
+case "${1:-}" in
+  run) shift; run_pass "$@" ;;
+  install) shift; install_agent "$@" ;;
+  uninstall) [ $# -eq 1 ] || bad; uninstall_agent ;;
+  status) [ $# -eq 1 ] || bad; status_agent ;;
+  *) bad ;;
+esac

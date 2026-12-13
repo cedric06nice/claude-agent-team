@@ -2,13 +2,16 @@
 # review-merge — the only way reviewer-team merges, and only where the repository opted in.
 #
 #   review-merge mode     auto or ready: the "merge" setting of .claude/reviewer.json on GitHub's
-#                         default branch (absent file or key = ready)
+#                         default branch (absent file or key = ready); in a scheduled run
+#                         (REVIEWER_TEAM_LOOP set) auto also needs "loop_merge": "auto" there
 #   review-merge N        squash-merge PR N at the sha reviewer-team validated, when every rail holds
 #
 # Rails, all checked against GitHub at merge time, any one failing refuses the merge:
 #   - .claude/reviewer.json on the default branch says "merge": "auto" (read from GitHub, never from
 #     the PR, so a PR cannot opt itself in), and .claude/paths.json there says "release": "ci", so a
 #     merge never leaves a tag to push by hand
+#   - in a scheduled run (review-loop sets REVIEWER_TEAM_LOOP), also "loop_merge": "auto" there: a
+#     merge with nobody at the keyboard is a second, separate opt-in
 #   - an active ruleset on the default branch requires a pull request, the reviewer-team/verdict
 #     status, and blocks force-pushes and deletion
 #   - no kill switch: <git dir>/reviewer-team/STOP absent
@@ -63,11 +66,19 @@ rcfg=$(file .claude/reviewer.json) || exit 1
 jq -e 'type == "object"' >/dev/null 2>&1 <<<"$rcfg" || die ".claude/reviewer.json on $def is not a JSON object"
 mode=$(jq -r '.merge // "ready" | tostring' <<<"$rcfg")
 case "$mode" in auto|ready) ;; *) die "\"merge\" in .claude/reviewer.json on $def is auto or ready, not: $mode" ;; esac
+loop_merge=$(jq -r '.loop_merge // "off" | tostring' <<<"$rcfg")
+case "$loop_merge" in auto|off) ;; *) die "\"loop_merge\" in .claude/reviewer.json on $def is auto or off, not: $loop_merge" ;; esac
+scheduled=0
+[ -n "${REVIEWER_TEAM_LOOP:-}" ] && scheduled=1
+mode_loop=$mode   # what this run may do: a scheduled run needs both keys
+if [ "$scheduled" = 1 ] && [ "$loop_merge" != auto ]; then mode_loop=ready; fi
 
-if [ "$1" = mode ]; then echo "$mode"; exit 0; fi
+if [ "$1" = mode ]; then echo "$mode_loop"; exit 0; fi
 n=$1
 
 [ "$mode" = auto ] || die "merge is off for this repository (.claude/reviewer.json on $def: \"merge\": \"ready\"): leave PR #$n to its owner"
+[ "$mode_loop" = auto ] \
+  || die "scheduled run and no \"loop_merge\": \"auto\" in .claude/reviewer.json on $def: PR #$n waits for its owner"
 pcfg=$(file .claude/paths.json) || exit 1
 [ -n "$pcfg" ] || pcfg='{}'
 release=$(jq -r '.release // empty | strings' <<<"$pcfg" 2>/dev/null)
@@ -164,6 +175,7 @@ title=$(g .title)
 gh pr merge "$n" --squash --delete-branch --match-head-commit "$sha" --subject "$title (#$n)" >/dev/null \
   || die "GitHub refused to merge PR #$n"
 jq -cn --argjson pr "$n" --arg sha "$sha" --arg title "$title" --argjson t "$(date +%s)" \
-  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{v: 1, ts: $ts, t: $t, pr: $pr, sha: $sha, title: $title}' \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson loop "$scheduled" \
+  '{v: 1, ts: $ts, t: $t, pr: $pr, sha: $sha, title: $title} + (if $loop == 1 then {by: "loop"} else {} end)' \
   >>"$work/merges.jsonl" || echo "review-merge: merged, but cannot log it in $work/merges.jsonl" >&2
 echo "merged PR #$n at ${sha:0:7} (squash): $title"

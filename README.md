@@ -43,6 +43,7 @@ claude-agent-team/
 │   ├── bin/review-workspace             a PR's worktree at its head sha, with diff, files, commits, threads
 │   ├── bin/review-run                   runs a paths.json gate (from the default branch) in that worktree
 │   ├── bin/review-merge                 squash-merges a validated PR, only where the repository opted in
+│   ├── bin/review-loop                  the scheduled run from launchd: review, address, opt-in merge
 │   ├── bin/review-report                the run report: verdicts, runs per role, refusals
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; Subagent* → run-log.sh
 │   ├── lib/shell-words.sh               the guard's word splitter, shared with review-run
