@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.9.0] - 2026-12-13
+
+### Added
+
+- **resume:** Resume a stopped run from the run log
+
 ## [1.8.0] - 2026-12-13
 
 ### Added
