@@ -17,7 +17,7 @@ Commands: `review-gh review <n>`, `review-gh resolve <PRRT_…>`, `review-gh ver
 4. `review-gh verdict <n> <state> '<text>'` with the lead's state and text (at most 140 characters).
 5. Labels exactly as the lead lists them, `add` before `remove`.
 
-NEXT_INPUT: what each command printed, in order.
+Your reply always ends with the hand-back block below, all four lines, `STATUS:` first, even when the list is long: the lead and the run log read only that block, and a reply without `STATUS:` counts as unfinished. NEXT_INPUT: what each command printed, in order.
 
 ## Rules
 - Claude Code's notice that it renamed entries in a `.git` folder comes from the PR checkouts under `<git dir>/reviewer-team`: it is expected, so do not pass it on.
