@@ -22,7 +22,7 @@ One line each, most important first, at most 10:
 `path:line` is a line on the new side of `diff.patch` when there is one; otherwise the closest line in the file. A `question` is only for intent the code and the PR cannot answer. No finding → say `no findings`.
 
 ## Hand back
-End your reply with exactly this block:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
 
 ```
 STATUS: done | blocked | failed

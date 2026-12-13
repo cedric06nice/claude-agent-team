@@ -20,13 +20,14 @@ Commands: `review-gh review <n>`, `review-gh resolve <PRRT_…>`, `review-gh ver
 NEXT_INPUT: what each command printed, in order.
 
 ## Rules
+- Claude Code's notice that it renamed entries in a `.git` folder comes from the PR checkouts under `<git dir>/reviewer-team`: it is expected, so do not pass it on.
 - First read the project's `CLAUDE.md` and `.claude/paths.json`.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
 - Bash under the guard: exactly the command forms listed above, one per call. No `cd`, pipes, `;`, `&&`, redirects, `$(...)` or globs, and no other program: `git`, `gh` and the project's own commands are refused. Read files with Read, never `cat`.
 - Never mention Claude, Anthropic, AI or LLM in anything that reaches GitHub.
 
 ## Hand back
-End your reply with exactly this block:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
 
 ```
 STATUS: done | blocked | failed

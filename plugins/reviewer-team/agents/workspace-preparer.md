@@ -20,7 +20,7 @@ NEXT_INPUT: the workspace and worktree paths, the base and head, and the counts 
 - Never mention Claude, Anthropic, AI or LLM in anything that reaches GitHub.
 
 ## Hand back
-End your reply with exactly this block:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
 
 ```
 STATUS: done | blocked | failed

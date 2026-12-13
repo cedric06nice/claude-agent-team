@@ -112,6 +112,14 @@ stop reviewer-team:committer a5 'no block here' "$tmp/missing.jsonl"
 expect_eq 'stop: message without STATUS → unknown' unknown "$(last .status)"
 stop reviewer-team:committer a6 "$(printf 'x\nSTATUS: Done\n')" "$tmp/missing.jsonl"
 expect_eq 'stop: status is lower-cased' 'done' "$(last .status)"
+stop reviewer-team:validator a7 "$(printf 'PR #12 validation: all gates pass. STATUS: done.\n\nNEXT_INPUT: x\n')" "$tmp/missing.jsonl"
+expect_eq 'stop: STATUS inside a sentence still counts' 'done' "$(last .status)"
+stop reviewer-team:validator a8 "$(printf 'STATUS: failed\nretried\n**STATUS:** done\n')" "$tmp/missing.jsonl"
+expect_eq 'stop: the last STATUS wins, markdown bold too' 'done' "$(last .status)"
+stop reviewer-team:validator a9 "$(printf 'STATUS: done | blocked | failed is the format\n')" "$tmp/missing.jsonl"
+expect_eq 'stop: STATUS with an unknown word does not count' 'unknown' "$(last .status)"
+stop reviewer-team:validator a10 "$(printf 'the WORKSTATUS: done flag\n')" "$tmp/missing.jsonl"
+expect_eq 'stop: STATUS inside a word does not count' 'unknown' "$(last .status)"
 
 # --- refusals logged by the guard ----------------------------------------------------
 pre=$(jq -cn --arg s "$SID" --arg d "$proj" '{session_id:$s,cwd:$d,hook_event_name:"PreToolUse",agent_id:"a7",agent_type:"reviewer-team:pr-scout",tool_name:"Write",tool_input:{file_path:"test/x.test.ts"}}')
