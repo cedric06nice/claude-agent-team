@@ -40,6 +40,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/tdd-review.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/reviewer-guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-gh.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/review-merge.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-workspace.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-run.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-report.test.sh ${{ matrix.shell }}

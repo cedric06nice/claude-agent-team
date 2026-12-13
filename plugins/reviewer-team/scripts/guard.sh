@@ -2,8 +2,9 @@
 # reviewer-team guard — PreToolUse hook enforcing least privilege per agent.
 # Applies only inside reviewer-team agents; the main session and other plugins' agents pass through.
 # No agent runs git, gh or a project command directly: each role may call only its own plugin
-# commands (review-gh, review-workspace, review-run) with arguments of a fixed shape, and those
-# commands do the work. Only pr-commenter writes a file, its own review.json. Exit 2 blocks the call.
+# commands (review-gh, review-workspace, review-run, review-merge) with arguments of a fixed shape, and
+# those commands do the work. Only pr-commenter writes a file, its own review.json; only merger may
+# call review-merge N, which merges only where the repository opted in. Exit 2 blocks the call.
 # Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
 export LC_ALL=C
@@ -26,7 +27,7 @@ agent=$(jq -r '.agent_type // empty' <<<"$input")
 role=${agent#reviewer-team:}
 case "$role" in
   review-lead|pr-scout|workspace-preparer|validator|correctness-auditor|test-auditor|security-auditor|\
-  conventions-auditor|pr-commenter) ;;
+  conventions-auditor|pr-commenter|merger) ;;
   *) exit 0 ;;
 esac
 
@@ -91,7 +92,7 @@ words() { [ "$n" -eq "$1" ] || deny "${W[0]} ${W[1]:-} takes $(($1 - 2)) argumen
 cmd="${W[0]} ${W[1]:-}"
 
 case "$role:$cmd" in
-  pr-scout:"review-gh prs") words 2; allow ;;
+  pr-scout:"review-gh prs"|pr-scout:"review-merge mode") words 2; allow ;;
   pr-scout:"review-gh pr"|pr-scout:"review-gh threads"|pr-commenter:"review-gh pr"|pr-commenter:"review-gh threads"|\
   pr-commenter:"review-gh review")
     words 3; num "${W[2]}" || deny "not a PR number: ${W[2]}"; allow ;;
@@ -108,6 +109,9 @@ case "$role:$cmd" in
     case "${W[4]}" in ready-to-merge|needs-cedric|reviewer:changes|reviewer:questions) ;;
       *) deny "not a reviewer-team label: ${W[4]}" ;; esac
     allow ;;
+
+  merger:"review-merge "*)
+    words 2; num "${W[1]}" || deny "review-merge takes a PR number: ${W[1]}"; allow ;;
 
   workspace-preparer:"review-workspace prepare")
     words 4; num "${W[2]}" || deny "not a PR number: ${W[2]}"

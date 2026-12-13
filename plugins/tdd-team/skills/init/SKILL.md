@@ -31,4 +31,4 @@ Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was g
 - `CLAUDE.md`: fill in **Stack** and **Release notes** from what the repository shows. Never rewrite sections that were already there.
 
 ## Rules
-- Don't commit or push. Finish with the list of files written or changed and anything left for me (tag, branch protection on the default branch, the CI release settings).
+- Don't commit or push. Finish with the list of files written or changed and anything left for me (tag, the rulesets on the default branch, the CI release settings).

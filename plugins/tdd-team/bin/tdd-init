@@ -351,13 +351,36 @@ tdd-init: CI releases: init changes no GitHub settings. Left for you, once per r
        gh secret set TDD_RELEASE_TOKEN --repo $r
   2. While $action_repo is private, let your repositories use its actions (once for all of them):
        gh api -X PUT repos/$action_repo/actions/permissions/access -f access_level=user
-  3. Protect $def: changes through PRs only, branches up to date before merging:
-       gh api -X PUT repos/$r/branches/$def/protection --input - <<'JSON'
-       {"required_status_checks": {"strict": true, "contexts": []}, "enforce_admins": false,
-        "required_pull_request_reviews": {"required_approving_review_count": 0}, "restrictions": null}
+  3. Protect $def with a ruleset: PRs only, squash only, open threads resolved, the PR title check
+     green on a branch up to date, no force-push or deletion. Admins (you) stay on the bypass list:
+       gh api -X POST repos/$r/rulesets --input - <<'JSON'
+       {"name": "tdd-team", "target": "branch", "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+        "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+         {"type": "pull_request", "parameters": {"required_approving_review_count": 0,
+          "dismiss_stale_reviews_on_push": false, "require_code_owner_review": false,
+          "require_last_push_approval": false, "required_review_thread_resolution": true,
+          "allowed_merge_methods": ["squash"]}},
+         {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": true,
+          "required_status_checks": [{"context": "title"}]}}]}
        JSON
+     Add your CI jobs to required_status_checks too; their names, once CI ran on $def:
+       gh api repos/$r/commits/$def/check-runs --jq '.check_runs[].name'
+     On a private repository rulesets need a paid GitHub plan.
   4. Commit .claude/paths.json and .github/workflows on a branch and merge it through a PR; the next
      merge to $def opens the release PR (branch release/next). You release by merging it.
+  5. Optional, only if reviewer-team should merge feature PRs for you: a second ruleset that requires
+     its verdict on every PR (yours included), then opt in with .claude/reviewer.json on $def,
+     committed through a PR: {"merge": "auto"}. It merges squashed, at the sha it validated, and
+     never a release PR. Without this step it marks clean PRs ready-to-merge and you merge.
+       gh api -X POST repos/$r/rulesets --input - <<'JSON'
+       {"name": "reviewer-team", "target": "branch", "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+        "rules": [{"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": true,
+          "required_status_checks": [{"context": "reviewer-team/verdict"}]}}]}
+       JSON
 EOM
 elif [ "$release" = branch ] && [ -f .github/workflows/tdd-release.yml ]; then
   say "release is \"branch\": delete .github/workflows/tdd-release.yml and tdd-pr-title.yml if CI should stop releasing"

@@ -113,12 +113,13 @@ done
 # --- pr-scout: reads GitHub through review-gh only -------------------------------------
 allow $s 'review-gh pr 12'
 allow $s 'review-gh threads 12'
+allow $s 'review-merge mode'
 for c in 'review-gh' 'review-gh prs 12' 'review-gh pr' 'review-gh pr 12 13' 'review-gh pr -12' 'review-gh pr 1x' \
          'review-gh pr 0x1' 'review-gh threads' 'review-gh review 12' 'review-gh verdict 12 success ok' \
          'review-gh label 12 add ready-to-merge' 'review-gh resolve PRRT_abc' 'review-gh bogus' \
          'gh pr list' 'gh api repos/o/r/pulls' 'git status' 'git log' 'review-workspace list' 'review-run 12 test' \
          'cat .git/config' 'ls' 'find . -name x' '/usr/local/bin/review-gh prs' './review-gh prs' 'bash -c "review-gh prs"' \
-         'env review-gh prs'; do
+         'env review-gh prs' 'review-merge 12' 'review-merge mode 12' 'review-merge'; do
   deny $s "$c"
 done
 deny_write $s "$gitdir/reviewer-team/pr-12/review.json"
@@ -181,6 +182,26 @@ for f in "$gitdir/reviewer-team/pr-12/review.md" "$gitdir/reviewer-team/pr-12/pr
          "$proj/src/a.ts" "$proj/.claude/paths.json" "$gitdir/config" '/tmp/review.json' \
          'review.json' ".git/reviewer-team/pr-12/review.json"; do
   deny_write $p "$f"
+done
+
+# --- merger: review-merge N, and nothing else ----------------------------------------------------
+m=reviewer-team:merger
+allow $m 'review-merge 12'
+allow merger 'review-merge 7'
+for c in 'review-merge' 'review-merge mode' 'review-merge 12 13' 'review-merge x' 'review-merge 0' 'review-merge -1' \
+         'review-merge 12 --admin' "review-merge '12'x" 'gh pr merge 12 --squash' 'gh pr merge 12 --admin' \
+         "gh pr merge 12 --squash --match-head-commit $sha" 'gh pr merge 12 --auto' 'gh api -X PUT repos/o/r/pulls/12/merge' \
+         'git push origin HEAD:main' 'git merge feat/x' 'review-gh pr 12' 'review-gh label 12 add ready-to-merge' \
+         'review-workspace remove 12' 'review-run 12 test' 'touch .git/reviewer-team/STOP' 'rm .git/reviewer-team/STOP'; do
+  deny $m "$c"
+done
+deny_write $m "$gitdir/reviewer-team/pr-12/review.json"
+deny_write $m "$gitdir/reviewer-team/merges.jsonl"
+deny_write $m "$gitdir/reviewer-team/STOP"
+# no other role may merge
+for r in review-lead pr-scout workspace-preparer validator correctness-auditor test-auditor security-auditor \
+         conventions-auditor pr-commenter; do
+  deny "reviewer-team:$r" 'review-merge 12'
 done
 
 # --- every refusal lands in the run log; logging never changes the decision ------------------

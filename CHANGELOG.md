@@ -3,6 +3,13 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.12.0] - 2026-12-13
+
+### Added
+
+- **init:** Print the rulesets for reviewer-team merges
+- **reviewer-team:** Merge opt-in PRs through review-merge
+
 ## [1.11.1] - 2026-12-13
 
 ### Fixed

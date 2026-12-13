@@ -1,8 +1,8 @@
 # reviewer-team
 
-A review lead plus 8 least-privilege agents that review every open pull request. Each PR is checked out at its exact head sha in a private shared clone inside the git dir, validated with the project's own gates as the default branch defines them, and reviewed in parallel for correctness, tests, security and conventions. The findings go on the PR as one comment review: `[correction R1-1]` comments for the tdd-team to fix, `[question R1-2]` comments for it (or you) to answer, and a hidden `<!-- reviewer-team:v1 … -->` block it can parse. A `reviewer-team/verdict` commit status and labels say where each PR stands. In this version a clean PR is marked `ready-to-merge` and you merge it.
+A review lead plus 9 least-privilege agents that review every open pull request. Each PR is checked out at its exact head sha in a private shared clone inside the git dir, validated with the project's own gates as the default branch defines them, and reviewed in parallel for correctness, tests, security and conventions. The findings go on the PR as one comment review: `[correction R1-1]` comments for the tdd-team to fix, `[question R1-2]` comments for it (or you) to answer, and a hidden `<!-- reviewer-team:v1 … -->` block it can parse. A `reviewer-team/verdict` commit status and labels say where each PR stands. A clean PR is marked `ready-to-merge` and you merge it, unless the repository opted in to merges by reviewer-team (see Merging).
 
-Start it with `claude --agent reviewer-team:review-lead`, then ask "Review open PRs" or "Review PR #12". It shows every verdict and finding, and posts nothing until you say yes.
+Start it with `claude --agent reviewer-team:review-lead`, then ask "Review open PRs" or "Review PR #12". It shows every verdict and finding, and posts or merges nothing until you say yes.
 
 ## Install
 
@@ -21,7 +21,7 @@ It reads the same `.claude/paths.json` and runs inside the same Bash sandbox as 
 | 3 | Validate | validator: install, coverage, lint, format check, mutation on changed source, release preview, title check; claimed vs measured |
 | 4 | Review | correctness-auditor ‖ test-auditor ‖ security-auditor ‖ conventions-auditor |
 | 5 | Triage | review-lead: resolve fixed threads, new findings, verdict, labels; stop after round 3 or a repeated finding (`needs-cedric`) |
-| 6 | Post | **you approve** → pr-commenter (review, resolves, status, labels) → worktree removed |
+| 6 | Post | **you approve** → pr-commenter (review, resolves, status, labels) → merger (only with `"merge": "auto"` and your yes for that PR) → worktree removed |
 
 ## Least privilege
 
@@ -30,14 +30,40 @@ No agent runs `git`, `gh` or a project command itself. `scripts/guard.sh` lets e
 | Role | May run | May write |
 |---|---|---|
 | review-lead, the four auditors | nothing | nothing |
-| pr-scout | `review-gh prs`, `pr N`, `threads N` | nothing |
+| pr-scout | `review-gh prs`, `pr N`, `threads N`, `review-merge mode` | nothing |
 | workspace-preparer | `review-workspace prepare N SHA`, `remove N`, `list` | nothing |
 | validator | `review-run N <gate> [files]` | nothing |
 | pr-commenter | `review-gh review N`, `resolve PRRT_…`, `verdict N STATE TEXT`, `label N add\|remove LABEL`, `pr N`, `threads N` | `<git dir>/reviewer-team/pr-N/review.json` |
+| merger | `review-merge N` | nothing |
 
-The commands keep their own rails: `review-gh` posts only COMMENT reviews pinned to the validated sha, refuses when the PR moved, moves comments on lines outside the diff into the body, resolves only threads reviewer-team opened, and refuses text that mentions an AI tool. `review-run` takes the commands from `.claude/paths.json` on origin's default branch (a PR cannot change what validates it) and runs them without a shell. Nothing can approve, request changes or merge.
+The commands keep their own rails: `review-gh` posts only COMMENT reviews pinned to the validated sha, refuses when the PR moved, moves comments on lines outside the diff into the body, resolves only threads reviewer-team opened, and refuses text that mentions an AI tool. `review-run` takes the commands from `.claude/paths.json` on origin's default branch (a PR cannot change what validates it) and runs them without a shell. Nothing can approve or request changes, and only `review-merge` can merge (below).
 
 Every agent run and refusal is logged under `<git dir>/reviewer-team/runs/`, and `<git dir>/reviewer-team/report.md` (verdicts, runs per role, refusals) is rewritten after each agent.
+
+## Merging
+
+Off by default: a clean PR gets `ready-to-merge` and you merge it. To let reviewer-team merge feature PRs in one repository:
+
+1. Release with CI (`/tdd-team:init --release ci`), so a merge never leaves a tag to push by hand.
+2. Add the two rulesets `/tdd-team:init` prints (it changes no GitHub settings itself): PRs only, squash only, no force-push or deletion, and the `reviewer-team/verdict` status required.
+3. Commit `.claude/reviewer.json` on the default branch, through a PR:
+   ```json
+   {"merge": "auto", "protected": ["src/billing/"]}
+   ```
+   `merge` is `auto` or `ready` (the default). `protected` adds paths that always come to you.
+
+`review-merge N` then merges with `gh pr merge N --squash --delete-branch --match-head-commit <validated sha>`, and only when every rail holds, all read from GitHub at merge time:
+
+- `"merge": "auto"` and `"release": "ci"` on the default branch, never from the PR, so a PR cannot opt itself in;
+- an active ruleset with the pull request, required status checks (including `reviewer-team/verdict`), no force-push and no deletion rules;
+- no kill switch: `touch <git dir>/reviewer-team/STOP` stops every merge;
+- open, not a draft, not a fork, targets the default branch, from a `feat/`, `fix/`, … branch, never `release/next`;
+- the head is still the sha reviewer-team validated, its last verdict there is success, and nobody commented or reviewed after it;
+- `ready-to-merge`, no `hold` or `needs-cedric`, no review requesting changes, no open thread;
+- GitHub says mergeable and clean, every check green, CI included;
+- no change to `.github/`, `.claude/`, `CODEOWNERS`, `guard.sh` or a `protected` path, at most 400 changed lines, at most 3 merges a day.
+
+The lead still asks you first: "Post these reviews and merge #12?". Merges are logged in `<git dir>/reviewer-team/merges.jsonl`. Release PRs are validated and marked ready, never merged: merging one is the release.
 
 ## Known limits
 
