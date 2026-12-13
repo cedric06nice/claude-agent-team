@@ -12,6 +12,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-review:** Keep body-only items open
 - **reviewer-team:** Count replies as answers
 
 ## [1.10.3] - 2026-12-13
