@@ -17,6 +17,10 @@
 #      a fork or release/next), the tdd-team orchestrator, headless: "Scheduled run: Address review
 #      on PR #N". It pushes the PR branch and posts its replies without asking. At most 3 per PR a
 #      day; a PR whose head did not move is not tried again in the same pass.
+#      Also in address mode: an open tdd-team PR labelled ready-to-merge (same exclusions) that GitHub
+#      says is BEHIND its base gets `gh pr update-branch N`, so a clean PR left behind by another
+#      merge is validated again and can merge, instead of being refused every night. Counts toward
+#      the same 3 a day.
 #   3. Back to 1 while step 2 pushed something.
 # A repository is skipped when <git dir>/reviewer-team/STOP exists or another pass holds its lock.
 # Step 2 needs a clean working tree and puts your branch back afterwards; a tree left dirty stops
@@ -173,6 +177,18 @@ due() {
         | select(($l | index("hold") | not) and ($l | index("needs-cedric") | not))
         | .number'
 }
+# ready : open PRs labelled ready-to-merge that the loop may bring up to date, one number per line
+ready() {
+  gh pr list --state open --limit 100 --json number,headRefName,isDraft,isCrossRepository,labels 2>/dev/null \
+    | jq -r --arg re "$tdd" '
+        sort_by(.number)[]
+        | select((.isDraft | not) and (.isCrossRepository | not) and .headRefName != "release/next"
+                 and (.headRefName | test($re)))
+        | ([.labels[].name]) as $l
+        | select(($l | index("ready-to-merge")) and ($l | index("hold") | not) and ($l | index("needs-cedric") | not))
+        | .number'
+}
+merge_state() { gh pr view "$1" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null; }
 head_of() { gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null; }
 tried_today() { local c; c=$(grep -Fxc "$1" "$counts" 2>/dev/null); echo "${c:-0}"; }
 dirty() { [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; }
@@ -219,6 +235,16 @@ one_repo() {
       else say "#$n: nothing pushed, not tried again in this pass"; skip="$skip$n "; fi
       if dirty; then say "stopped: the working tree has uncommitted changes after #$n, left as is for you"; rm -rf "$lock"; return 1; fi
       git checkout -q "$orig" 2>/dev/null || say "could not switch back to $orig"
+    done
+    for n in $(ready); do
+      case "$skip" in *" $n "*) continue ;; esac
+      [ "$(merge_state "$n")" = BEHIND ] || continue
+      if [ "$(tried_today "$n")" -ge "$max_per_day" ]; then say "#$n: updated $max_per_day times today, left for you"; skip="$skip$n "; continue; fi
+      echo "$n" >>"$counts"
+      skip="$skip$n "
+      if [ "$dry" = 1 ]; then say "would run: gh pr update-branch $n"; continue; fi
+      if gh pr update-branch "$n" >/dev/null 2>"$pass/update-$n.err"; then pushed=1; say "#$n: behind its base, branch updated"
+      else rc=1; say "#$n: behind its base, update refused: $(tr '\n' ' ' <"$pass/update-$n.err")"; fi
     done
     [ "$pushed" = 1 ] || break
     round=$((round + 1))

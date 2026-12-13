@@ -82,6 +82,7 @@ Each pass, per repository, at most 3 rounds:
 
 1. `claude -p --agent reviewer-team:review-lead "Scheduled run: Review open PRs"`. It posts without asking. It merges only with a second opt-in (below).
 2. With `"loop": "address"`: for each open tdd-team PR labelled `reviewer:changes` or `reviewer:questions` (no `hold`, `needs-cedric`, draft, fork or `release/next`), `claude -p --agent tdd-team:orchestrator "Scheduled run: Address review on PR #N"`. It pushes the PR branch and posts its replies without asking, and stops without pushing wherever it would otherwise ask you. At most 3 a day per PR; a PR it pushed nothing to is not tried again in that pass. It needs a clean working tree and puts your branch back afterwards.
+   Also with `"loop": "address"`: a `ready-to-merge` tdd-team PR that GitHub says is behind its base (another PR merged first) gets `gh pr update-branch N`, so it is validated again and can merge instead of being refused every night. It counts toward the same 3 a day.
 3. Back to 1 while step 2 pushed something.
 
 Opt in per repository in `.claude/reviewer.json` on the default branch, through a PR:
