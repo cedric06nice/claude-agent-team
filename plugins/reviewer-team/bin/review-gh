@@ -75,7 +75,7 @@ case "$sub" in
 
   pr)
     gh pr view "$2" \
-      --json number,title,body,url,state,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,labels,author,mergeable,mergeStateStatus,reviews,statusCheckRollup,commits,files,updatedAt ;;
+      --json number,title,body,url,state,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,labels,author,mergeable,mergeStateStatus,reviews,comments,statusCheckRollup,commits,files,updatedAt ;;
 
   threads)
     repo_id

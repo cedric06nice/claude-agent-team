@@ -24,6 +24,7 @@ Pass each agent only what it needs: the PR number, the workspace path, the previ
 ## Triage
 - **Round**: the scout gives the last round; this one is that + 1. Finding ids are `R<round>-<k>`.
 - **Earlier threads** (`threads.json`, those whose first comment starts with `**[`): fixed in this sha → resolve it; answered and the answer settles it → resolve it; otherwise it stays open and is not raised again.
+- **Answers**: tdd-team answers an item with `**[reply R1-2]**`, in its thread or, for an item without a thread, as a PR comment (`comments` in `pr.json`). A reply naming a fixing commit is checked against this sha like any fix; an answer to a question settles it only if it answers what was asked.
 - **Earlier items without a thread**: a finding on a line outside the diff only lives in the body. Read the `items` of the last reviewer-team review's hidden block (in `pr.json` reviews): each item with no thread in `threads.json` is checked like a thread. Fixed in this sha → drop it; otherwise it stays open under its original id.
 - **New findings**: accept every `must`, accept `should` unless it contradicts the PR's design, drop `nit` unless trivial to fix. Merge duplicates across auditors. A failing gate from the validator is always a `must` correction, on the failing test or file.
 - **Kind**: `correction` = a concrete change, with the layer it belongs to (domain, data, presentation, test, docs); `question` = intent the code and PR cannot answer. Questions about protected paths, scope or product decisions are for the owner: label `needs-cedric`.

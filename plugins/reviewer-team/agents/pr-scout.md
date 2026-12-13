@@ -10,7 +10,7 @@ Commands: `review-gh prs`, `review-gh pr <n>`, `review-gh threads <n>`.
 
 1. `review-gh prs`. Skip, with the reason: drafts, forks (`isCrossRepository`), and PRs labelled `hold` or `needs-cedric`.
 2. For each other PR, oldest first, at most 10: `review-gh pr <n>` and `review-gh threads <n>`.
-   Skip it when its head sha already has a `reviewer-team/verdict` status in `statusCheckRollup` **and** no unresolved thread has a last comment that does not start with `**[` (a reply someone wrote since the last review). Otherwise it is due.
+   Skip it when its head sha already has a `reviewer-team/verdict` status in `statusCheckRollup` **and** nobody answered since the last reviewer-team review: no unresolved thread whose last comment is not the reviewer's own (`**[correction …]**` or `**[question …]**`), and no PR comment starting with `**[reply R` dated after that review. A tdd-team answer starts with `**[reply R2-1]**`: it counts as an answer. Otherwise it is due.
 3. Mark `release/next` PRs `release`: they are validated and commented on, never more.
 
 NEXT_INPUT: one line per PR: `#<n> <headRefOid> <headRefName> due|release|skip (<reason>)`, then the round of each due PR's last reviewer-team review (from `<!-- reviewer-team:v1 {"round":N…} -->` in its reviews, 0 if none).
