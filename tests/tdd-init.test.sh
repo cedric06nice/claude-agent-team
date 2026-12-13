@@ -395,6 +395,41 @@ fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
 sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 3 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
 
+# commits signed through 1Password: op-ssh-sign reaches the 1Password agent socket, and only that one
+sock_dir="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t"
+sock="$sock_dir/agent.sock"
+fresh; echo '{}' >"$proj/package.json"
+run; sb 'signing: unsigned repo opens no socket' '.sandbox.network | has("allowUnixSockets") | not'
+mkdir -p "$sock_dir" && : >"$sock"
+git -C "$proj" config commit.gpgsign true
+git -C "$proj" config gpg.format ssh
+git -C "$proj" config gpg.ssh.program /Applications/1Password.app/Contents/MacOS/op-ssh-sign
+run; expect_code 'signing 1Password: succeeds' 0 $?
+sb 'signing 1Password: only the agent socket' ".sandbox.network.allowUnixSockets == [\"$sock\"]"
+expect_out 'signing 1Password: says why' 'commits are signed through 1Password'
+first=$(local_json)
+run; expect_same 'signing 1Password: rerun adds it once' "$first" "$(local_json)"
+mkdir -p "$HOME/.1password" && rm -f "$HOME/.1password/agent.sock" && ln -s "$sock" "$HOME/.1password/agent.sock"
+fresh; echo '{}' >"$proj/package.json"
+git -C "$proj" config commit.gpgsign true; git -C "$proj" config gpg.format ssh
+git -C "$proj" config gpg.ssh.program /Applications/1Password.app/Contents/MacOS/op-ssh-sign
+run; sb 'signing 1Password: the real path, never the symlink' ".sandbox.network.allowUnixSockets == [\"$sock\"]"
+git -C "$proj" config commit.gpgsign false
+fresh; echo '{}' >"$proj/package.json"
+git -C "$proj" config gpg.format ssh; git -C "$proj" config gpg.ssh.program /Applications/1Password.app/Contents/MacOS/op-ssh-sign
+run; sb 'signing off: no socket' '.sandbox.network | has("allowUnixSockets") | not'
+fresh; echo '{}' >"$proj/package.json"
+git -C "$proj" config commit.gpgsign true; git -C "$proj" config gpg.format ssh
+run; sb 'signing with another ssh signer: no socket' '.sandbox.network | has("allowUnixSockets") | not'
+expect_out 'signing with another ssh signer: says commits will fail to sign' 'signed commits'
+rm -f "$sock" "$HOME/.1password/agent.sock"
+fresh; echo '{}' >"$proj/package.json"
+git -C "$proj" config commit.gpgsign true; git -C "$proj" config gpg.format ssh
+git -C "$proj" config gpg.ssh.program /Applications/1Password.app/Contents/MacOS/op-ssh-sign
+run; expect_code 'signing 1Password, agent not running: succeeds' 0 $?
+sb 'signing 1Password, agent not running: no socket' '.sandbox.network | has("allowUnixSockets") | not'
+expect_out 'signing 1Password, agent not running: says so' 'agent socket is missing'
+
 # --- mutation testing ---------------------------------------------------------------------
 fresh; echo '{}' >"$proj/package.json"
 run; expect_code 'mutation ts: succeeds' 0 $?

@@ -176,12 +176,31 @@ sandbox_want() {
       done ;;
   esac
   # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
-  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" '{sandbox: (
+  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" --argjson u "$sockets" '{sandbox: (
     {enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, enableWeakerNetworkIsolation: true,
-     network: ({allowedDomains: (["github.com", "api.github.com"] + $h)} + (if $b then {allowLocalBinding: true} else {} end))}
+     network: ({allowedDomains: (["github.com", "api.github.com"] + $h)} + (if $b then {allowLocalBinding: true} else {} end)
+               + (if $u == [] then {} else {allowUnixSockets: $u} end))}
     + (if $w == [] then {} else {filesystem: {allowWrite: $w}} end)
     + (if $x == [] then {} else {excludedCommands: $x} end))}'
 }
+# Signed commits: the sandbox blocks every Unix socket, so 1Password's signer (op-ssh-sign) cannot
+# reach its agent and committer fails. Open that one socket, by its real path, and nothing else.
+sockets='[]'
+if [ "$(git config --get commit.gpgsign 2>/dev/null)" = true ] && [ "$(git config --get gpg.format 2>/dev/null)" = ssh ]; then
+  prog=$(git config --get gpg.ssh.program 2>/dev/null || true)
+  case "$prog" in
+    *op-ssh-sign*)
+      op_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+      real=$(cd "$(dirname "$op_sock")" 2>/dev/null && pwd -P)/agent.sock
+      if [ -e "$op_sock" ] && [ ! -L "$op_sock" ]; then
+        sockets=$(jq -nc --arg s "$real" '[$s]')
+        say "commits are signed through 1Password: the sandbox may reach its agent socket, $real"
+      else
+        say "commits are signed through 1Password, but its agent socket is missing ($op_sock): turn on the SSH agent in 1Password and rerun init, or the team's commits will fail to sign"
+      fi ;;
+    *) say "signed commits need a signer the sandbox can reach: only 1Password's op-ssh-sign is set up by init, so the team's commits may fail to sign (commit them yourself)" ;;
+  esac
+fi
 local_cfg=.claude/settings.local.json
 [ -L "$local_cfg" ] && die "refusing to write through a symlink: $local_cfg"
 want_sb=$(sandbox_want) || die "cannot build the sandbox settings"
