@@ -1,9 +1,376 @@
 # claude-agent-team
 
-A Claude Code plugin marketplace with two plugins:
+A Claude Code plugin marketplace (`cedric06nice-tools`) with two plugins:
 
 - **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 19 least-privilege agents.
-- **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). See [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
+- **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). Details: [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
+
+The setup guide below goes from a bare Mac to a repository where the tdd-team opens PRs, CI cuts releases, and reviewer-team reviews (and optionally merges) every night. Steps 1 to 3 are needed once per Mac; steps 4 to 9 once per repository. Every command is meant to be copied as is, after setting the variables in step 4.
+
+- [Setup guide](#setup-guide)
+  1. [Install the tools](#1-install-the-tools)
+  2. [Install the plugins](#2-install-the-plugins)
+  3. [Global CLAUDE.md, settings and alias](#3-global-claudemd-settings-and-alias)
+  4. [Prepare the repository](#4-prepare-the-repository)
+  5. [Run /tdd-team:init](#5-run-tdd-teaminit)
+  6. [Fine-grained token for CI releases](#6-fine-grained-token-for-ci-releases)
+  7. [Protect the default branch with a ruleset](#7-protect-the-default-branch-with-a-ruleset)
+  8. [Merge the setup and cut the first CI release](#8-merge-the-setup-and-cut-the-first-ci-release)
+  9. [reviewer-team: review, opt-in merge, nightly loop](#9-reviewer-team-review-opt-in-merge-nightly-loop)
+  10. [Daily use](#10-daily-use)
+  11. [Update the plugins](#11-update-the-plugins)
+- [Reference](#reference): repository layout, pipeline, mutation testing, run report, releases, least privilege, tests, releasing this repository
+
+# Setup guide
+
+## 1. Install the tools
+
+macOS with Homebrew. Claude Code itself must be recent (the `--marketplace` install form needs v2.1.292 or later; `claude --version`).
+
+```sh
+brew install gh jq git
+gh auth login            # GitHub.com, HTTPS, log in with a browser
+gh auth setup-git        # lets git (and Claude Code) clone the private marketplace with gh's credentials
+claude --version
+```
+
+## 2. Install the plugins
+
+From your shell (adds the marketplace on first use, user scope):
+
+```sh
+claude plugin install tdd-team --marketplace cedric06nice/claude-agent-team
+claude plugin install reviewer-team --marketplace cedric06nice/claude-agent-team
+claude plugin list       # both show Version 1.x.y, Scope user, Status enabled
+```
+
+The same from inside a `claude` session:
+
+```
+/plugin install tdd-team --marketplace cedric06nice/claude-agent-team
+/plugin install reviewer-team --marketplace cedric06nice/claude-agent-team
+/reload-plugins
+```
+
+Both plugins always carry the same version. Set two variables to their installed folders; the later steps use them. Replace `1.13.1` with the version `claude plugin list` shows (older versions stay in the cache for 14 days, so don't use a glob):
+
+```sh
+V=1.13.1
+TDD="$HOME/.claude/plugins/cache/cedric06nice-tools/tdd-team/$V"
+REV="$HOME/.claude/plugins/cache/cedric06nice-tools/reviewer-team/$V"
+ls "$TDD/bin" "$REV/bin"   # tdd-init, tdd-release, … and review-loop, review-merge, …
+```
+
+Inside a Claude Code session the plugins' `bin/` folders are on the Bash tool's `PATH`, so agents call `tdd-release`, `review-loop` etc. by name. In your own terminal use `"$TDD/bin/…"` and `"$REV/bin/…"`.
+
+## 3. Global CLAUDE.md, settings and alias
+
+Once per Mac. The global `CLAUDE.md` holds the hard rules every agent follows (no push without your yes, no force-push, never merge, commit format, no AI attribution).
+
+```sh
+mkdir -p ~/.claude
+
+# CLAUDE.md: copy it if you have none, otherwise merge its sections into yours by hand
+[ -f ~/.claude/CLAUDE.md ] || cp "$TDD/templates/global/CLAUDE.md" ~/.claude/CLAUDE.md
+diff ~/.claude/CLAUDE.md "$TDD/templates/global/CLAUDE.md"
+
+# settings.json: deep-merge the template (one env key: CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1)
+[ -f ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json
+jq -s '.[0] * .[1]' ~/.claude/settings.json "$TDD/templates/global/settings.json" > /tmp/claude-settings.json \
+  && mv /tmp/claude-settings.json ~/.claude/settings.json
+
+# the tdd alias
+echo "alias tdd='claude --agent tdd-team:orchestrator'" >> ~/.zshrc && source ~/.zshrc
+```
+
+Only if you will let reviewer-team merge or push on its own (step 9b/9c): the global rules say "never merge a PR" and "never push without my approval", and the agents obey them. Add this exception under **Hard rules** in `~/.claude/CLAUDE.md`, word for word or in your own words, but keep it this narrow:
+
+```markdown
+- Exception, reviewer-team only: in a repository whose `.claude/reviewer.json` on the default branch says `"merge": "auto"`, `review-merge N` may merge that PR after my yes in the session, and in a scheduled run (`REVIEWER_TEAM_LOOP` set) without me only when it also says `"loop_merge": "auto"`. Where it says `"loop": "address"`, a scheduled `Address review on PR #N` run may push that PR's own branch and post its replies without asking. Never the default branch, never `--force`.
+```
+
+## 4. Prepare the repository
+
+Set these once in the terminal you use for the rest of the guide:
+
+```sh
+REPO=cedric06nice/my-app                 # owner/name on GitHub
+DIR=~/Developer/my-app                   # local clone (keep it out of iCloud Drive)
+cd "$DIR"
+DEF=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name); echo "$DEF"
+```
+
+The team computes versions from the latest `vX.Y.Z` tag. If the repository has none, tag the last release (or the current commit as `v0.1.0`) and push it:
+
+```sh
+git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1     # empty → create one:
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+## 5. Run /tdd-team:init
+
+Run it from a **plain** `claude` session in the repository, not from `tdd`: the guard blocks the orchestrator from writing these files.
+
+```sh
+cd "$DIR" && claude
+```
+
+Then, in the session, one of:
+
+```
+/tdd-team:init ci                  # detect the stack, CI releases (recommended, needed for reviewer-team merges)
+/tdd-team:init typescript ci       # or name the stack: swift | flutter | typescript
+/tdd-team:init                     # releases from the feature branch instead (🔖 commit on every branch)
+```
+
+It runs `bin/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it never overwrites without `--force`, and asks you first) and writes:
+
+| File | What | Committed |
+|---|---|---|
+| `.claude/paths.json` | the stack's folders and commands (test, coverage, lint, format, mutation, …), `coverage_min`, `release` | yes |
+| `CLAUDE.md` | template sections merged in; existing sections are never rewritten | yes |
+| `.claude/settings.local.json` | the Bash sandbox for this repository (per machine) | no (git-ignored) |
+| `.github/workflows/tdd-release.yml`, `tdd-pr-title.yml` | with `ci` only: the release PR and the PR title check | yes |
+| `stryker.config.json` | TypeScript only: mutation testing config | yes |
+
+Then finish what it asks for, in the same session:
+
+- Check `.claude/paths.json`: `src` and `test` folders exist, every command runs, `coverage_min` ≥ 75. Swift: replace every `MyApp` (scheme from `xcodebuild -list`, simulator from `xcrun simctl list devices available`). A SwiftPM package needs `--disable-sandbox` after `swift build` / `swift test`.
+- Fill in **Stack** and **Release notes** in `CLAUDE.md`.
+- Install the mutation tool it prints yourself: `bun add -d @stryker-mutator/core` (TypeScript), `dart pub add dev:mutation_test` (Flutter), `brew install muter-mutation-testing/formulae/muter` (Swift). Leave `mutation_min` unset until a few runs show real scores.
+- Restart `claude` once: the sandbox is on from the next session (`/sandbox` shows it).
+
+Don't commit yet if you chose `ci`: steps 6 and 7 come first, then step 8 merges it all.
+
+## 6. Fine-grained token for CI releases
+
+Only with `ci`. The release workflow pushes `release/next`, opens the release PR and pushes the tag. A PR or tag made with the default `GITHUB_TOKEN` starts no workflow, so it needs your own token.
+
+1. Open <https://github.com/settings/personal-access-tokens/new>.
+2. **Token name**: `tdd-release my-app`. **Expiration**: your choice (a year is fine; you get an email before it expires). **Resource owner**: you.
+3. **Repository access**: *Only select repositories* → this repository only.
+4. **Permissions → Repository permissions**:
+   - **Contents**: Read and write
+   - **Pull requests**: Read and write
+   - **Metadata**: Read-only (added automatically)
+   
+   Nothing else: no Workflows, no Administration, no account permissions.
+5. **Generate token**, copy it, then store it as the repository secret (gh asks for the value, paste it):
+
+```sh
+gh secret set TDD_RELEASE_TOKEN --repo "$REPO"
+gh secret list --repo "$REPO"             # TDD_RELEASE_TOKEN is listed
+```
+
+While `cedric06nice/claude-agent-team` is private, let your own repositories use its actions (`actions/release`, `actions/pr-title`). Once, for all of them:
+
+```sh
+gh api -X PUT repos/cedric06nice/claude-agent-team/actions/permissions/access -f access_level=user
+gh api repos/cedric06nice/claude-agent-team/actions/permissions/access    # {"access_level":"user"}
+```
+
+When the token expires, create a new one the same way and run `gh secret set TDD_RELEASE_TOKEN --repo "$REPO"` again.
+
+## 7. Protect the default branch with a ruleset
+
+The `tdd-team` ruleset makes the default branch PR-only: squash merges only, open review threads resolved, the PR title check (`title`) and your CI green on a branch that is up to date, no force-push, no deletion. Repository admins (you) stay on the bypass list. On a private repository rulesets need a paid GitHub plan (Pro is enough).
+
+Your CI's check names, once CI has run on the default branch (leave out `release`, which only runs after a merge):
+
+```sh
+gh api "repos/$REPO/commits/$DEF/check-runs" --jq '.check_runs[].name' | sort -u
+```
+
+Create the ruleset with `title` plus those checks:
+
+```sh
+CHECKS=$(gh api "repos/$REPO/commits/$DEF/check-runs" \
+  --jq '[.check_runs[].name | select(. != "release")] + ["title"] | unique | map({context: .})')
+echo "$CHECKS"
+
+jq -n --argjson checks "$CHECKS" '{
+  name: "tdd-team", target: "branch", enforcement: "active",
+  conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
+  bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}],
+  rules: [
+    {type: "deletion"}, {type: "non_fast_forward"},
+    {type: "pull_request", parameters: {required_approving_review_count: 0,
+      dismiss_stale_reviews_on_push: false, require_code_owner_review: false,
+      require_last_push_approval: false, required_review_thread_resolution: true,
+      allowed_merge_methods: ["squash"]}},
+    {type: "required_status_checks", parameters: {strict_required_status_checks_policy: true,
+      required_status_checks: $checks}}]}' \
+| gh api -X POST "repos/$REPO/rulesets" --input -
+```
+
+This is the same ruleset `/tdd-team:init ci` prints, with your CI checks filled in. Keep `required_approving_review_count` at 0: reviews are posted with your own gh, so GitHub never counts them as approvals.
+
+Check it:
+
+```sh
+gh api "repos/$REPO/rulesets" --jq '.[] | "\(.id) \(.name) \(.enforcement)"'
+gh api "repos/$REPO/rules/branches/$DEF" --jq '.[].type' | sort -u
+# deletion, non_fast_forward, pull_request, required_status_checks
+```
+
+To change a ruleset later (new CI job, say), delete it and run the create command again:
+
+```sh
+gh api -X DELETE "repos/$REPO/rulesets/<id>"
+```
+
+Also set the repository's merge options to match (squash only, delete merged branches):
+
+```sh
+gh repo edit "$REPO" --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge
+```
+
+## 8. Merge the setup and cut the first CI release
+
+Commit the init files on a branch, open a PR and merge it. With the ruleset active this is the first PR it checks:
+
+```sh
+cd "$DIR"
+COV=82.41                                   # your current coverage, from paths.json's coverage command
+git switch -c chore/tdd-team-setup
+git add .claude/paths.json CLAUDE.md
+[ -d .github/workflows ] && git add .github/workflows
+[ -f stryker.config.json ] && git add stryker.config.json
+git status --short                          # .claude/settings.local.json must not be staged
+git commit -m "🔧 chore: set up tdd-team (coverage: $COV%)"
+git push -u origin chore/tdd-team-setup
+gh pr create --title "🔧 chore: set up tdd-team (coverage: $COV%)" --body "tdd-team setup"
+gh pr checks --watch && gh pr merge --squash --delete-branch
+```
+
+From then on, with `ci`:
+
+- every merge to the default branch runs `tdd-release`: it opens or rebuilds the release PR `🔖 chore(release): X.Y.Z` on branch `release/next` (version files, build number, `CHANGELOG.md`). A merge with nothing to release (only `chore`, `docs`, …) opens none.
+- you release by merging that PR; the workflow then pushes the `vX.Y.Z` tag.
+
+```sh
+gh pr list --repo "$REPO" --head release/next        # the release PR
+gh run list --repo "$REPO" --workflow tdd-release     # the workflow runs
+git fetch --tags && git tag --list 'v*' --sort=-v:refname | head -n 3
+```
+
+Without `ci` (release `branch`): each feature branch carries its own 🔖 release commit, and after you merge you tag it yourself: `git switch "$DEF" && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+## 9. reviewer-team: review, opt-in merge, nightly loop
+
+reviewer-team reads the same `.claude/paths.json` and runs in the same sandbox, so steps 4 to 8 must be done first.
+
+### 9a. Review by hand
+
+```sh
+cd "$DIR" && claude --agent reviewer-team:review-lead
+```
+
+Then ask `Review open PRs` or `Review PR #12`. It shows every verdict and finding and posts nothing until you say yes. A clean PR gets the `reviewer-team/verdict` success status and the `ready-to-merge` label, and you merge it.
+
+### 9b. Let reviewer-team merge (opt-in, per repository)
+
+Needs release `ci` (step 5) and the `tdd-team` ruleset (step 7). Add a second ruleset that requires the verdict on every PR, yours included:
+
+```sh
+gh api -X POST "repos/$REPO/rulesets" --input - <<'JSON'
+{"name": "reviewer-team", "target": "branch", "enforcement": "active",
+ "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+ "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+ "rules": [{"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": true,
+   "required_status_checks": [{"context": "reviewer-team/verdict"}]}}]}
+JSON
+```
+
+Then commit `.claude/reviewer.json` on the default branch, through a PR (reviewer-team reads it from the default branch only, so a PR can never opt itself in):
+
+```json
+{"merge": "auto", "loop": "address", "loop_merge": "auto", "protected": ["src/billing/"]}
+```
+
+| Key | Values | Effect |
+|---|---|---|
+| `merge` | `ready` (default), `auto` | `auto`: after your yes in a review session, `review-merge N` squash-merges a clean PR |
+| `loop` | `review` (default), `address` | scheduled runs only: `address` lets the loop run the tdd-team on PRs with open findings and push their fixes and replies |
+| `loop_merge` | `off` (default), `auto` | scheduled runs only: with `"merge": "auto"`, lets the loop merge with nobody at the keyboard |
+| `protected` | list of paths | PRs touching them always come to you (on top of `.github/`, `.claude/`, `CODEOWNERS`, `guard.sh`) |
+
+Start with `{"merge": "auto"}` alone and add the loop keys once you trust it.
+
+```sh
+cd "$DIR" && git switch "$DEF" && git pull
+git switch -c chore/reviewer-merge
+echo '{"merge": "auto"}' > .claude/reviewer.json
+git add .claude/reviewer.json && git commit -m "🔧 chore: let reviewer-team merge (coverage: $COV%)"
+git push -u origin chore/reviewer-merge
+gh pr create --title "🔧 chore: let reviewer-team merge (coverage: $COV%)" --body "Opt in to reviewer-team merges"
+# merge it yourself (gh pr merge --squash --delete-branch), then check what reviewer-team sees:
+git switch "$DEF" && git pull
+"$REV/bin/review-merge" mode       # auto = merges allowed; ready = it only labels; otherwise the reason
+```
+
+Every merge still needs all the rails in [the reviewer-team README](plugins/reviewer-team/README.md#merging): the validated head sha, a success verdict with nothing said after it, green checks, no `hold` or `needs-cedric`, no open thread, at most 400 changed lines and 3 merges a day, never `release/next`. Merges are logged in `.git/reviewer-team/merges.jsonl`. Add the global `CLAUDE.md` exception from step 3.
+
+### 9c. The nightly loop
+
+`review-loop` runs reviewer-team (and, with `"loop": "address"`, the tdd-team) from launchd on your Mac. Install it from a terminal where `claude`, `gh` and `jq` are on your `PATH`: install saves that `PATH` into the launchd job.
+
+```sh
+"$REV/bin/review-loop" run --dry-run "$DIR"                  # what a pass would start; changes nothing
+"$REV/bin/review-loop" install --at 02:00 "$DIR"            # more repositories: list them all; more runs: another --at
+"$REV/bin/review-loop" status                               # schedule, repositories, loaded: yes, last log lines
+```
+
+`install` replaces the previous job, so always list every repository and time in one command. It copies the script to `~/Library/Application Support/reviewer-team/`: run `install` again after every plugin update. The Mac must be awake (launchd runs a missed time when it wakes); keep the clone's working tree clean, or the address step is skipped.
+
+Each pass, per repository, at most 3 rounds: review all open PRs and post (merge only with `"loop_merge": "auto"`), address PRs labelled `reviewer:changes` / `reviewer:questions` (with `"loop": "address"`, at most 3 a day per PR), update clean PRs that fell behind, then review again if anything was pushed or merged.
+
+Read what it did:
+
+```sh
+less "$DIR/.git/reviewer-team/loop/report.md"              # one section per pass: mode, PRs pushed/merged, skips, exit
+ls -t "$DIR/.git/reviewer-team/loop/" | head                # each pass's folder holds every session's full output
+tail -n 50 ~/Library/Logs/reviewer-team/loop.log            # the launchd log
+cat "$DIR/.git/reviewer-team/report.md"                     # last review run: verdicts, runs per role, refusals
+cat "$DIR/.git/reviewer-team/merges.jsonl"                  # merges, "by": "loop" for unattended ones
+```
+
+Stop it:
+
+```sh
+touch "$DIR/.git/reviewer-team/STOP"     # kill switch: the loop skips this repository and review-merge refuses every merge
+rm "$DIR/.git/reviewer-team/STOP"        # back on
+"$REV/bin/review-loop" uninstall         # remove the launchd job entirely
+gh pr edit 12 --add-label hold           # leave one PR alone (create the label once: gh label create hold)
+```
+
+## 10. Daily use
+
+```sh
+cd "$DIR" && tdd                         # = claude --agent tdd-team:orchestrator
+```
+
+- `42` or `Issue #42`: issue → branch → TDD → reviews → run report → **your yes** → push + PR.
+- `Address review on PR #12`: works reviewer-team's corrections and questions, then after your yes pushes and replies.
+- `Resume issue #42`: continues a run whose session ended (or use `claude --resume`).
+- Run report of any branch: `"$TDD/bin/tdd-report" --branch feat/my-branch` (also at `.git/tdd-team/report.md`).
+- `/tdd-team:fix-build`: manual build-fix loop in a plain session.
+
+## 11. Update the plugins
+
+```sh
+claude plugin marketplace update cedric06nice-tools
+claude plugin update tdd-team@cedric06nice-tools
+claude plugin update reviewer-team@cedric06nice-tools
+claude plugin list                        # note the new version, then set V, TDD and REV again (step 2)
+"$REV/bin/review-loop" install --at 02:00 "$DIR"            # re-copy the loop script, same repos and times as before
+```
+
+Then, in each repository using CI releases, move the workflows to the new version: rerun `/tdd-team:init ci` in a plain `claude` session (it keeps your files and asks before `--force`), or replace the `@vX.Y.Z` in `.github/workflows/tdd-*.yml` by hand, and merge that through a PR. Restart open sessions, or run `/reload-plugins`.
+
+# Reference
+
+## Repository layout
 
 ```
 claude-agent-team/
@@ -49,13 +416,6 @@ claude-agent-team/
 │   ├── lib/shell-words.sh               the guard's word splitter, shared with review-run
 │   ├── scripts/guard.sh                 per-agent commands and the one writable file
 │   └── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
-```
-
-## Install
-
-```
-/plugin install tdd-team --marketplace cedric06nice/claude-agent-team
-/plugin install reviewer-team --marketplace cedric06nice/claude-agent-team
 ```
 
 ## Pipeline
@@ -122,14 +482,34 @@ tests/run-log.test.sh          # run log lines, hand-back capture, never blocks 
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 ```
 
-CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).
 
-## Requirements
+reviewer-team suites, same `[bash-binary]` argument:
 
-- Claude Code (recent version), `git`, `gh` (`gh auth login`), `jq` (`brew install jq`).
-- Each repository: `.claude/paths.json` and a `vX.Y.Z` tag for the last release.
-- Release `ci`: the repository on GitHub, the settings printed by `/tdd-team:init --release ci`, and a `v<plugin version>` tag on this repository (the workflows use the actions at that tag).
+```
+tests/reviewer-guard.test.sh     # reviewer-team guard: each role's commands and argument shapes
+tests/reviewer-run-log.test.sh   # reviewer-team run log and refusal logger
+tests/review-gh.test.sh          # GitHub calls against a stub gh
+tests/review-workspace.test.sh   # PR workspaces against a local origin
+tests/review-run.test.sh         # paths.json gates run without a shell
+tests/review-merge.test.sh       # every merge rail against a stub gh
+tests/review-loop.test.sh        # the scheduled pass against stub claude, gh and launchctl
+tests/review-report.test.sh      # the review run report
+tests/tdd-review.test.sh         # tdd-team's side of a review: read and reply
+tests/format-on-edit.test.sh     # the format-on-edit hook
+```
 
-## Updating the plugin
+CI runs shellcheck, `claude plugin validate` and the suites on Linux (bash 5) and macOS (bash 3.2).
 
-Bump `version` in `plugins/tdd-team/.claude-plugin/plugin.json`, commit, push, then in Claude Code: `/plugin marketplace update cedric06nice-tools`.
+## Releasing this repository
+
+All plugins in the marketplace share one version: every release sets the same `vX.Y.Z` in `plugins/tdd-team/.claude-plugin/plugin.json` and `plugins/reviewer-team/.claude-plugin/plugin.json`, with its section in `CHANGELOG.md`, in one `🔖 chore(release): X.Y.Z (coverage: XX.XX%)` commit. The version follows the tiers: a breaking change → major, `feat` → minor, `fix` → patch, anything else (`docs`, `chore`, `test`, …) → no release. `tdd-changelog` computes the version from the latest tag and the highest tier since it:
+
+```sh
+plugins/tdd-team/bin/tdd-changelog --file CHANGELOG.md    # writes the new section; read the version from it
+# set that version in both plugin.json files, then:
+claude plugin validate .
+claude plugin validate plugins/tdd-team
+claude plugin validate plugins/reviewer-team
+```
+
+After the PR is merged, tag the merge commit and push the tag (the repositories' workflows pin the actions to it): `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`. Users then follow [step 11](#11-update-the-plugins).
