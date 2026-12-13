@@ -43,7 +43,8 @@ report=$(jq -Rnr --arg s "$session" --argjson from "${from:-0}" --argjson until 
   [inputs | fromjson? // empty] as $ev
   | [$v[] | select(.t >= $from and ($until == 0 or .t < $until))] as $verdicts
   | ($ev | map(select(.event == "start")) | group_by(.role)) as $byrole
-  | def stops($r): [$ev[] | select(.event == "stop" and .role == $r)];
+  # a stop can be logged twice for one agent: its last stop is the one that counts
+  | def stops($r): [$ev[] | select(.event == "stop" and .role == $r)] | group_by(.agent_id) | map(last);
   "# Review run \($s)\n",
   "From \($ev[0].ts) to \(($ev | last).ts).\n",
   "## Verdicts\n",

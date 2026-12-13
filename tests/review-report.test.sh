@@ -46,12 +46,14 @@ ev old 101 stop pr-scout o1 "done"
 verdict 102 5 success 'old run'
 ev new 200 start pr-scout a1
 ev new 201 stop pr-scout a1 "done"
+ev new 201 stop pr-scout a1 "done"
 ev new 202 start validator a2
 ev new 203 refusal validator a2 'not a gate: deploy'
 ev new 204 stop validator a2 failed
 ev new 205 start validator a3
 ev new 210 start pr-commenter a4
-ev new 211 stop pr-commenter a4 "done"
+ev new 211 stop pr-commenter a4 unknown
+ev new 212 stop pr-commenter a4 "done"
 verdict 206 12 failure '2 corrections open'
 verdict 207 13 success 'Validated: nothing open'
 
@@ -64,7 +66,8 @@ has 'verdict row for PR 12' '| #12 | 0123456 | failure | 2 corrections open |'
 has 'verdict row for PR 13' '| #13 | 0123456 | success | Validated: nothing open |'
 hasnt 'no verdicts from before the run' 'old run'
 has 'role row: validator ran twice, one failed, one unfinished, one refusal' '| validator | 2 | 0 | 1 | 1 | 1 |'
-has 'role row: scout' '| pr-scout | 1 | 1 | 0 | 0 | 0 |'
+has 'role row: scout, a stop logged twice counts once' '| pr-scout | 1 | 1 | 0 | 0 | 0 |'
+has 'role row: the last stop of an agent wins' '| pr-commenter | 1 | 1 | 0 | 0 | 0 |'
 has 'refusal listed' '- validator: not a gate: deploy'
 
 rr; code=$?
