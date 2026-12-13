@@ -3,7 +3,7 @@
 A Claude Code plugin marketplace with two plugins:
 
 - **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 19 least-privilege agents.
-- **reviewer-team**: a review lead and 8 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open. See [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
+- **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). See [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 ```
 claude-agent-team/
@@ -38,10 +38,11 @@ claude-agent-team/
 │           └── typescript/.claude/paths.json
 ├── plugins/reviewer-team/
 │   ├── .claude-plugin/plugin.json
-│   ├── agents/                          review-lead + 8 agents
+│   ├── agents/                          review-lead + 9 agents
 │   ├── bin/review-gh                    the only GitHub calls: PRs, threads, COMMENT review, status, labels
 │   ├── bin/review-workspace             a PR's worktree at its head sha, with diff, files, commits, threads
 │   ├── bin/review-run                   runs a paths.json gate (from the default branch) in that worktree
+│   ├── bin/review-merge                 squash-merges a validated PR, only where the repository opted in
 │   ├── bin/review-report                the run report: verdicts, runs per role, refusals
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; Subagent* → run-log.sh
 │   ├── lib/shell-words.sh               the guard's word splitter, shared with review-run

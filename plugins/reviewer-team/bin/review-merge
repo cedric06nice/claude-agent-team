@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# review-merge — the only way reviewer-team merges, and only where the repository opted in.
+#
+#   review-merge mode     auto or ready: the "merge" setting of .claude/reviewer.json on GitHub's
+#                         default branch (absent file or key = ready)
+#   review-merge N        squash-merge PR N at the sha reviewer-team validated, when every rail holds
+#
+# Rails, all checked against GitHub at merge time, any one failing refuses the merge:
+#   - .claude/reviewer.json on the default branch says "merge": "auto" (read from GitHub, never from
+#     the PR, so a PR cannot opt itself in), and .claude/paths.json there says "release": "ci", so a
+#     merge never leaves a tag to push by hand
+#   - an active ruleset on the default branch requires a pull request, the reviewer-team/verdict
+#     status, and blocks force-pushes and deletion
+#   - no kill switch: <git dir>/reviewer-team/STOP absent
+#   - the PR is open, not a draft, not from a fork, targets the default branch, comes from a
+#     tdd-team branch (feat/, fix/, …) and is not release/next
+#   - its head is still the sha the workspace was prepared and validated at
+#   - reviewer-team's last verdict for that sha is success, and nothing was said on the PR after it
+#   - labelled ready-to-merge, not hold or needs-cedric; no CHANGES_REQUESTED review; no open thread
+#   - GitHub says MERGEABLE and CLEAN, and every check and status on the head is green, CI included
+#   - no protected path changed (.github/, .claude/, CODEOWNERS, guard.sh, and the "protected"
+#     prefixes listed in reviewer.json), at most 400 changed lines, at most 3 merges a day
+# Then: gh pr merge N --squash --delete-branch --match-head-commit SHA, logged to merges.jsonl.
+#
+# Exit 0 merged (or mode printed), 1 refused or failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: review-merge mode | review-merge N"
+die() { echo "review-merge: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+
+max_lines=400 max_per_day=3
+case "${1:-}:$#" in
+  mode:1) ;;
+  *:1) [[ $1 =~ ^[1-9][0-9]{0,8}$ ]] || bad ;;
+  *) bad ;;
+esac
+command -v jq >/dev/null 2>&1 || die "jq is required"
+here=$(cd "$(dirname "$0")" && pwd -P)
+
+# gh prints hints on stderr even when it succeeds: kept and shown only when the call fails
+gh() {
+  local err rc
+  err=$(mktemp "${TMPDIR:-/tmp}/review-merge.XXXXXX") || die "cannot create a temporary file"
+  command gh "$@" 2>"$err"; rc=$?
+  [ "$rc" -eq 0 ] || { cat "$err" >&2; GH_ERR=$(cat "$err"); }
+  rm -f "$err"
+  return "$rc"
+}
+
+def=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) && [ -n "$def" ] \
+  || die "cannot read the default branch"
+# file PATH : its content on the default branch; empty when absent
+file() {
+  GH_ERR=""
+  gh api -H 'Accept: application/vnd.github.raw' "repos/{owner}/{repo}/contents/$1?ref=$def" 2>/dev/null && return 0
+  case "$GH_ERR" in *"HTTP 404"*|*"Not Found"*) return 0 ;; esac
+  die "cannot read $1 on $def"
+}
+rcfg=$(file .claude/reviewer.json) || exit 1
+[ -z "$rcfg" ] && rcfg='{}'
+jq -e 'type == "object"' >/dev/null 2>&1 <<<"$rcfg" || die ".claude/reviewer.json on $def is not a JSON object"
+mode=$(jq -r '.merge // "ready" | tostring' <<<"$rcfg")
+case "$mode" in auto|ready) ;; *) die "\"merge\" in .claude/reviewer.json on $def is auto or ready, not: $mode" ;; esac
+
+if [ "$1" = mode ]; then echo "$mode"; exit 0; fi
+n=$1
+
+[ "$mode" = auto ] || die "merge is off for this repository (.claude/reviewer.json on $def: \"merge\": \"ready\"): leave PR #$n to its owner"
+pcfg=$(file .claude/paths.json) || exit 1
+[ -n "$pcfg" ] || pcfg='{}'
+release=$(jq -r '.release // empty | strings' <<<"$pcfg" 2>/dev/null)
+[ "$release" = ci ] || die "\"release\" is not \"ci\" in .claude/paths.json on $def: a merge here would leave a tag to push by hand, so reviewer-team does not merge"
+
+# --- the ruleset -----------------------------------------------------------------------------
+rules=$(gh api "repos/{owner}/{repo}/rules/branches/$def") || die "cannot read the rules on $def"
+types=$(jq -r '.[].type' <<<"$rules" 2>/dev/null)
+for t in pull_request required_status_checks non_fast_forward deletion; do
+  grep -Fxq "$t" <<<"$types" || die "no active ruleset on $def with the $t rule: set one up first (see /tdd-team:init)"
+done
+jq -e '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]?.context]
+       | index("reviewer-team/verdict")' >/dev/null <<<"$rules" \
+  || die "the ruleset on $def does not require the reviewer-team/verdict status"
+
+# --- the workspace and the verdict -------------------------------------------------------------
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+work="$gitdir/reviewer-team"
+[ -e "$work/STOP" ] && die "kill switch $work/STOP is set: no merges"
+ws="$work/pr-$n"
+[ -f "$ws/pr.json" ] || die "no workspace for PR #$n: merge before removing it"
+sha=$(jq -r '.headRefOid // empty' "$ws/pr.json" 2>/dev/null)
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "no head sha in $ws/pr.json"
+v=$(jq -c --argjson pr "$n" --arg sha "$sha" 'select(.pr == $pr and .sha == $sha)' "$work/verdicts.jsonl" 2>/dev/null | tail -n 1)
+[ "$(jq -r '.state // empty' <<<"$v" 2>/dev/null)" = success ] \
+  || die "reviewer-team's last verdict on PR #$n at ${sha:0:7} is not success"
+vts=$(jq -r '.ts' <<<"$v")
+
+# --- the PR as GitHub sees it now --------------------------------------------------------------
+# GitHub computes mergeability after a push or a new status, so it can say UNKNOWN or BLOCKED for a
+# few seconds right after the verdict: read again a few times before taking that as the answer
+wait=${REVIEW_MERGE_WAIT:-5} tries=4
+while :; do
+  pr=$(gh pr view "$n" --json number,title,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,labels,mergeable,mergeStateStatus,reviews,comments,statusCheckRollup,files,additions,deletions) \
+    || die "cannot read PR #$n"
+  tries=$((tries - 1))
+  case "$(jq -r '.mergeable + " " + .mergeStateStatus' <<<"$pr")" in
+    *UNKNOWN*|*BLOCKED*) [ "$tries" -gt 0 ] || break; sleep "$wait" ;;
+    *) break ;;
+  esac
+done
+g() { jq -r "$1" <<<"$pr"; }
+[ "$(g .state)" = OPEN ] || die "PR #$n is not open"
+[ "$(g .isDraft)" = false ] || die "PR #$n is a draft"
+[ "$(g .isCrossRepository)" = false ] || die "PR #$n comes from a fork"
+[ "$(g .baseRefName)" = "$def" ] || die "PR #$n targets $(g .baseRefName), not $def"
+head=$(g .headRefName)
+[ "$head" = release/next ] && die "PR #$n is the release PR: merging it is a release, left to its owner"
+tdd='^(feat|fix|perf|refactor|docs|test|build|ci|chore|style)/'   # in a variable: bash 3.2 parses it alike
+[[ $head =~ $tdd ]] \
+  || die "PR #$n comes from $head, not a tdd-team branch (feat/, fix/, …)"
+now=$(g .headRefOid)
+[ "$now" = "$sha" ] || die "PR #$n moved to ${now:0:7} after the review of ${sha:0:7}: review it again"
+
+labels=$(g '.labels[].name')
+for l in hold needs-cedric; do grep -Fxq "$l" <<<"$labels" && die "PR #$n is labelled $l"; done
+grep -Fxq ready-to-merge <<<"$labels" || die "PR #$n is not labelled ready-to-merge"
+[ "$(g '[.reviews[] | select(.state == "CHANGES_REQUESTED")] | length')" = 0 ] \
+  || die "PR #$n has a review that requests changes"
+said=$(jq -r --arg t "$vts" '[(.comments[] | .createdAt), (.reviews[] | .submittedAt // empty)] | map(select(. > $t)) | length' <<<"$pr")
+[ "$said" = 0 ] || die "PR #$n has $said comment(s) or review(s) after the verdict: review it again"
+
+[ "$(g .mergeable)" = MERGEABLE ] || die "PR #$n is not mergeable ($(g .mergeable))"
+[ "$(g .mergeStateStatus)" = CLEAN ] || die "PR #$n is not clean to merge ($(g .mergeStateStatus): behind, blocked or checks pending)"
+checks=$(jq -c '[.statusCheckRollup[] | {name: (.context // .name), ok: (
+           if .__typename == "StatusContext" or has("state") then .state == "SUCCESS"
+           else .status == "COMPLETED" and (.conclusion == "SUCCESS" or .conclusion == "NEUTRAL" or .conclusion == "SKIPPED") end)}]' <<<"$pr") \
+  || die "cannot read the checks of PR #$n"
+red=$(jq -r '[.[] | select(.ok | not) | .name] | join(", ")' <<<"$checks")
+[ -z "$red" ] || die "checks not green on PR #$n: $red"
+jq -e 'any(.[]; .name == "reviewer-team/verdict")' >/dev/null <<<"$checks" || die "no reviewer-team/verdict status on PR #$n"
+jq -e 'any(.[]; .name != "reviewer-team/verdict")' >/dev/null <<<"$checks" || die "no CI check on PR #$n: CI must agree before a merge"
+
+threads=$("$BASH" "$here/review-gh" threads "$n") || die "cannot read the review threads of PR #$n"
+open=$(jq '[.[] | select(.isResolved | not)] | length' <<<"$threads") || die "cannot read the review threads of PR #$n"
+[ "$open" = 0 ] || die "PR #$n has $open open review thread(s)"
+
+# --- what it changes -----------------------------------------------------------------------------
+lines=$(( $(g '.additions') + $(g '.deletions') ))
+[ "$lines" -le "$max_lines" ] || die "PR #$n changes $lines lines, over $max_lines: left to its owner"
+prot=$(jq -r --argjson extra "$(jq -c '[.protected // [] | .[] | strings]' <<<"$rcfg")" '
+  .files[].path | select(
+    startswith(".github/") or startswith(".claude/") or test("(^|/)(CODEOWNERS|guard[.]sh)$")
+    or (. as $p | any($extra[]; . as $x | $p == $x or ($p | startswith($x | rtrimstr("/") + "/")))))' <<<"$pr") \
+  || die "cannot read the files of PR #$n"
+[ -z "$prot" ] || die "PR #$n changes protected paths, left to its owner: $(tr '\n' ' ' <<<"$prot")"
+
+today=$(date -u +%Y-%m-%d)
+done_today=$(jq -r --arg d "$today" 'select(.ts | startswith($d)) | .pr' "$work/merges.jsonl" 2>/dev/null | wc -l | tr -d ' ')
+[ "${done_today:-0}" -lt "$max_per_day" ] || die "already $done_today merges today (at most $max_per_day): PR #$n waits"
+
+# --- merge, pinned to the validated sha --------------------------------------------------------------
+title=$(g .title)
+gh pr merge "$n" --squash --delete-branch --match-head-commit "$sha" --subject "$title (#$n)" >/dev/null \
+  || die "GitHub refused to merge PR #$n"
+jq -cn --argjson pr "$n" --arg sha "$sha" --arg title "$title" --argjson t "$(date +%s)" \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{v: 1, ts: $ts, t: $t, pr: $pr, sha: $sha, title: $title}' \
+  >>"$work/merges.jsonl" || echo "review-merge: merged, but cannot log it in $work/merges.jsonl" >&2
+echo "merged PR #$n at ${sha:0:7} (squash): $title"
