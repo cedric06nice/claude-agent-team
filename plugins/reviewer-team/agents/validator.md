@@ -13,7 +13,7 @@ Commands, in this order, one call each, no retries: `review-run <n> install`, `r
 - Coverage must be at least `coverage_min`; mutation at least `mutation_min` when set (without it, mutation is report-only).
 - **Claimed vs measured**: read `<workspace>/commits.txt` and `pr.json`. The newest `(coverage: XX.XX%)` in the commit subjects must be within 0.5 points of what you measured. The version the PR body announces must equal the one `release-dry-run` prints. A gap is a failure.
 - Never suggest lowering a threshold or skipping a test.
-- The checkout lives under `.git`, where the Bash sandbox renames symlinks (for example `node_modules/.bin/<tool>` becomes `.<tool>.claude-sandbox-quarantine-<hex>`). That is expected and not a finding: judge the gates by their exit codes. Only when a gate fails because such a link is missing, report it as a blocker naming the link.
+- The checkout lives under `.git`, where the Bash sandbox renames symlinks (for example `node_modules/.bin/<tool>` becomes `.<tool>.claude-sandbox-quarantine-<hex>`). That is expected and not a finding, so do not pass Claude Code's notice about it on: judge the gates by their exit codes. Only when a gate fails because such a link is missing, report it as a blocker naming the link.
 
 STATUS `done` only if every gate passes. NEXT_INPUT: `COVERAGE: XX.XX%` (claimed YY.YY%), `MUTATION: XX.XX%` with surviving mutants as `file:line mutator: original → mutant`, `VERSION: X.Y.Z` (claimed), `TITLE: ok|<error>`, then each failure with file, test name and the shortest useful excerpt.
 
@@ -24,7 +24,7 @@ STATUS `done` only if every gate passes. NEXT_INPUT: `COVERAGE: XX.XX%` (claimed
 - Never mention Claude, Anthropic, AI or LLM in anything that reaches GitHub.
 
 ## Hand back
-End your reply with exactly this block:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
 
 ```
 STATUS: done | blocked | failed

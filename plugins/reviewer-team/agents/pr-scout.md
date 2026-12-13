@@ -22,7 +22,7 @@ NEXT_INPUT: one line per PR: `#<n> <headRefOid> <headRefName> due|release|skip (
 - Never mention Claude, Anthropic, AI or LLM in anything that reaches GitHub.
 
 ## Hand back
-End your reply with exactly this block:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
 
 ```
 STATUS: done | blocked | failed
