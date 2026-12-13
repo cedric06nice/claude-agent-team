@@ -59,10 +59,12 @@ load() {
     || die "unexpected answer from GitHub"
   items=$(jq -c --argjson pr "$pr" '
     def tag: capture("^[*][*][[](?<kind>correction|question) (?<id>R[0-9]+-[0-9]+)[]][*][*]");
-    # the last review that carries the hidden block, and that block
-    ([$pr.reviews[]? | select(.body | test("<!-- reviewer-team:v1 "))] | last) as $last
-    | (if $last == null then null
-       else $last.body | capture("<!-- reviewer-team:v1 (?<j>.*?) -->"; "s").j | (fromjson? // null) end) as $mark
+    # every review that carries the hidden block, oldest first, with that block
+    [$pr.reviews[]? | select(.body | test("<!-- reviewer-team:v1 "))
+     | {body, mark: (.body | capture("<!-- reviewer-team:v1 (?<j>.*?) -->"; "s").j | (fromjson? // null))}
+     | select(.mark != null)] as $marked
+    | ($marked | last) as $last
+    | ($last.mark // null) as $mark
     | [.data.repository.pullRequest.reviewThreads.nodes[]
        | (.comments.nodes[0].body // "") as $first
        | select(($first | test("^[*][*][[](correction|question) R[0-9]+-[0-9]+[]][*][*]")) and (.isResolved | not))
@@ -70,11 +72,15 @@ load() {
                            replies: [.comments.nodes[1:][] | {author: (.author.login // ""), body}]}] as $open
     # every item that has a thread, resolved or not; the rest live only in the review body
     | [.data.repository.pullRequest.reviewThreads.nodes[] | (.comments.nodes[0].body // "") | (tag? // empty) | .id] as $have
-    | [($mark.items // [])[]
+    # an item without a thread is open while the latest round still lists it, or names it in its
+    # summary (rounds written before the reviewer carried such items over left them out of the block)
+    | [$marked[] | (.mark.items // [])[]] | (group_by(.id) | map(last)) as $all
+    | [$all[]
        | select(.thread == null and (.id as $i | $have | index($i) | not))
        | .id as $i
+       | select((($mark.items // []) | map(.id) | index($i)) or ($last.body | test("(^|[^A-Za-z0-9-])\($i)([^0-9]|$)")))
        | {id: .id, kind: .kind, thread: null, path: .file, line: .line, outdated: false,
-          text: ([$last.body | splits("\n") | select(test("[[](correction|question) \($i)[]]"))]
+          text: ([$marked | reverse[] | .body | splits("\n") | select(test("[[](correction|question) \($i)[]]"))]
                  | first // null),
           replies: []}] as $body
     | {round: ($mark.round // 0), sha: ($mark.sha // null), items: ($open + $body)}' <<<"$threads") \

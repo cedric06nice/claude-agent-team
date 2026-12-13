@@ -110,6 +110,25 @@ jq '.reviews = [{body:"<!-- reviewer-team:v1 {not json -->"}]' "$STUB/pr-12.json
 reset; tr read 14; expect_eq 'read, broken block: exit' 0 $?
 expect_eq 'read, broken block: round 0' '0' "$(jq -r .round "$tmp/out")"
 
+# round 2 written before the reviewer carried items over: an empty items list, R1-3 named in its summary
+r2='3 corrections still open (R1-1, R1-2, R1-3). No new findings this round.
+
+<!-- reviewer-team:v1 {"round":2,"sha":"68c42f8","items":[]} -->'
+jq --arg b "$r2" '.reviews += [{body:$b}]' "$STUB/pr-12.json" >"$STUB/pr-17.json"
+reset; tr read 17; expect_eq 'read, round 2 with empty items: exit' 0 $?
+expect_eq 'read, round 2 with empty items: body-only item still open' '2 R1-1 R1-2 R1-3' "$(jq -r '"\(.round) \([.items[].id] | join(" "))"' "$tmp/out")"
+expect_eq 'read, round 2 with empty items: text from the review that has it' '- `test/a.test.ts:24` **[correction R1-3]** add a case for []' "$(jq -r '.items[2].text' "$tmp/out")"
+# a later round that names nothing settles it
+jq --arg b 'Validated: nothing open.
+
+<!-- reviewer-team:v1 {"round":3,"sha":"e93e066","items":[]} -->' '.reviews += [{body:$b}]' "$STUB/pr-17.json" >"$STUB/pr-18.json"
+reset; tr read 18; expect_eq 'read, later round names nothing: body-only item gone' '3 R1-1 R1-2' "$(jq -r '"\(.round) \([.items[].id] | join(" "))"' "$tmp/out")"
+# a later round that carries it in its items keeps it, with that round's data
+jq --arg b 'Still open.
+
+<!-- reviewer-team:v1 {"round":2,"sha":"e93e066","items":[{"id":"R1-3","kind":"correction","layer":"test","file":"test/a.test.ts","line":30}]} -->' '.reviews += [{body:$b}]' "$STUB/pr-12.json" >"$STUB/pr-19.json"
+reset; tr read 19; expect_eq 'read, carried item: latest line' 'R1-3 30' "$(jq -r '.items[2] | "\(.id) \(.line)"' "$tmp/out")"
+
 jq '.state = "MERGED"' "$STUB/pr-12.json" >"$STUB/pr-15.json"
 reset; tr read 15; expect_eq 'read, merged PR: refused' 1 $?
 expect_eq 'read, merged PR: says why' 'tdd-review: PR #15 is not open' "$(err)"
