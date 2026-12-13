@@ -459,6 +459,17 @@ git -C "$proj" switch -q main
 deny $p 'git push origin main'
 deny $p 'git push -u origin main'
 deny $m 'git commit --amend -m "🎉 chore: init again (coverage: 0.00%)"'   # default branch
+# --- work never lands on the default branch -----------------------------------------------------
+deny $m 'git commit -m "✨ feat: on main (coverage: 100.00%)"'
+deny_write test-writer test/a.test.ts
+deny_write implementer src/a.ts
+deny_write refactorer src/a.ts
+deny_write doc-writer README.md
+git -C "$proj" switch -q --detach feat/1-thing
+deny $m 'git commit -m "✨ feat: detached (coverage: 100.00%)"'
+deny_write test-writer test/a.test.ts
+deny_write implementer src/a.ts
+git -C "$proj" switch -q main
 
 # --- search: on native builds an agent that has Bash gets no Glob or Grep tool, so it searches with
 # find, grep and ls; agents without Bash keep Glob and Grep and get no shell -----------------------
