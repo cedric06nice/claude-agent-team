@@ -59,8 +59,10 @@ line=$(jq -cn --arg session "$session" --arg event "$kind" --arg role "$role" --
 case "$kind" in
   refusal)
     # one short line, so parallel appends stay whole
-    line=$(jq -c --arg tool "$(field tool_name)" --arg reason "${3:-}" \
-      '. + {tool: $tool, reason: ($reason | .[0:300])}' <<<"$line") ;;
+    # with the refused command or path, so a reason that does not quote it can still be traced
+    what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input" 2>/dev/null)
+    line=$(jq -c --arg tool "$(field tool_name)" --arg reason "${3:-}" --arg what "$what" \
+      '. + {tool: $tool, input: ($what | .[0:300]), reason: ($reason | .[0:300])}' <<<"$line") ;;
   stop)
     transcript=$(field agent_transcript_path)
     handback=$(field last_assistant_message)

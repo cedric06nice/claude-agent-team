@@ -126,12 +126,19 @@ pre=$(jq -cn --arg s "$SID" --arg d "$proj" '{session_id:$s,cwd:$d,hook_event_na
 hookrun "$proj" "$pre" refusal implementer 'tests belong to test-writer: test/x.test.ts'; expect_quiet 'refusal: quiet' $?
 expect_eq 'refusal: event' refusal "$(last .event)"
 expect_eq 'refusal: role as the guard names it' implementer "$(last .role)"
+expect_eq 'refusal: the refused path' test/x.test.ts "$(last .input)"
 expect_eq 'refusal: tool' Write "$(last .tool)"
 expect_eq 'refusal: reason' 'tests belong to test-writer: test/x.test.ts' "$(last .reason)"
 expect_eq 'refusal: agent id' a7 "$(last .agent_id)"
 long=$(head -c 2000 </dev/zero | tr '\0' r)
 hookrun "$proj" "$pre" refusal implementer "$long"
 expect_eq 'refusal: long reason cut to 300 characters' 300 "$(last '.reason | length')"
+bash_pre=$(jq -cn --arg s "$SID" --arg d "$proj" '{session_id:$s,cwd:$d,hook_event_name:"PreToolUse",agent_id:"a8",agent_type:"tdd-team:verifier",tool_name:"Bash",tool_input:{command:"git -C x status"}}')
+hookrun "$proj" "$bash_pre" refusal verifier 'git global options are not allowed'
+expect_eq 'refusal: the refused command' 'git -C x status' "$(last .input)"
+long_pre=$(jq -cn --arg s "$SID" --arg d "$proj" --arg c "$(head -c 2000 </dev/zero | tr '\0' c)" '{session_id:$s,cwd:$d,agent_type:"tdd-team:verifier",tool_name:"Bash",tool_input:{command:$c}}')
+hookrun "$proj" "$long_pre" refusal verifier 'too long'
+expect_eq 'refusal: long command cut to 300 characters' 300 "$(last '.input | length')"
 expect_eq 'refusal: every line stays under 4 KB' 0 "$(log | awk 'length($0) >= 4096' | grep -c .)"
 
 # --- never for other agents, never anything on stdout -----------------------------------
