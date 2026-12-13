@@ -51,6 +51,16 @@ workspace() {   # workspace N : the prepared workspace and the sha it was prepar
   sha=$(jq -r '.headRefOid // empty' "$ws/pr.json" 2>/dev/null)
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "no head sha in $ws/pr.json"
 }
+# gh prints hints (gh event listen, upgrade notices) on stderr even when it succeeds: they would land
+# in the agents' output, so gh's stderr is kept and shown only when the call fails
+gh() {
+  local err rc
+  err=$(mktemp "${TMPDIR:-/tmp}/review-gh.XXXXXX") || die "cannot create a temporary file"
+  command gh "$@" 2>"$err"; rc=$?
+  [ "$rc" -eq 0 ] || cat "$err" >&2
+  rm -f "$err"
+  return "$rc"
+}
 repo_id() {   # owner and name of the current repository
   local j
   j=$(gh repo view --json owner,name) || die "gh repo view failed"
@@ -60,11 +70,11 @@ repo_id() {   # owner and name of the current repository
 
 case "$sub" in
   prs)
-    exec gh pr list --state open --limit 100 \
+    gh pr list --state open --limit 100 \
       --json number,title,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,labels,author,updatedAt ;;
 
   pr)
-    exec gh pr view "$2" \
+    gh pr view "$2" \
       --json number,title,body,url,state,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,labels,author,mergeable,mergeStateStatus,reviews,statusCheckRollup,commits,files,updatedAt ;;
 
   threads)
@@ -149,6 +159,9 @@ case "$sub" in
       gh label create "$4" --force --color "$color" --description "$text" >/dev/null || die "cannot create label $4"
       gh pr edit "$2" --add-label "$4" >/dev/null || die "cannot add label $4 to PR #$2"
     else
+      # removing a label the PR does not carry is not a failure: nothing to do
+      have=$(gh pr view "$2" --json labels --jq '.labels[].name') || die "cannot read the labels of PR #$2"
+      if ! grep -Fxq -- "$4" <<<"$have"; then echo "PR #$2: label $4 not set"; exit 0; fi
       gh pr edit "$2" --remove-label "$4" >/dev/null || die "cannot remove label $4 from PR #$2"
     fi
     if [ "$3" = add ]; then echo "PR #$2: label $4 added"; else echo "PR #$2: label $4 removed"; fi ;;
