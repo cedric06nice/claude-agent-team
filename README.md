@@ -1,6 +1,9 @@
 # claude-agent-team
 
-A Claude Code plugin marketplace with one plugin, **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 17 least-privilege agents.
+A Claude Code plugin marketplace with two plugins:
+
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 17 least-privilege agents.
+- **reviewer-team**: a review lead and 8 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open. See [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 ```
 claude-agent-team/
@@ -32,12 +35,24 @@ claude-agent-team/
 │           ├── flutter/.claude/paths.json
 │           ├── swift/.claude/paths.json
 │           └── typescript/.claude/paths.json
+├── plugins/reviewer-team/
+│   ├── .claude-plugin/plugin.json
+│   ├── agents/                          review-lead + 8 agents
+│   ├── bin/review-gh                    the only GitHub calls: PRs, threads, COMMENT review, status, labels
+│   ├── bin/review-workspace             a PR's worktree at its head sha, with diff, files, commits, threads
+│   ├── bin/review-run                   runs a paths.json gate (from the default branch) in that worktree
+│   ├── bin/review-report                the run report: verdicts, runs per role, refusals
+│   ├── hooks/hooks.json                 PreToolUse → guard.sh; Subagent* → run-log.sh
+│   ├── lib/shell-words.sh               the guard's word splitter, shared with review-run
+│   ├── scripts/guard.sh                 per-agent commands and the one writable file
+│   └── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
 ```
 
 ## Install
 
 ```
 /plugin install tdd-team --marketplace cedric06nice/claude-agent-team
+/plugin install reviewer-team --marketplace cedric06nice/claude-agent-team
 ```
 
 ## Pipeline

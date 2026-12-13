@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# review-gh — the only way reviewer-team agents reach GitHub. Each subcommand makes one fixed kind
+# of call with your own gh, and refuses anything outside it.
+#
+#   review-gh prs                         open PRs, as JSON
+#   review-gh pr N                        one PR: head, base, reviews, checks, commits, files
+#   review-gh threads N                   its review threads (GraphQL), as a JSON array
+#   review-gh review N                    post <git dir>/reviewer-team/pr-N/review.json as a COMMENT review
+#                                         on the sha the workspace was prepared at; inline comments on
+#                                         lines outside the diff move into the review body
+#   review-gh resolve PRRT_…              resolve a review thread, only one that reviewer-team opened
+#   review-gh verdict N STATE TEXT        commit status reviewer-team/verdict on the reviewed sha
+#                                         (STATE: success, failure or pending), logged to verdicts.jsonl
+#   review-gh label N add|remove LABEL    ready-to-merge, needs-cedric, reviewer:changes, reviewer:questions
+#
+# Exit 0 done, 1 refused or failed, 2 usage. Never approves, requests changes or merges.
+# Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2016  # GraphQL variables and jq programs in single quotes
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: review-gh prs | pr N | threads N | review N | resolve PRRT_… | verdict N success|failure|pending TEXT | label N add|remove LABEL"
+die() { echo "review-gh: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+num() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]]; }
+
+sub=${1:-}
+case "$sub:$#" in
+  prs:1) ;;
+  pr:2|threads:2|review:2) num "$2" || bad ;;
+  resolve:2) [[ $2 =~ ^PRRT_[A-Za-z0-9_-]+$ ]] || bad ;;
+  verdict:4) num "$2" || bad; case "$3" in success|failure|pending) ;; *) bad ;; esac ;;
+  label:4)
+    num "$2" || bad
+    case "$3" in add|remove) ;; *) bad ;; esac
+    case "$4" in ready-to-merge|needs-cedric|reviewer:changes|reviewer:questions) ;; *) bad ;; esac ;;
+  *) bad ;;
+esac
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+# words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
+ai_ref() {
+  printf '%s' "$1" | grep -Eiq '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' && return 0
+  printf '%s' "$1" | grep -Eq '(^|[^[:alnum:]])AI([^[:alnum:]]|$)'
+}
+
+gitdir() { git rev-parse --absolute-git-dir 2>/dev/null || die "not inside a git repository"; }
+workspace() {   # workspace N : the prepared workspace and the sha it was prepared at
+  ws="$(gitdir)/reviewer-team/pr-$1"
+  [ -f "$ws/pr.json" ] || die "no workspace for PR #$1: run review-workspace prepare first"
+  sha=$(jq -r '.headRefOid // empty' "$ws/pr.json" 2>/dev/null)
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "no head sha in $ws/pr.json"
+}
+repo_id() {   # owner and name of the current repository
+  local j
+  j=$(gh repo view --json owner,name) || die "gh repo view failed"
+  owner=$(jq -r '.owner.login // empty' <<<"$j"); name=$(jq -r '.name // empty' <<<"$j")
+  [ -n "$owner" ] && [ -n "$name" ] || die "cannot read the repository owner and name"
+}
+
+case "$sub" in
+  prs)
+    exec gh pr list --state open --limit 100 \
+      --json number,title,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,labels,author,updatedAt ;;
+
+  pr)
+    exec gh pr view "$2" \
+      --json number,title,body,url,state,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,labels,author,mergeable,mergeStateStatus,reviews,statusCheckRollup,commits,files,updatedAt ;;
+
+  threads)
+    repo_id
+    q='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:50){nodes{author{login} body createdAt}}}}}}}'
+    j=$(gh api graphql -f query="$q" -F owner="$owner" -F name="$name" -F number="$2") || die "reading the review threads failed"
+    jq -e '.data.repository.pullRequest.reviewThreads.nodes' <<<"$j" || die "unexpected answer: $j" ;;
+
+  review)
+    workspace "$2"
+    f="$ws/review.json"
+    [ -f "$f" ] && [ ! -L "$f" ] || die "no review file: $f"
+    [ -f "$ws/diff.patch" ] || die "no diff in the workspace: $ws/diff.patch"
+    jq -e 'type == "object"
+      and ((keys - ["event", "body", "comments"]) == [])
+      and ((.event // "COMMENT") == "COMMENT")
+      and (.body | type == "string" and length > 0)
+      and ((.comments // []) | type == "array"
+           and all(.[]; type == "object" and (.path | type == "string" and length > 0)
+                        and (.line | type == "number" and . >= 1 and floor == .)
+                        and (.body | type == "string" and length > 0)))' "$f" >/dev/null 2>&1 \
+      || die "review.json must be {\"body\": text, \"comments\": [{\"path\", \"line\", \"body\"}]}, event COMMENT only"
+    ai_ref "$(jq -r '.body, (.comments // [])[].body' "$f")" && die "review text mentions an AI tool: rephrase it"
+    now=$(gh pr view "$2" --json headRefOid --jq .headRefOid) || die "cannot read PR #$2"
+    [ "$now" = "$sha" ] || die "PR #$2 moved to ${now:0:7} after the review of ${sha:0:7}: prepare and review again"
+    # path:line of every line on the new side of the diff (added or context)
+    lines=$(awk '
+      /^diff --git / { f = ""; next }
+      /^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
+      /^--- / { next }
+      /^@@ / { match($0, /\+[0-9]+/); n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+      f != "" { c = substr($0, 1, 1); if (c == "+" || c == " ") { print f ":" n; n++ } }' "$ws/diff.patch" \
+      | jq -R . | jq -sc .)
+    post="$ws/review.post.json"
+    jq --arg sha "$sha" --argjson lines "$lines" '
+      ((.comments // []) | map(. + {key: "\(.path):\(.line)"})) as $all
+      | [$all[] | select(.key as $k | $lines | index($k))] as $in
+      | [$all[] | select(.key as $k | $lines | index($k) | not)] as $out
+      | {commit_id: $sha, event: "COMMENT",
+         body: (if ($out | length) == 0 then .body
+                else .body + "\n\nOn lines outside the diff:\n" + ($out | map("- `\(.key)` \(.body)") | join("\n")) end),
+         comments: [$in[] | {path, line, side: "RIGHT", body}],
+         outside: ($out | length)}' "$f" >"$post" || die "cannot build the review"
+    inline=$(jq '.comments | length' "$post"); outside=$(jq .outside "$post")
+    jq 'del(.outside)' "$post" >"$post.tmp" || die "cannot write $post"
+    mv -f "$post.tmp" "$post" || die "cannot write $post"
+    gh api --method POST "repos/{owner}/{repo}/pulls/$2/reviews" --input "$post" >/dev/null || die "posting the review failed"
+    echo "posted review on PR #$2: $inline inline, $outside in the body" ;;
+
+  resolve)
+    q='query($id:ID!){node(id:$id){... on PullRequestReviewThread{isResolved comments(first:1){nodes{body}}}}}'
+    j=$(gh api graphql -f query="$q" -f id="$2") || die "cannot read thread $2"
+    first=$(jq -r '.data.node.comments.nodes[0].body // empty' <<<"$j")
+    [ -n "$first" ] || die "no such review thread: $2"
+    own='^[*][*][[](correction|question) R[0-9]+-[0-9]+[]][*][*]'   # in a variable: bash 3.2 parses it alike
+    [[ $first =~ $own ]] || die "thread $2 was not opened by reviewer-team: left for its author"
+    if [ "$(jq -r '.data.node.isResolved' <<<"$j")" = true ]; then echo "thread $2 already resolved"; exit 0; fi
+    m='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
+    gh api graphql -f query="$m" -f id="$2" >/dev/null || die "resolving $2 failed"
+    echo "resolved $2" ;;
+
+  verdict)
+    workspace "$2"
+    d=${4//[$'\x80'-$'\xbf']/}   # characters, not bytes: drop UTF-8 continuation bytes
+    [ "${#d}" -le 140 ] || die "the description is over 140 characters"
+    ai_ref "$4" && die "the description mentions an AI tool: rephrase it"
+    gh api --method POST "repos/{owner}/{repo}/statuses/$sha" -f state="$3" -f context=reviewer-team/verdict \
+      -f description="$4" >/dev/null || die "setting the status failed"
+    jq -cn --argjson pr "$2" --arg sha "$sha" --arg state "$3" --arg d "$4" --argjson t "$(date +%s)" \
+      --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{v: 1, ts: $ts, t: $t, pr: $pr, sha: $sha, state: $state, description: $d}' \
+      >>"$(gitdir)/reviewer-team/verdicts.jsonl" || die "cannot log the verdict"
+    echo "PR #$2 ${sha:0:7}: reviewer-team/verdict $3" ;;
+
+  label)
+    if [ "$3" = add ]; then
+      case "$4" in
+        ready-to-merge) color=0e8a16 text="Validated by reviewer-team, nothing open" ;;
+        needs-cedric) color=d93f0b text="Needs Cedric's decision" ;;
+        reviewer:changes) color=fbca04 text="Corrections open" ;;
+        reviewer:questions) color=1d76db text="Questions open" ;;
+      esac
+      gh label create "$4" --force --color "$color" --description "$text" >/dev/null || die "cannot create label $4"
+      gh pr edit "$2" --add-label "$4" >/dev/null || die "cannot add label $4 to PR #$2"
+    else
+      gh pr edit "$2" --remove-label "$4" >/dev/null || die "cannot remove label $4 from PR #$2"
+    fi
+    if [ "$3" = add ]; then echo "PR #$2: label $4 added"; else echo "PR #$2: label $4 removed"; fi ;;
+esac

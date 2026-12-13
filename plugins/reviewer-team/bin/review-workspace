@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# review-workspace — a private checkout of a PR at the exact sha under review, so your own working
+# copy is never touched.
+#
+#   review-workspace prepare N SHA   fetch PR N, check its head is SHA, and build
+#                                    <git dir>/reviewer-team/pr-N/: wt/ (detached worktree at SHA),
+#                                    pr.json, threads.json, diff.patch, files.txt, commits.txt
+#   review-workspace remove N        remove the worktree; the review files stay for the run report
+#   review-workspace list            each workspace, its sha and whether its worktree is there
+#
+# Exit 0 done, 1 refused or failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: review-workspace prepare N SHA | remove N | list"
+die() { echo "review-workspace: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+num() { [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ ]]; }
+
+case "${1:-}:$#" in
+  prepare:3) num "$2" && [[ $3 =~ ^[0-9a-f]{40}$ ]] || bad ;;
+  remove:2) num "$2" || bad ;;
+  list:1) ;;
+  *) bad ;;
+esac
+command -v jq >/dev/null 2>&1 || die "jq is required"
+here=$(cd "$(dirname "$0")" && pwd -P)
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+work="$gitdir/reviewer-team"
+
+drop_worktree() {   # drop_worktree DIR : remove a worktree there, registered or left over
+  local d=$1
+  if git worktree list --porcelain | grep -qxF "worktree $d"; then
+    git worktree remove --force "$d" >/dev/null 2>&1 || die "cannot remove the worktree $d"
+  fi
+  rm -rf "$d" 2>/dev/null
+  git worktree prune >/dev/null 2>&1
+  return 0
+}
+
+case "$1" in
+  prepare)
+    n=$2 sha=$3 ws="$work/pr-$2"
+    mkdir -p "$ws" || die "cannot create $ws"
+    "$BASH" "$here/review-gh" pr "$n" >"$ws/pr.json.tmp" || { rm -f "$ws/pr.json.tmp"; die "cannot read PR #$n"; }
+    head=$(jq -r '.headRefOid // empty' "$ws/pr.json.tmp")
+    base=$(jq -r '.baseRefName // empty' "$ws/pr.json.tmp")
+    state=$(jq -r '.state // empty' "$ws/pr.json.tmp")
+    fork=$(jq -r '.isCrossRepository // false' "$ws/pr.json.tmp")
+    fail() { rm -f "$ws/pr.json.tmp"; die "$@"; }
+    [ "$state" = OPEN ] || fail "PR #$n is ${state:-in an unknown state}, not open"
+    [ "$fork" = false ] || fail "PR #$n comes from a fork: left for Cedric"
+    [ "$head" = "$sha" ] || fail "PR #$n moved: its head is ${head:0:7}, not ${sha:0:7}"
+    [[ $base =~ ^[A-Za-z0-9._/-]+$ && $base != -* && $base != *..* ]] || fail "odd base branch name: $base"
+    ref="refs/reviewer-team/pr/$n"
+    git fetch -q --tags origin "+refs/pull/$n/head:$ref" "+refs/heads/$base:refs/remotes/origin/$base" 2>/dev/null \
+      || fail "cannot fetch PR #$n and $base from origin"
+    got=$(git rev-parse --verify --quiet "$ref^{commit}") || fail "no head for PR #$n on origin"
+    [ "$got" = "$sha" ] || fail "PR #$n moved on origin: its head is ${got:0:7}, not ${sha:0:7}"
+    mv -f "$ws/pr.json.tmp" "$ws/pr.json" || die "cannot write $ws/pr.json"
+    drop_worktree "$ws/wt"
+    git worktree add -q --detach "$ws/wt" "$sha" 2>/dev/null || die "cannot create the worktree for PR #$n"
+    range="origin/$base...$sha"
+    git diff "$range" >"$ws/diff.patch" || die "cannot diff PR #$n"
+    git diff --name-status "$range" >"$ws/files.txt" || die "cannot list the changed files"
+    git log --reverse --format='%H %s' "origin/$base..$sha" >"$ws/commits.txt" || die "cannot list the commits"
+    "$BASH" "$here/review-gh" threads "$n" >"$ws/threads.json" || die "cannot read the review threads of PR #$n"
+    echo "workspace: $ws"
+    echo "worktree: $ws/wt"
+    echo "base: $base ($(git rev-parse --short "origin/$base")) head: ${sha:0:7}"
+    echo "commits: $(grep -c . "$ws/commits.txt") files: $(grep -c . "$ws/files.txt") threads: $(jq length "$ws/threads.json")"
+    echo "files: pr.json threads.json diff.patch files.txt commits.txt" ;;
+
+  remove)
+    ws="$work/pr-$2"
+    drop_worktree "$ws/wt"
+    git update-ref -d "refs/reviewer-team/pr/$2" 2>/dev/null
+    echo "PR #$2: worktree removed" ;;
+
+  list)
+    for d in "$work"/pr-*; do
+      [ -d "$d" ] || continue
+      n=${d##*/pr-}
+      s=$(jq -r '.headRefOid // "unknown"' "$d/pr.json" 2>/dev/null) || s=unknown
+      w="no worktree"; [ -d "$d/wt" ] && w=worktree
+      echo "#$n ${s:0:7} $w"
+    done ;;
+esac

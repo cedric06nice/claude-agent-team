@@ -1,0 +1,10 @@
+{
+  "name": "reviewer-team",
+  "displayName": "Reviewer Team",
+  "version": "1.10.0",
+  "description": "A review lead plus 8 least-privilege agents that review every open PR: they validate it on the exact head sha with the project's own gates, then post questions and corrections for the tdd-team to work through, and mark it ready when nothing is open.",
+  "author": { "name": "Cedric", "url": "https://github.com/cedric06nice" },
+  "repository": "https://github.com/cedric06nice/claude-agent-team",
+  "license": "MIT",
+  "keywords": ["code-review", "pull-requests", "agents", "tdd", "flutter", "swift", "typescript"]
+}

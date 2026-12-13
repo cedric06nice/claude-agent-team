@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# review-run — run one of the project's gates in a PR's worktree, as the default branch defines it.
+#
+#   review-run N install|test|coverage|lint|format_check|release-dry-run|check-title
+#   review-run N mutation FILE...      mutation testing on the PR's changed source files
+#
+# The commands come from .claude/paths.json on origin's default branch, never from the PR, so a PR
+# cannot change what validates it. They run in <git dir>/reviewer-team/pr-N/wt, split into words
+# without a shell (no expansion, no chaining). install uses commands.install, else the stack's
+# usual one. Exit: the command's own code; 1 refused, 2 usage, 3 gate not configured.
+# Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: review-run N install|test|coverage|lint|format_check|release-dry-run|check-title | review-run N mutation FILE..."
+die() { echo "review-run: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+skip() { echo "review-run: $*" >&2; exit 3; }
+
+[ $# -ge 2 ] && [[ $1 =~ ^[1-9][0-9]{0,8}$ ]] || bad
+n=$1 gate=$2
+shift 2
+case "$gate" in
+  install|test|coverage|lint|format_check|release-dry-run|check-title) [ $# -eq 0 ] || bad ;;
+  mutation)
+    for f in "$@"; do
+      [[ $f == -* || $f == /* || /$f/ == */../* || -z $f ]] && bad
+    done ;;
+  *) bad ;;
+esac
+command -v jq >/dev/null 2>&1 || die "jq is required"
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=SCRIPTDIR/../lib/shell-words.sh
+. "$here/../lib/shell-words.sh" || die "cannot load lib/shell-words.sh"
+
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+ws="$gitdir/reviewer-team/pr-$n"
+[ -d "$ws/wt" ] && [ -f "$ws/pr.json" ] || die "no workspace for PR #$n: run review-workspace prepare first"
+sha=$(jq -r '.headRefOid // empty' "$ws/pr.json")
+
+def=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || def=origin/main
+cfg=$(git show "$def:.claude/paths.json" 2>/dev/null) || die "no .claude/paths.json on $def: set the project up with /tdd-team:init first"
+jq -e 'type == "object"' >/dev/null 2>&1 <<<"$cfg" || die ".claude/paths.json on $def is not valid JSON"
+
+case "$gate" in
+  release-dry-run|check-title)
+    command -v tdd-release >/dev/null 2>&1 || skip "tdd-release not found: install the tdd-team plugin for release checks"
+    if [ "$gate" = release-dry-run ]; then
+      cmd=(tdd-release --dry-run)
+    else
+      title=$(jq -r '.title // empty' "$ws/pr.json"); base=$(jq -r '.baseRefName // empty' "$ws/pr.json")
+      [ -n "$title" ] && [ -n "$base" ] || die "no title or base in $ws/pr.json"
+      cmd=(tdd-release --check-title "$title" --range "origin/$base..$sha")
+    fi ;;
+  *)
+    v=$(jq -r --arg k "$gate" '.commands[$k] // empty | strings' <<<"$cfg")
+    if [ -z "$v" ] && [ "$gate" = install ]; then
+      case "$(jq -r '.stack // empty' <<<"$cfg")" in
+        typescript) v="bun install --frozen-lockfile" ;;
+        flutter) v="flutter pub get" ;;
+        *) echo "review-run: nothing to install for this stack"; exit 0 ;;
+      esac
+    fi
+    [ -n "$v" ] || skip "$gate is not configured in .claude/paths.json"
+    SPLIT_ERR=""
+    split "$v" || die "commands.$gate in .claude/paths.json is not a plain command ($SPLIT_ERR): $v"
+    cmd=("${W[@]}")
+    if [ "$gate" = mutation ]; then
+      [ $# -gt 0 ] || skip "mutation: no changed source files"
+      if [[ ${cmd[${#cmd[@]}-1]} == -* ]]; then
+        files=$(IFS=,; echo "$*")
+        cmd[${#cmd[@]}]=$files
+      else
+        for f in "$@"; do cmd[${#cmd[@]}]=$f; done
+      fi
+    fi ;;
+esac
+
+echo "review-run: PR #$n ${sha:0:7}: ${cmd[*]}"
+cd "$ws/wt" || die "cannot enter $ws/wt"
+"${cmd[@]}"
