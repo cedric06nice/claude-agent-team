@@ -3,6 +3,17 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.11.0] - 2026-12-13
+
+### Added
+
+- **orchestrator:** Address review on a PR
+- **tdd-review:** Answer reviewer-team reviews
+
+### Fixed
+
+- **reviewer-team:** Count replies as answers
+
 ## [1.10.3] - 2026-12-13
 
 ### Fixed
