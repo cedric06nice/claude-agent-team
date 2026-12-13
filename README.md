@@ -14,8 +14,10 @@ claude-agent-team/
 │   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
 │   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
 │   ├── bin/tdd-release                  computes and writes the next release (CI; --dry-run for agents)
-│   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh
+│   ├── bin/tdd-report                   the run report: time, tokens, loops and refusals per role
+│   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
+│   ├── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
 │   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json
 │   ├── skills/
 │   │   ├── application-versioning/      commit, version, release-notes workflow
@@ -50,11 +52,15 @@ claude-agent-team/
 | 5 | Review | code-reviewer ‖ architecture-guard ‖ security-reviewer ‖ comment-cleaner |
 | 6 | Refactor + docs | refactorer → verifier → doc-writer |
 | 7 | Integrate | committer → merge-guard → version-manager |
-| 8 | Ship | **you approve** → git-publisher (push branch + PR) |
+| 8 | Ship | **you approve** (with the run report) → git-publisher (push branch + PR) |
 
 ## Mutation testing
 
 `paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init never installs the tool: it prints the command (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`).
+
+## Run report
+
+Every tdd-team agent run is logged by `scripts/run-log.sh` (SubagentStart and SubagentStop hooks) and every guard refusal by the guard itself, one JSON line each, in `<git-dir>/tdd-team/runs/<session>/events.jsonl`. Each line carries the role, agent id, branch, HEAD sha and time; a stop adds the agent's STATUS and transcript path, and its whole hand-back block is kept beside the log as `<agent-id>.handback`. After each agent stops, `bin/tdd-report` rewrites `<git-dir>/tdd-team/report.md` for the current branch: runs, model, time and tokens per role, loop counts (test-review, verify, refactor rounds) and refusals grouped by reason. The orchestrator shows it at the approval step. Run `tdd-report [--branch NAME]` yourself to see any branch's run, across sessions when a run was resumed. Nothing in it is committed, and no agent can write there. Hook and transcript formats are not a stable contract, so anything missing shows as `unknown`.
 
 ## Releases
 
@@ -92,6 +98,8 @@ tests/tdd-init.test.sh         # stack detection, paths.json kept without --forc
 tests/tdd-release.test.sh      # version, build and files per stack, --pending-tag, --check-title
 tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
 tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, or with the sandbox off
+tests/run-log.test.sh          # run log lines, hand-back capture, never blocks or prints
+tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields
 ```
 
 CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).
