@@ -32,12 +32,28 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
 work="$gitdir/reviewer-team"
 
+# The Bash sandbox refuses to delete some files, such as an IDE folder a dependency ships
+# (node_modules/tunnel/.idea): what rm cannot delete is moved, with its whole checkout, into
+# <git dir>/reviewer-team/trash, which later runs empty when they can. KEPT lists what was moved.
+KEPT=""
 drop_checkout() {   # drop_checkout WS : remove the checkout in a workspace and its repository
-  local d
+  local d left dest
   for d in "$1/wt" "$1/repo"; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
     rm -rf "$d" 2>/dev/null
-    [ ! -e "$d" ] || die "cannot remove $d"
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    left=$(find "$d" \( -type f -o -type l \) 2>/dev/null | head -n 3 | sed "s|^$1/||" | tr '\n' ' ')
+    dest="$work/trash/${1##*/}-${d##*/}-$(date +%s)-$$"
+    { mkdir -p "$work/trash" && mv "$d" "$dest"; } 2>/dev/null \
+      || die "cannot remove $d: the sandbox keeps ${left:-files in it}"
+    KEPT="$KEPT${left}"
   done
+}
+empty_trash() {   # best effort: whatever this run may delete
+  [ -d "$work/trash" ] || return 0
+  chmod -R u+w "$work/trash" 2>/dev/null
+  rm -rf "$work/trash" 2>/dev/null
+  return 0
 }
 git_err() {   # git_err : git's own reason (its first fatal line, else its first line), to quote
   { grep -m1 '^fatal: ' "$ws/git.err" || head -1 "$ws/git.err"; } 2>/dev/null | sed 's/^fatal: //'
@@ -47,6 +63,7 @@ case "$1" in
   prepare)
     n=$2 sha=$3 ws="$work/pr-$2"
     mkdir -p "$ws" || die "cannot create $ws"
+    empty_trash
     "$BASH" "$here/review-gh" pr "$n" >"$ws/pr.json.tmp" || { rm -f "$ws/pr.json.tmp"; die "cannot read PR #$n"; }
     head=$(jq -r '.headRefOid // empty' "$ws/pr.json.tmp")
     base=$(jq -r '.baseRefName // empty' "$ws/pr.json.tmp")
@@ -88,9 +105,14 @@ case "$1" in
     ws="$work/pr-$2"
     drop_checkout "$ws"
     git update-ref -d "refs/reviewer-team/pr/$2" 2>/dev/null
-    echo "PR #$2: checkout removed" ;;
+    if [ -n "$KEPT" ]; then
+      echo "PR #$2: checkout removed; the sandbox kept ${KEPT% }: moved to $work/trash, deleted by a later run outside the sandbox"
+    else
+      echo "PR #$2: checkout removed"
+    fi ;;
 
   list)
+    empty_trash
     for d in "$work"/pr-*; do
       [ -d "$d" ] || continue
       n=${d##*/pr-}
