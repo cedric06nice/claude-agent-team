@@ -3,6 +3,13 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.13.0] - 2026-12-13
+
+### Added
+
+- **orchestrator:** Address review when scheduled
+- **reviewer-team:** Add the scheduled review-loop
+
 ## [1.12.1] - 2026-12-13
 
 ### Fixed
