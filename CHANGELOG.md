@@ -12,6 +12,9 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **test-reviewer:** Run only test commands
+- **tdd-review:** Print the reply link
+- **reviewer-team:** Refuse lines past the file end
 - **tdd-review:** Keep body-only items open
 - **reviewer-team:** Count replies as answers
 
