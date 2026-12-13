@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace with two plugins:
 
-- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 17 least-privilege agents.
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 19 least-privilege agents.
 - **reviewer-team**: a review lead and 8 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open. See [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 ```
@@ -13,11 +13,12 @@ claude-agent-team/
 │   └── pr-title/                        composite action behind tdd-pr-title.yml (squash-title tier)
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json
-│   ├── agents/                          orchestrator + 17 agents
+│   ├── agents/                          orchestrator + 19 agents
 │   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
 │   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
 │   ├── bin/tdd-release                  computes and writes the next release (CI; --dry-run for agents)
 │   ├── bin/tdd-report                   the run report: time, tokens, loops and refusals per role
+│   ├── bin/tdd-review                   reads a reviewer-team review and posts replies ("Address review on PR #N")
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   ├── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
