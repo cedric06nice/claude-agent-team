@@ -16,6 +16,8 @@ You publish — only when the orchestrator tells you the user approved in this s
    - Body: summary, `Closes #<issue>`, version and build (release "ci": "releases as X.Y.Z with the next release PR"), test and coverage results, review notes. No AI attribution of any kind.
 5. Never run `gh pr merge`: the user merges.
 
+**UPDATE mode** (the orchestrator says the PR already exists, after "Address review"): steps 1 and 2 only, then `gh pr view <branch> --json url,headRefOid` to confirm the PR is open and its head is the sha you pushed. No new PR, no title or body change. In step 1 HEAD is the last fix commit, not a 🔖 commit.
+
 NEXT_INPUT: PR URL, pushed sha.
 
 ## Rules

@@ -86,6 +86,11 @@ new file mode 100644
 +export const y = 2
 EOF
 
+# the checkout at the reviewed sha: filter.ts has 20 lines, "new file.ts" 2
+mkdir -p "$ws/wt/src/menu"
+for i in $(seq 1 20); do echo "line $i"; done >"$ws/wt/src/menu/filter.ts"
+printf 'export const x = 1\nexport const y = 2' >"$ws/wt/src/new file.ts"
+
 rg() {   # rg ARGS... → exit code; stdout in $tmp/out, stderr in $tmp/err
   (cd "$proj" && "$shell" "$bin" "$@" >"$tmp/out" 2>"$tmp/err")
 }
@@ -122,7 +127,7 @@ if [ "$code" -eq 1 ]; then ok; else ko "threads: gh failure is a failure: $code"
 # --- review: posts review.json as a COMMENT review on the reviewed sha --------------------------
 review '{"body":"Round 1: 2 findings\n\n<!-- reviewer-team:v1 {\"round\":1} -->","comments":[
   {"path":"src/menu/filter.ts","line":12,"body":"**[correction R1-1]** use c"},
-  {"path":"src/menu/filter.ts","line":99,"body":"**[question R1-2]** why?"},
+  {"path":"src/menu/filter.ts","line":18,"body":"**[question R1-2]** why?"},
   {"path":"src/new file.ts","line":2,"body":"**[correction R1-3]** name"}]}'
 reset; rg review 12; expect_eq 'review: exit' 0 $?
 expect_eq "review: gh's hints on success are not passed on" '' "$(err)"
@@ -132,12 +137,27 @@ expect_eq 'review: lines in the diff stay inline' 'src/menu/filter.ts:12 src/new
   "$(jq -r '[.comments[] | "\(.path):\(.line)"] | join(" ")' "$STUB/posted.json")"
 expect_eq 'review: inline comments on the new side' RIGHT "$(jq -r '[.comments[].side] | unique | join(",")' "$STUB/posted.json")"
 case "$(jq -r .body "$STUB/posted.json")" in
-  *'`src/menu/filter.ts:99`'*'**[question R1-2]** why?'*) ok ;;
+  *'`src/menu/filter.ts:18`'*'**[question R1-2]** why?'*) ok ;;
   *) ko "review: a line outside the diff moves into the body: $(jq -r .body "$STUB/posted.json")" ;;
 esac
 case "$(jq -r .body "$STUB/posted.json")" in *'<!-- reviewer-team:v1 {"round":1} -->'*) ok ;; *) ko 'review: hidden block kept' ;; esac
 case "$(calls)" in *"api --method POST repos/{owner}/{repo}/pulls/12/reviews --input "*) ok ;; *) ko "review: POST call $(calls)" ;; esac
 expect_eq 'review: says what it posted' 'posted review on PR #12: 2 inline, 1 in the body' "$(out | head -1)"
+
+# lines past the end of the file, or files missing from the checkout, are refused before any post
+review '{"body":"b","comments":[{"path":"src/menu/filter.ts","line":21,"body":"**[correction R1-1]** x"},
+  {"path":"src/new file.ts","line":3,"body":"**[correction R1-2]** y"},{"path":"src/gone.ts","line":1,"body":"**[correction R1-3]** z"},
+  {"path":"src/menu/filter.ts","line":20,"body":"**[correction R1-4]** last line is fine"}]}'
+reset; rg review 12; expect_eq 'review, lines past the end: refused' 1 $?
+expect_eq 'review, lines past the end: each one named' 'review-gh: comments on lines that do not exist at 0123456: src/menu/filter.ts:21 (20 lines), src/new file.ts:3 (2 lines), src/gone.ts:1 (no such file): fix their lines' "$(err)"
+if calls | grep -q 'pulls/12/reviews'; then ko 'review, lines past the end: nothing posted'; else ok; fi
+review '{"body":"b","comments":[{"path":"../../../../etc/passwd","line":1,"body":"**[correction R1-1]** x"}]}'
+reset; rg review 12; expect_eq 'review, path outside the checkout: refused' 1 $?
+mv "$ws/wt" "$ws/wt.away"
+review '{"body":"b","comments":[{"path":"src/menu/filter.ts","line":12,"body":"**[correction R1-1]** x"}]}'
+reset; rg review 12; expect_eq 'review, no checkout: refused' 1 $?
+expect_eq 'review, no checkout: says why' "review-gh: no checkout of PR #12 to check the lines against: post before removing it" "$(err)"
+mv "$ws/wt.away" "$ws/wt"
 
 review '{"body":"no findings"}'
 reset; rg review 12; expect_eq 'review: body only' 0 $?
