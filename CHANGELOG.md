@@ -3,6 +3,15 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.10.1] - 2026-12-13
+
+### Fixed
+
+- **reviewer-team:** Count each agent's stop once
+- **reviewer-team:** Quiet gh, skip absent labels
+- **reviewer-team:** Clone PRs without .git/config
+- **reviewer-team:** Check PRs out without git worktree
+
 ## [1.10.0] - 2026-12-13
 
 ### Added

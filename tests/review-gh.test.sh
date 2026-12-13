@@ -29,11 +29,14 @@ cat >"$tmp/bin/gh" <<'EOF'
 printf '%s\n' "$*" >>"$STUB/calls"
 for a in "$@"; do case "$a" in --input) in=1 ;; *) [ "${in:-}" = 1 ] && { cp "$a" "$STUB/posted.json"; in=; } ;; esac; done
 [ -e "$STUB/fail" ] && { echo "stub gh: failing" >&2; exit 1; }
+echo 'Tip: try gh event listen to follow this repository' >&2   # gh's hints come on stderr even on success
 case "$1 $2" in
   "repo view") echo '{"owner":{"login":"own"},"name":"rep"}' ;;
   "pr list") cat "$STUB/prs.json" ;;
   "pr view") f="$STUB/pr-$3.json"; [ -f "$f" ] || { echo "no pull request found" >&2; exit 1; }
-             if [ "$4 $5 $6" = "--json headRefOid -q" ] || [ "$4 $5 $6" = "--json headRefOid --jq" ]; then jq -r .headRefOid "$f"; else cat "$f"; fi ;;
+             if [ "$4 $5 $6" = "--json headRefOid -q" ] || [ "$4 $5 $6" = "--json headRefOid --jq" ]; then jq -r .headRefOid "$f"
+             elif [ "$4 $5" = "--json labels" ]; then cat "$STUB/labels-$3" 2>/dev/null
+             else cat "$f"; fi ;;
   "api graphql")
     case "$*" in
       *resolveReviewThread*) echo '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}' ;;
@@ -101,6 +104,7 @@ done
 
 # --- reads -------------------------------------------------------------------------------
 reset; rg prs; expect_eq 'prs: exit' 0 $?
+expect_eq "prs: gh's hints on success are not passed on" '' "$(err)"
 expect_eq 'prs: the stub list' '[{"number":12},{"number":13}]' "$(out | jq -c .)"
 case "$(calls)" in "pr list --state open --limit 100 --json "*) ok ;; *) ko "prs: gh call $(calls)" ;; esac
 reset; rg pr 12; expect_eq 'pr: exit' 0 $?
@@ -121,6 +125,7 @@ review '{"body":"Round 1: 2 findings\n\n<!-- reviewer-team:v1 {\"round\":1} -->"
   {"path":"src/menu/filter.ts","line":99,"body":"**[question R1-2]** why?"},
   {"path":"src/new file.ts","line":2,"body":"**[correction R1-3]** name"}]}'
 reset; rg review 12; expect_eq 'review: exit' 0 $?
+expect_eq "review: gh's hints on success are not passed on" '' "$(err)"
 expect_eq 'review: event COMMENT added' COMMENT "$(jq -r .event "$STUB/posted.json")"
 expect_eq 'review: on the reviewed sha' "$sha" "$(jq -r .commit_id "$STUB/posted.json")"
 expect_eq 'review: lines in the diff stay inline' 'src/menu/filter.ts:12 src/new file.ts:2' \
@@ -217,8 +222,16 @@ for l in ready-to-merge reviewer:changes reviewer:questions; do
   if [ "$code" -eq 0 ] && calls | grep -q "^label create $l --force --color [0-9a-f]\{6\} --description ."; then ok; else ko "label add $l: $code $(calls)"; fi
 done
 reset; touch "$STUB/fail"; rg label 12 add needs-cedric; expect_eq 'label: gh failure is a failure' 1 $?
+printf 'needs-cedric\nready-to-merge\n' >"$STUB/labels-12"
 reset; rg label 12 remove ready-to-merge; expect_eq 'label remove: exit' 0 $?
-expect_eq 'label remove: one call' 'pr edit 12 --remove-label ready-to-merge' "$(calls)"
+expect_eq 'label remove: reads the labels, then removes' 'pr view 12 --json labels --jq .labels[].name
+pr edit 12 --remove-label ready-to-merge' "$(calls)"
+printf 'needs-cedric\n' >"$STUB/labels-12"
+reset; rg label 12 remove ready-to-merge; expect_eq 'label remove, not on the PR: fine' 0 $?
+if calls | grep -q 'pr edit'; then ko 'label remove: no edit for a label the PR does not have'; else ok; fi
+expect_eq 'label remove, not on the PR: says so' 'PR #12: label ready-to-merge not set' "$(out)"
+reset; touch "$STUB/fail"; rg label 12 remove ready-to-merge; code=$?
+if [ "$code" -eq 1 ] && err | grep -q 'stub gh: failing'; then ok; else ko "label remove: gh failure shows gh's error: $code $(err)"; fi
 
 echo "review-gh tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

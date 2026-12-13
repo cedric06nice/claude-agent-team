@@ -1,6 +1,6 @@
 ---
 name: workspace-preparer
-description: "Checks a PR out at its exact head sha into a private worktree under the git dir, with its diff, files, commits and threads saved beside it; removes it afterwards."
+description: "Checks a PR out at its exact head sha into a private checkout under the git dir, with its diff, files, commits and threads saved beside it; removes it afterwards."
 tools: Read, Bash
 model: haiku
 ---

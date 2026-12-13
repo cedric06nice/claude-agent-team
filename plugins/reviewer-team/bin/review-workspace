@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # review-workspace — a private checkout of a PR at the exact sha under review, so your own working
-# copy is never touched.
+# copy is never touched. The checkout is a shared clone (objects borrowed from this repository)
+# inside <git dir>/reviewer-team: a git worktree would have to write <git dir>/worktrees, which the
+# Claude Code Bash sandbox does not allow. The sandbox also refuses any .git/hooks and .git/config,
+# nested ones too, so the clone has no template and keeps its repository in pr-N/repo, with
+# wt/.git only a pointer file.
 #
 #   review-workspace prepare N SHA   fetch PR N, check its head is SHA, and build
-#                                    <git dir>/reviewer-team/pr-N/: wt/ (detached worktree at SHA),
+#                                    <git dir>/reviewer-team/pr-N/: wt/ (detached checkout at SHA),
 #                                    pr.json, threads.json, diff.patch, files.txt, commits.txt
-#   review-workspace remove N        remove the worktree; the review files stay for the run report
-#   review-workspace list            each workspace, its sha and whether its worktree is there
+#   review-workspace remove N        remove the checkout; the review files stay for the run report
+#   review-workspace list            each workspace, its sha and whether its checkout is there
 #
 # Exit 0 done, 1 refused or failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
@@ -28,14 +32,15 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
 work="$gitdir/reviewer-team"
 
-drop_worktree() {   # drop_worktree DIR : remove a worktree there, registered or left over
-  local d=$1
-  if git worktree list --porcelain | grep -qxF "worktree $d"; then
-    git worktree remove --force "$d" >/dev/null 2>&1 || die "cannot remove the worktree $d"
-  fi
-  rm -rf "$d" 2>/dev/null
-  git worktree prune >/dev/null 2>&1
-  return 0
+drop_checkout() {   # drop_checkout WS : remove the checkout in a workspace and its repository
+  local d
+  for d in "$1/wt" "$1/repo"; do
+    rm -rf "$d" 2>/dev/null
+    [ ! -e "$d" ] || die "cannot remove $d"
+  done
+}
+git_err() {   # git_err : git's own reason (its first fatal line, else its first line), to quote
+  { grep -m1 '^fatal: ' "$ws/git.err" || head -1 "$ws/git.err"; } 2>/dev/null | sed 's/^fatal: //'
 }
 
 case "$1" in
@@ -53,13 +58,21 @@ case "$1" in
     [ "$head" = "$sha" ] || fail "PR #$n moved: its head is ${head:0:7}, not ${sha:0:7}"
     [[ $base =~ ^[A-Za-z0-9._/-]+$ && $base != -* && $base != *..* ]] || fail "odd base branch name: $base"
     ref="refs/reviewer-team/pr/$n"
-    git fetch -q --tags origin "+refs/pull/$n/head:$ref" "+refs/heads/$base:refs/remotes/origin/$base" 2>/dev/null \
-      || fail "cannot fetch PR #$n and $base from origin"
+    git fetch -q --tags origin "+refs/pull/$n/head:$ref" "+refs/heads/$base:refs/remotes/origin/$base" 2>"$ws/git.err" \
+      || fail "cannot fetch PR #$n and $base from origin: $(git_err)"
     got=$(git rev-parse --verify --quiet "$ref^{commit}") || fail "no head for PR #$n on origin"
     [ "$got" = "$sha" ] || fail "PR #$n moved on origin: its head is ${got:0:7}, not ${sha:0:7}"
     mv -f "$ws/pr.json.tmp" "$ws/pr.json" || die "cannot write $ws/pr.json"
-    drop_worktree "$ws/wt"
-    git worktree add -q --detach "$ws/wt" "$sha" 2>/dev/null || die "cannot create the worktree for PR #$n"
+    drop_checkout "$ws"
+    # a clone that borrows this repository's objects, then origin's base and tags as this repository
+    # has just fetched them, so ranges such as origin/main..SHA mean the same in the checkout
+    git clone -q --template= --shared --no-checkout --separate-git-dir="$ws/repo" "$gitdir" "$ws/wt" 2>"$ws/git.err" \
+      || die "cannot create the checkout for PR #$n: $(git_err)"
+    git -C "$ws/wt" update-ref "refs/remotes/origin/$base" "$(git rev-parse "origin/$base")" 2>"$ws/git.err" \
+      || die "cannot set origin/$base in the checkout: $(git_err)"
+    git -C "$ws/wt" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$base" 2>"$ws/git.err" \
+      || die "cannot set origin/HEAD in the checkout: $(git_err)"
+    git -C "$ws/wt" checkout -q --detach "$sha" 2>"$ws/git.err" || die "cannot check out ${sha:0:7} for PR #$n: $(git_err)"
     range="origin/$base...$sha"
     git diff "$range" >"$ws/diff.patch" || die "cannot diff PR #$n"
     git diff --name-status "$range" >"$ws/files.txt" || die "cannot list the changed files"
@@ -73,9 +86,9 @@ case "$1" in
 
   remove)
     ws="$work/pr-$2"
-    drop_worktree "$ws/wt"
+    drop_checkout "$ws"
     git update-ref -d "refs/reviewer-team/pr/$2" 2>/dev/null
-    echo "PR #$2: worktree removed" ;;
+    echo "PR #$2: checkout removed" ;;
 
   list)
     for d in "$work"/pr-*; do
