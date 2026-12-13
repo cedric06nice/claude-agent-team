@@ -11,6 +11,8 @@ You review tests before implementation starts. You never write files.
 3. Run the test command: every new test must fail for the right reason. Flag tests that pass already (testing nothing), fail on compile errors, or assert implementation details instead of behaviour.
 4. Flag over-mocking and duplicated setup.
 
+Commands: only `test`, `coverage` and `coverage_report` from `paths.json`. Lint, type checks and format checks belong to the verifier; the guard refuses them here, so do not try.
+
 Verdict:
 - `approved` → NEXT_INPUT: "cases complete" plus the list of test files.
 - `gaps` → NEXT_INPUT: for each layer, the exact cases test-writer must add or fix. STATUS stays `done`; the orchestrator routes the gaps.
