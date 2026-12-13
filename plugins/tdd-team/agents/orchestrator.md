@@ -31,6 +31,14 @@ Run independent agents **in parallel** (several Agent calls in one turn). Pass e
 
 **Re-sync:** if the user says main moved, or the push is rejected, run step 10 again, then 11–12.
 
+## Resume
+When asked to resume a stopped run in a new session ("Resume issue #42"). If the old session can still be continued, `claude --resume` keeps the whole context and is simpler; this is for when it cannot.
+1. Read `.git/tdd-team/resume.md` (a hook rewrites it after every agent stops; in a worktree, the git dir `.git` points to). Missing, or its branch is not the issue's `feat/42-…` / `fix/42-…` → say there is no run log for it and start the pipeline normally.
+2. `branch-preparer` with `RESUME CHECK`, the branch and the "Last HEAD" sha. It changes nothing and reports the current branch, HEAD, the uncommitted files, and how many commits origin's default branch has that the branch lacks. Uncommitted files are normal before step 9: compare them with "Files touched so far" (an `unfinished` agent may also have left partial writes, which the re-run of its step owns). Another branch, another HEAD, or uncommitted files outside that list → show the user what differs and ask; never guess.
+3. Read the hand-back files the table lists to rebuild context: the analyst's stories and criteria, the architect's contracts, and the latest NEXT_INPUT of each step.
+4. Go on at the first step, in pipeline order, where an agent the step needs has no latest run ending `done`; a step with no run at all counts, so a run that stopped before the architect goes on at step 1. An agent that ended `failed`, `blocked` or `unfinished` runs again from the NEXT_INPUT that fed it. A failed verifier goes on with its fix loop, not a fresh verify. Loop limits start from "Rounds so far". If the default branch moved, step 10 runs again before approval, as always.
+5. One line: `↻ Resumed feat/42-x at step 5 — verify round 2 of 3`.
+
 ## Size gate
 If the analyst sizes the request `trivial`: skip `architect` and use one `test-writer` and one `implementer`. TDD, test-review, verify, review and the version flow still apply. Say so in the stage line: `✓ Plan done — sized trivial, architect skipped`.
 

@@ -96,6 +96,7 @@ expect_eq 'stop: hand-back saved whole for resume' "$(handback failed)" "$(cat "
 expect_eq 'stop: hand-back not copied into the log' null "$(last .last_assistant_message)"
 if [ -s "$proj/.git/tdd-team/report.md" ]; then ok; else ko 'stop: report.md regenerated'; fi
 if grep -qF 'feat/7-thing' "$proj/.git/tdd-team/report.md" 2>/dev/null; then ok; else ko 'stop: report is for the current branch'; fi
+if grep -qF '# Resume: feat/7-thing' "$proj/.git/tdd-team/resume.md" 2>/dev/null; then ok; else ko 'stop: resume.md written for the current branch'; fi
 
 # hand-back taken from the transcript when the hook payload has none
 transcript "$tmp/t-tool.jsonl" tool 'done'

@@ -149,6 +149,66 @@ sp s 4010 implementer big2 feat/10-big 'done'
 msg h1 claude-sonnet-5-5 1 0 0 1 >"$tx/big2.jsonl"
 rep; if grep -qF '| implementer | 2 | claude-opus-5-5, claude-sonnet-5-5 |' "$tmp/out"; then ok; else ko "two models listed ($(cat "$tmp/out"))"; fi
 
+# --- resume: where a stopped run stands ---------------------------------------------
+git -C "$proj" switch -q -c feat/11-resume
+rm -rf "$runs"
+hb() {   # hb SESSION ID [FILES] : a saved hand-back
+  mkdir -p "$runs/$1"; printf 'STATUS: done\nFILES_TOUCHED: %s\nNEXT_INPUT: from %s\n' "${3:-none}" "$2" >"$runs/$1/$2.handback"
+}
+sh() {   # sh SESSION T ROLE ID STATUS HEAD [BASE] : a stop with its HEAD sha
+  ev "$1" "{\"v\":1,\"t\":$2,\"session\":\"$1\",\"event\":\"stop\",\"role\":\"$3\",\"agent_id\":\"$4\",\"branch\":\"feat/11-resume\",\"base\":${7:-false},\"status\":\"$5\",\"head\":\"$6\"}"
+}
+# nothing is committed before step 9, so HEAD stays where the branch started
+c1=1111111111111111111111111111111111111111
+st r1 10 requirements-analyst ra main true; sh r1 20 requirements-analyst ra 'done' "$c1"; hb r1 ra
+st r1 10 branch-preparer bp main true; sh r1 15 branch-preparer bp 'done' "$c1"
+st r1 30 architect ar feat/11-resume; sh r1 40 architect ar 'done' "$c1"; hb r1 ar
+st r1 50 test-writer tw feat/11-resume; sh r1 60 test-writer tw 'done' "$c1"; hb r1 tw '[test/a.test.ts, `test/b.test.ts`]'
+st r1 70 test-reviewer tv feat/11-resume; sh r1 80 test-reviewer tv 'done' "$c1"; hb r1 tv
+st r1 90 implementer im feat/11-resume; sh r1 100 implementer im 'done' "$c1"; hb r1 im '[src/a.ts, test/a.test.ts]'
+st r1 110 verifier v1 feat/11-resume; sh r1 120 verifier v1 failed "$c1"; hb r1 v1
+st r1 130 implementer im2 feat/11-resume
+rep --resume; expect_code 'resume: exit 0' 0 $?
+expect_same 'resume: whole summary' "# Resume: feat/11-resume
+
+- Last HEAD: $c1 (after verifier, failed)
+- Sessions: 1
+- Rounds so far: test review 1 of 2, verify 1 of 3, refactor 0 of 2
+- Files touched so far: src/a.ts, test/a.test.ts, test/b.test.ts
+
+| # | Step | Role | Status | HEAD | Hand-back |
+|---|---|---|---|---|---|
+| 1 | 1 | requirements-analyst | done | 1111111 | $runs/r1/ra.handback |
+| 2 | 1 | branch-preparer | done | 1111111 | none |
+| 3 | 1 | architect | done | 1111111 | $runs/r1/ar.handback |
+| 4 | 2 | test-writer | done | 1111111 | $runs/r1/tw.handback |
+| 5 | 3 | test-reviewer | done | 1111111 | $runs/r1/tv.handback |
+| 6 | 4 | implementer | done | 1111111 | $runs/r1/im.handback |
+| 7 | 5 | verifier | failed | 1111111 | $runs/r1/v1.handback |
+| 8 | 5 | implementer | unfinished | - | none |" "$(cat "$tmp/out")"
+
+rep --resume --out "$tmp/resume.md"; expect_code 'resume --out: exit 0' 0 $?
+if grep -qF '# Resume: feat/11-resume' "$tmp/resume.md"; then ok; else ko 'resume --out: written to the file'; fi
+for role in code-reviewer architecture-guard security-reviewer comment-cleaner refactorer verifier doc-writer committer merge-guard version-manager git-publisher orchestrator; do
+  st r2 200 "$role" "x-$role" feat/11-resume
+done
+rep --resume
+if grep -qF '| 6 | code-reviewer |' "$tmp/out" && grep -qF '| 6 | comment-cleaner |' "$tmp/out" && grep -qF '| 7 | refactorer |' "$tmp/out" \
+  && grep -qF '| 8 | doc-writer |' "$tmp/out" && grep -qF '| 9 | committer |' "$tmp/out" && grep -qF '| 10 | merge-guard |' "$tmp/out" \
+  && grep -qF '| 10 | version-manager |' "$tmp/out" && grep -qF '| 12 | git-publisher |' "$tmp/out" && grep -qF '| ? | orchestrator |' "$tmp/out"; then ok
+else ko "resume: pipeline step per role ($(cat "$tmp/out"))"; fi
+if grep -qF -- '- Sessions: 2' "$tmp/out"; then ok; else ko 'resume: counts sessions'; fi
+# a verifier after the refactorer or the integrate step belongs to that step, not to the verify loop
+st r2 300 verifier v2 feat/11-resume; sh r2 310 verifier v2 'done' "$c1"
+rep --resume
+if grep -qF '| 7 | verifier | unfinished |' "$tmp/out" && grep -qF '| 10 | verifier | done |' "$tmp/out" && grep -qF -- '- Rounds so far: test review 1 of 2, verify 1 of 3, refactor 1 of 2' "$tmp/out"; then ok
+else ko "resume: verifier after refactor or integrate is not a verify round ($(cat "$tmp/out"))"; fi
+
+git -C "$proj" switch -q -c feat/12-empty
+rep --resume; expect_same 'resume: nothing logged' '# Resume: feat/12-empty
+
+No events logged for this branch: start the run from step 1.' "$(cat "$tmp/out")"
+
 # detached HEAD with no --branch: says which branch is needed
 git -C "$proj" checkout -q --detach
 rep; expect_code 'detached without --branch: exit 1' 1 $?

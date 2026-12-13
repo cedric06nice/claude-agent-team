@@ -4,6 +4,8 @@
 #   tdd-report                 report for the current branch, on stdout
 #   tdd-report --branch NAME   report for another branch
 #   tdd-report --out FILE      write the report to FILE instead
+#   tdd-report --resume        where a stopped run stands: every agent run in order with its
+#                              pipeline step, status, HEAD and saved hand-back (what a resume reads)
 #
 # Reads every <git dir>/tdd-team/runs/<session>/events.jsonl. A run may span sessions (a resume
 # after the session expired), so events are picked by branch; events on the base branch count for
@@ -16,13 +18,14 @@
 set -uo pipefail
 export LC_ALL=C
 
-usage="usage: tdd-report [--branch NAME] [--out FILE]"
+usage="usage: tdd-report [--branch NAME] [--out FILE] [--resume]"
 die() { echo "tdd-report: $*" >&2; exit "${2:-1}"; }
 
-branch="" out=""
+branch="" out="" resume=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --branch) { [ $# -ge 2 ] && [ -n "$2" ]; } || die "$usage" 2; branch=$2; shift ;;
+    --resume) resume=1 ;;
     --out) { [ $# -ge 2 ] && [ -n "$2" ]; } || die "$usage" 2; out=$2; shift ;;
     *) die "$usage" 2 ;;
   esac
@@ -64,6 +67,51 @@ while IFS=$'\t' read -r id transcript; do
   usage=$(jq -c --arg id "$id" --argjson one "$one" '. + {($id): $one}' <<<"$usage")
 done < <(jq -r '.[] | select(.event == "stop" and (.transcript // "") != "") | [.agent_id, .transcript] | @tsv' <<<"$events")
 
+# --- resume: every run in order, with its saved hand-back ------------------------------
+if [ "$resume" = 1 ]; then
+  handbacks='{}'
+  while IFS=$'\t' read -r session id; do
+    f="$gitdir/tdd-team/runs/$session/$id.handback"
+    # the hand-back path, and the FILES_TOUCHED it reported: the uncommitted files a resume should expect
+    [ -f "$f" ] && handbacks=$(jq -c --arg id "$id" --arg f "$f" --rawfile t "$f" '. + {($id): {f: $f, files:
+      ([$t | splits("\n") | capture("^\\s*FILES_TOUCHED:\\s*(?<v>.*)").v] | last // "" | gsub("^\\[|\\]\\s*$"; "")
+       | [splits(",") | gsub("^[\\s`]+|[\\s`]+$"; "") | select(. != "" and ascii_downcase != "none")])}}' <<<"$handbacks")
+  done < <(jq -r '[.[] | select(.event == "stop")] | unique_by(.agent_id)[] | [.session, .agent_id] | @tsv' <<<"$events")
+  report=$(jq -r --arg b "$branch" --argjson hb "$handbacks" '
+    # the orchestrator pipeline step each role belongs to
+    def step: {"requirements-analyst": 1, "branch-preparer": 1, "architect": 1, "test-writer": 2,
+      "test-reviewer": 3, "implementer": 4, "verifier": 5, "code-reviewer": 6, "architecture-guard": 6,
+      "security-reviewer": 6, "comment-cleaner": 6, "refactorer": 7, "doc-writer": 8, "committer": 9,
+      "merge-guard": 10, "version-manager": 10, "git-publisher": 12}[.] // "?";
+    [to_entries[] | .value + {seq: .key}] as $ev
+    | [$ev[] | select(.event == "start" or .event == "stop")] | group_by(.agent_id)
+    | map({role: .[0].role, id: .[0].agent_id, first: (map(.seq) | min), stop: (map(select(.event == "stop")) | last)})
+    | sort_by(.first)
+    # a fix-loop role (test-writer … verifier) run after step 5 belongs to the step it fixes: 5, 7 or 10
+    | reduce .[] as $r ({at: 0, out: []};
+        ($r.role | step) as $s
+        | (if ($r.role | IN("test-writer", "test-reviewer", "implementer", "verifier")) and .at >= 5
+           then ([$s, .at] | max) else $s end) as $n
+        | .out += [$r + {step: $n}]
+        | if ($s | type) == "number" and $s >= 5 and $s <= 10 and ($r.role != "verifier") then .at = $s
+          elif $r.role == "verifier" and .at < 5 then .at = 5 else . end)
+    | .out as $runs
+    | ([$ev[] | select(.event == "stop" and (.head // "") != "")] | last) as $last
+    | def count($r; $s): [$runs[] | select(.role == $r and (.step == $s))] | length;
+    if ($ev | length) == 0 then "# Resume: \($b)\n\nNo events logged for this branch: start the run from step 1."
+    else
+      [ "# Resume: \($b)", "",
+        "- Last HEAD: \(if $last == null then "unknown" else "\($last.head) (after \($last.role), \($last.status // "unknown"))" end)",
+        "- Sessions: \([$ev[].session] | unique | length)",
+        "- Rounds so far: test review \(count("test-reviewer"; 3)) of 2, verify \(count("verifier"; 5)) of 3, refactor \(count("refactorer"; 7)) of 2",
+        "- Files touched so far: \([$runs[] | $hb[.id].files // [] | .[]] | unique | if length == 0 then "none" else join(", ") end)", "",
+        "| # | Step | Role | Status | HEAD | Hand-back |",
+        "|---|---|---|---|---|---|" ]
+      + [ $runs | to_entries[] | .key as $i | .value
+          | "| \($i + 1) | \(.step) | \(.role) | \(.stop.status // "unfinished") | \(if (.stop.head // "") == "" then "-" else .stop.head[0:7] end) | \($hb[.id].f // "none") |" ]
+      | join("\n")
+    end' <<<"$events") || die "cannot build the resume summary"
+else
 # --- the report ------------------------------------------------------------------------
 report=$(jq -r --arg b "$branch" --argjson usage "$usage" '
   def num: if . < 1000 then tostring
@@ -115,6 +163,7 @@ report=$(jq -r --arg b "$branch" --argjson usage "$usage" '
             end )
       | join("\n")
     end' <<<"$events") || die "cannot build the report"
+fi
 
 if [ -n "$out" ]; then
   printf '%s\n' "$report" >"$out" || die "cannot write $out"
