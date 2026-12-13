@@ -529,5 +529,45 @@ chmod u+w "$gitdir/tdd-team/runs/log-3"
 if [ "$code" -eq 2 ] && [ ! -s "$tmp/guard-out" ] && [ "$(wc -l <"$tmp/guard-err")" -eq 1 ]; then pass=$((pass + 1))
 else fail=$((fail + 1)); echo "FAIL  an unwritable log keeps the refusal and its one-line message (exit $code): $(cat "$tmp/guard-out" "$tmp/guard-err")"; fi
 
+# --- review-reader / review-replier (Address review on PR #N) -------------------------
+reply="$gitdir/tdd-team/reply.md"
+for a in review-reader review-replier; do
+  allow $a 'git status'
+  allow $a 'git log --oneline -3'
+  allow $a 'git rev-parse --absolute-git-dir'
+  deny  $a 'git push -u origin feat/1-thing'
+  deny  $a 'git commit -m x'
+  deny  $a 'gh pr merge 12 --squash'
+  deny  $a 'gh api graphql -f query=x'
+  deny  $a 'gh pr comment 12 --body x'
+  deny  $a 'tdd-review read 12 13'
+  deny  $a 'tdd-review resolve PRRT_a'
+  deny  $a 'tdd-release --dry-run'
+  deny_write $a "$proj/src/a.ts"
+  deny_write $a "$body"
+done
+allow review-reader 'tdd-review read 12'
+deny  review-reader 'tdd-review read 0'
+deny  review-reader 'tdd-review read x'
+deny  review-reader 'tdd-review read 12; rm -rf src'
+deny  review-reader 'tdd-review reply 12 R1-1'
+deny_write review-reader "$reply"
+allow review-replier 'tdd-review reply 12 R1-1'
+allow review-replier 'tdd-review reply 3 R12-104'
+deny  review-replier 'tdd-review reply 12 r1-1'
+deny  review-replier 'tdd-review reply 12 R1'
+deny  review-replier 'tdd-review reply 12 R1-1 extra'
+deny  review-replier 'tdd-review reply 12'
+deny  review-replier 'tdd-review read 12'
+allow_write review-replier "$reply"
+check allow review-replier Edit "$reply"
+deny_write review-replier "$gitdir/tdd-team/reply.md.bak"
+deny_write review-replier "$gitdir/tdd-team/../tdd-team/reply.md"
+deny_write review-replier "$proj/reply.md"
+mkdir -p "$gitdir/tdd-team" && ln -s "$proj/src/a.ts" "$gitdir/tdd-team/reply.md"
+deny_write review-replier "$reply"
+rm -f "$gitdir/tdd-team/reply.md"
+for a in implementer test-writer git-publisher committer; do deny_write $a "$reply"; deny $a 'tdd-review reply 12 R1-1'; deny $a 'tdd-review read 12'; done
+
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

@@ -28,7 +28,7 @@ role=${agent##*:}
 case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
-  committer|merge-guard|version-manager|git-publisher) ;;
+  committer|merge-guard|version-manager|git-publisher|review-reader|review-replier) ;;
   *) exit 0 ;;
 esac
 
@@ -85,6 +85,9 @@ phys() { (cd "$1" 2>/dev/null && pwd -P); }
 gitdir=$(in_git rev-parse --absolute-git-dir || true)
 body_file=""
 [ -n "$gitdir" ] && body_file="$gitdir/tdd-team/pr-body.md"
+# review-replier's answer to one review item, posted by tdd-review reply, which then removes it
+reply_file=""
+[ -n "$gitdir" ] && reply_file="$gitdir/tdd-team/reply.md"
 
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
@@ -97,6 +100,10 @@ if [ "$tool" != Bash ]; then
   if [ "$role" = git-publisher ]; then
     [ -n "$body_file" ] && [ "$fp" = "$body_file" ] && [ ! -L "$fp" ] && allow
     deny "git-publisher writes only the PR body file: $body_file"
+  fi
+  if [ "$role" = review-replier ]; then
+    [ -n "$reply_file" ] && [ "$fp" = "$reply_file" ] && [ ! -L "$fp" ] && allow
+    deny "review-replier writes only the reply file: $reply_file"
   fi
 
   [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
@@ -388,7 +395,7 @@ if [ "${W[0]}" = git ]; then
   [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed"
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-    committer|version-manager|merge-guard|git-publisher)
+    committer|version-manager|merge-guard|git-publisher|review-reader|review-replier)
       git_read ;;
   esac
 fi
@@ -640,6 +647,21 @@ case "$role" in
         fi ;;
     esac
     is_cmd test coverage coverage_report && allow ;;
+
+  review-reader)
+    # the reviewer-team review of one PR, read through the plugin's own tool
+    if [ "${W[0]}" = tdd-review ]; then
+      [ "${#W[@]}" -eq 3 ] && [ "${W[1]}" = read ] && [[ ${W[2]} =~ ^[1-9][0-9]{0,8}$ ]] && allow
+      deny "only 'tdd-review read <pr-number>'"
+    fi ;;
+
+  review-replier)
+    # one answer per call; tdd-review checks the item is open and the text, and never resolves
+    if [ "${W[0]}" = tdd-review ]; then
+      item='^R[0-9]{1,3}-[0-9]{1,4}$'
+      [ "${#W[@]}" -eq 4 ] && [ "${W[1]}" = reply ] && [[ ${W[2]} =~ ^[1-9][0-9]{0,8}$ ]] && [[ ${W[3]} =~ $item ]] && allow
+      deny "only 'tdd-review reply <pr-number> R<round>-<k>'"
+    fi ;;
 
   git-publisher)
     if [ "${W[0]}" = git ] && [ "${W[1]}" = push ]; then
