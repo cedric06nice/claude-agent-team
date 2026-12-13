@@ -100,6 +100,22 @@ case "$sub" in
     ai_ref "$(jq -r '.body, (.comments // [])[].body' "$f")" && die "review text mentions an AI tool: rephrase it"
     now=$(gh pr view "$2" --json headRefOid --jq .headRefOid) || die "cannot read PR #$2"
     [ "$now" = "$sha" ] || die "PR #$2 moved to ${now:0:7} after the review of ${sha:0:7}: prepare and review again"
+    # every comment must sit on a line that exists in the checkout at this sha
+    wt="$ws/wt"
+    [ -d "$wt" ] || die "no checkout of PR #$2 to check the lines against: post before removing it"
+    pwt=$(cd "$wt" && pwd -P) || die "cannot read $wt"
+    missing=""
+    while IFS=$'\t' read -r path line; do
+      [ -n "$path" ] || continue
+      file="$wt/$path"
+      d=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P) || d=""
+      if [[ /$path/ == */../* ]] || [ -z "$d" ] || { [ "$d" != "$pwt" ] && [[ $d != "$pwt/"* ]]; } || [ ! -f "$file" ] || [ -L "$file" ]; then
+        missing="$missing, $path:$line (no such file)"; continue
+      fi
+      n=$(awk 'END { print NR }' "$file")
+      [ "$line" -le "$n" ] || missing="$missing, $path:$line ($n lines)"
+    done < <(jq -r '(.comments // [])[] | [.path, (.line | tostring)] | @tsv' "$f")
+    [ -z "$missing" ] || die "comments on lines that do not exist at ${sha:0:7}: ${missing#, }: fix their lines"
     # path:line of every line on the new side of the diff (added or context)
     lines=$(awk '
       /^diff --git / { f = ""; next }
