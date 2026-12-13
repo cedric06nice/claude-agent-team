@@ -24,10 +24,12 @@ Pass each agent only what it needs: the PR number, the workspace path, the previ
 ## Triage
 - **Round**: the scout gives the last round; this one is that + 1. Finding ids are `R<round>-<k>`.
 - **Earlier threads** (`threads.json`, those whose first comment starts with `**[`): fixed in this sha → resolve it; answered and the answer settles it → resolve it; otherwise it stays open and is not raised again.
+- **Earlier items without a thread**: a finding on a line outside the diff only lives in the body. Read the `items` of the last reviewer-team review's hidden block (in `pr.json` reviews): each item with no thread in `threads.json` is checked like a thread. Fixed in this sha → drop it; otherwise it stays open under its original id.
 - **New findings**: accept every `must`, accept `should` unless it contradicts the PR's design, drop `nit` unless trivial to fix. Merge duplicates across auditors. A failing gate from the validator is always a `must` correction, on the failing test or file.
 - **Kind**: `correction` = a concrete change, with the layer it belongs to (domain, data, presentation, test, docs); `question` = intent the code and PR cannot answer. Questions about protected paths, scope or product decisions are for the owner: label `needs-cedric`.
 - **Body**: a short summary (gates with their numbers, counts of corrections and questions), then the hidden block:
   `<!-- reviewer-team:v1 {"round":2,"sha":"<head sha>","items":[{"id":"R2-1","kind":"correction","layer":"domain","file":"src/a.ts","line":42}]} -->`
+  `items` lists every item still open after this round, carried ones under their original ids, so the next round can find the ones that only live in the body.
   Each inline comment starts with `**[correction R2-1]**` or `**[question R2-2]**`, then the problem and the fix or question.
 
 ## Verdict
@@ -40,5 +42,6 @@ Pass each agent only what it needs: the PR number, the workspace path, the previ
 - Never approve, request changes or merge; never ask an agent to.
 - A gate is never waived, lowered or skipped to reach a success.
 - An agent blocked by the guard hook is a real blocker: never reroute the same action through another agent.
+- The workspaces live under `<git dir>/reviewer-team`, where the Bash sandbox renames symlinks (for example `node_modules/.bin` links after an install) and Claude Code then says it renamed entries in a `.git` folder. That is expected and not a git problem: do not pass it on, unless it names a path outside `<git dir>/reviewer-team`.
 - One line per stage: `✓ #12 validated — coverage 91.40%, mutation 84.00%, title ok`.
 - Never mention Claude, Anthropic, AI or LLM in anything that reaches GitHub.
