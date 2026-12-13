@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# tdd-report — the run report for one branch, built from the run log that scripts/run-log.sh keeps.
+#
+#   tdd-report                 report for the current branch, on stdout
+#   tdd-report --branch NAME   report for another branch
+#   tdd-report --out FILE      write the report to FILE instead
+#
+# Reads every <git dir>/tdd-team/runs/<session>/events.jsonl. A run may span sessions (a resume
+# after the session expired), so events are picked by branch; events on the base branch count for
+# the feature branch their session moved to next (the analyst and branch-preparer run before it
+# exists). Tokens come from each agent's transcript, read now rather than at stop time because
+# transcripts are written asynchronously. Transcript and hook formats are not a stable contract:
+# anything missing is reported as unknown, never an error.
+# Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2016  # $names inside single quotes are jq variables
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: tdd-report [--branch NAME] [--out FILE]"
+die() { echo "tdd-report: $*" >&2; exit "${2:-1}"; }
+
+branch="" out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch) { [ $# -ge 2 ] && [ -n "$2" ]; } || die "$usage" 2; branch=$2; shift ;;
+    --out) { [ $# -ge 2 ] && [ -n "$2" ]; } || die "$usage" 2; out=$2; shift ;;
+    *) die "$usage" 2 ;;
+  esac
+  shift
+done
+command -v jq >/dev/null 2>&1 || die "jq is required (brew install jq)"
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not a git repository"
+if [ -z "$branch" ]; then
+  branch=$(git symbolic-ref --quiet --short HEAD) || die "detached HEAD: name the branch with --branch NAME"
+fi
+
+# --- the events of this branch's run ------------------------------------------------
+events=$(cat "$gitdir"/tdd-team/runs/*/events.jsonl 2>/dev/null | jq -Rnc --arg b "$branch" '
+  [inputs | fromjson? | objects | select(.t | type == "number")]
+  | group_by(.session)
+  | map(sort_by(.t)
+      # walk backwards: a base-branch event belongs to the feature branch that follows it
+      | reduce reverse[] as $e ({next: null, out: []};
+          if $e.base == true then (if .next == $b then .out += [$e] else . end)
+          else .next = $e.branch | (if $e.branch == $b then .out += [$e] else . end) end)
+      | .out | reverse)
+  | add // [] | sort_by(.t)')
+[ -n "$events" ] || events='[]'
+
+# --- tokens and model per agent, from its transcript ----------------------------------
+usage='{}'
+while IFS=$'\t' read -r id transcript; do
+  { [ -n "$id" ] && [ -f "$transcript" ] && [ -r "$transcript" ]; } || continue
+  meta_model=$(jq -r '.model // empty' "${transcript%.jsonl}.meta.json" 2>/dev/null)
+  one=$(jq -Rnc --arg meta "$meta_model" '
+    [inputs | fromjson? | objects | select(.type == "assistant" and (.message.usage | type) == "object")]
+    | . as $all
+    # streamed chunks repeat the message id; the last chunk holds the final usage
+    | [to_entries[] | .value + {k: (.value.message.id // "#\(.key)")}] | group_by(.k) | map(last.message.usage)
+    | {in: (map((.input_tokens // 0) + (.cache_creation_input_tokens // 0)) | add // 0),
+       cached: (map(.cache_read_input_tokens // 0) | add // 0),
+       out: (map(.output_tokens // 0) | add // 0),
+       model: ([$all[].message.model // empty] | last // (if $meta == "" then null else $meta end))}' "$transcript") || continue
+  usage=$(jq -c --arg id "$id" --argjson one "$one" '. + {($id): $one}' <<<"$usage")
+done < <(jq -r '.[] | select(.event == "stop" and (.transcript // "") != "") | [.agent_id, .transcript] | @tsv' <<<"$events")
+
+# --- the report ------------------------------------------------------------------------
+report=$(jq -r --arg b "$branch" --argjson usage "$usage" '
+  def num: if . < 1000 then tostring
+    elif . < 1000000 then (. / 100 | round) as $k | "\($k / 10 | floor).\($k % 10)k"
+    else (. / 10000 | round) as $k | "\($k / 100 | floor).\($k % 100 | tostring | if length < 2 then "0" + . else . end)M" end;
+  def pad: tostring | if length < 2 then "0" + . else . end;
+  def dur: if . < 60 then "\(.)s"
+    elif . < 3600 then "\(. / 60 | floor)m \(. % 60 | pad)s"
+    else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor | pad)m" end;
+  def cell: tostring | gsub("\\|"; "\\|") | gsub("[\r\n]"; " ");
+  def first_seen: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
+
+  # seq keeps the log order when two agents start in the same second
+  [to_entries[] | .value + {seq: .key}] as $ev
+  | [$ev[] | select(.event == "start" or .event == "stop")] | group_by(.agent_id)
+  | map({role: .[0].role, id: .[0].agent_id, first: (map(.seq) | min),
+         start: (map(select(.event == "start")) | first.t),
+         stop: (map(select(.event == "stop")) | last)}
+        | .status = (.stop.status // "unfinished")
+        | .time = (if .start != null and .stop != null then .stop.t - .start else null end)
+        | .use = $usage[.id])
+  | sort_by(.first) as $runs
+  | [$ev[] | select(.event == "refusal")] as $refusals
+  | def count($r): [$runs[] | select(.role == $r)] | length;
+    def total(f): [$runs[] | .use | select(. != null) | f] | add // 0;
+    [$runs | group_by(.role)[] | {role: .[0].role, first: (map(.first) | min), runs: .}] | sort_by(.first) as $roles
+  | if ($ev | length) == 0 then "# Run report: \($b)\n\nNo events logged for this branch yet."
+    else
+      ([$runs[] | select(.time == null)] | length) as $notime
+      | ([$runs[] | select(.use == null)] | length) as $notok
+      | [ "# Run report: \($b)", "",
+          "- Agents: \($runs | length) runs over \(($ev | map(.t) | max) - ($ev | map(.t) | min) | dur)",
+          "- Tokens: \(total(.in) | num) in, \(total(.cached) | num) cached, \(total(.out) | num) out",
+          "- Loops: test-review \(count("test-reviewer")), verify \(count("verifier")), refactor \(count("refactorer"))",
+          "- Guard refusals: \($refusals | length)", "",
+          "| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Status |",
+          "|---|---|---|---|---|---|---|---|",
+          ( $roles[] | .runs as $r
+            | ([$r[] | .use.model // empty] | first_seen) as $models
+            | ([$r[] | .time | select(. != null)]) as $times
+            | "| \(.role | cell) | \($r | length) | \(if $models == [] then "unknown" else $models | join(", ") end) | \(if $times == [] then "unknown" else $times | add | dur end) | \([$r[] | .use.in // 0] | add | num) | \([$r[] | .use.cached // 0] | add | num) | \([$r[] | .use.out // 0] | add | num) | \($r | group_by(.status) | map("\(.[0].status) \(length)") | join(", ")) |" ) ]
+        + ( [ (if $notime > 0 then "time for \($notime) unfinished runs" else empty end),
+              (if $notok > 0 then "tokens for \($notok) runs without a transcript" else empty end) ]
+            | if length > 0 then ["", "Not counted: \(join("; "))."] else [] end )
+        + ( if ($refusals | length) == 0 then []
+            else ["", "## Guard refusals", "", "| Role | Reason | Count |", "|---|---|---|"]
+              + ($refusals | group_by([.role, .reason]) | map({role: .[0].role, reason: .[0].reason, n: length})
+                 | sort_by(-.n, .role) | map("| \(.role | cell) | \(.reason | cell) | \(.n) |"))
+            end )
+      | join("\n")
+    end' <<<"$events") || die "cannot build the report"
+
+if [ -n "$out" ]; then
+  printf '%s\n' "$report" >"$out" || die "cannot write $out"
+else
+  printf '%s\n' "$report"
+fi

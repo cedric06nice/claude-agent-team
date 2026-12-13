@@ -450,5 +450,26 @@ deny $p 'git push origin main'
 deny $p 'git push -u origin main'
 deny $m 'git commit --amend -m "🎉 chore: init again (coverage: 0.00%)"'   # default branch
 
+# --- refusals land in the run log; logging never changes a decision ------------------
+git -C "$proj" switch -q feat/1-thing
+refusal_payload() {   # refusal_payload SESSION COMMAND
+  jq -cn --arg s "$1" --arg c "$2" --arg d "$proj" \
+    '{session_id:$s,agent_id:"ag1",agent_type:"tdd-team:verifier",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c},cwd:$d}'
+}
+logged() { cat "$gitdir/tdd-team/runs/$1/events.jsonl" 2>/dev/null; }
+(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" <<<"$(refusal_payload log-1 'rm -rf src')" >/dev/null 2>"$tmp/guard-err"); code=$?
+if [ "$code" -eq 2 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL  refusal with logging: exit $code, want 2"; fi
+if [ "$(logged log-1 | jq -r 'select(.event == "refusal") | [.role, .tool, .agent_id] | join(" ")')" = 'verifier Bash ag1' ]; then
+  pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL  refusal is logged: $(logged log-1)"; fi
+if [ "$(logged log-1 | jq -r .reason)" = "$(sed 's/^tdd-team guard (verifier): //' "$tmp/guard-err")" ]; then
+  pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL  logged reason is the guard's message: $(logged log-1)"; fi
+(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" <<<"$(refusal_payload log-2 'git status')" >/dev/null 2>&1); code=$?
+if [ "$code" -eq 0 ] && [ -z "$(logged log-2)" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL  an allowed call logs nothing (exit $code)"; fi
+mkdir -p "$gitdir/tdd-team/runs/log-3" && chmod a-w "$gitdir/tdd-team/runs/log-3"
+(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" <<<"$(refusal_payload log-3 'rm -rf src')" >"$tmp/guard-out" 2>"$tmp/guard-err"); code=$?
+chmod u+w "$gitdir/tdd-team/runs/log-3"
+if [ "$code" -eq 2 ] && [ ! -s "$tmp/guard-out" ] && [ "$(wc -l <"$tmp/guard-err")" -eq 1 ]; then pass=$((pass + 1))
+else fail=$((fail + 1)); echo "FAIL  an unwritable log keeps the refusal and its one-line message (exit $code): $(cat "$tmp/guard-out" "$tmp/guard-err")"; fi
+
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

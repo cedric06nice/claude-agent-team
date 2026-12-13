@@ -37,7 +37,12 @@ root=${CLAUDE_PROJECT_DIR:-$(jq -r '.cwd // empty' <<<"$input")}
 root=${root%/}
 cfg="$root/.claude/paths.json"
 
-deny() { echo "tdd-team guard ($role): $*" >&2; exit 2; }
+run_log="${BASH_SOURCE[0]%/*}/run-log.sh"
+# every refusal also goes to the run report; the logger can neither fail nor print, so the decision stands
+deny() {
+  { "$BASH" "$run_log" refusal "$role" "$*" <<<"$input"; } >/dev/null 2>&1 || true
+  echo "tdd-team guard ($role): $*" >&2; exit 2
+}
 allow() { exit 0; }
 
 case "$tool" in
