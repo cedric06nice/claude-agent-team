@@ -28,7 +28,7 @@ NEXT_INPUT: the contracts per layer (domain, data, presentation) with file paths
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
 
 ## Hand back
-End your reply with exactly this block:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
 
 ```
 STATUS: done | blocked | failed
