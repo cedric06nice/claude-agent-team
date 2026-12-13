@@ -3,6 +3,16 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.13.1] - 2026-12-13
+
+### Fixed
+
+- **review-loop:** Review again after a merge
+- **orchestrator:** Recheck the branch on resume
+- **reviewer-team:** Scout, commenter hand back STATUS
+- **review-loop:** Update a ready PR left behind
+- **guard:** Keep work off the default branch
+
 ## [1.13.0] - 2026-12-13
 
 ### Added
