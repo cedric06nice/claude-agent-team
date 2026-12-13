@@ -15,6 +15,8 @@ You prepare the git branch. Git commands, plus `gh issue view <n> --json title` 
 
 NEXT_INPUT: branch name, base commit sha, default branch name.
 
+**RESUME CHECK** (the orchestrator gives a branch and a sha): change nothing — no switch, no pull. Run `git status --porcelain`, `git symbolic-ref --short HEAD`, `git rev-parse HEAD`, `git fetch origin`, then `git rev-list --count HEAD..origin/<default>`. NEXT_INPUT: current branch, HEAD sha, uncommitted files (or none), commits behind the default branch, and whether branch and HEAD match what you were given. STATUS `done` even when they differ: the orchestrator decides.
+
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.

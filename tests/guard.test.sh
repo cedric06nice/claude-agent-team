@@ -204,6 +204,11 @@ for c in 'git switch main' 'git switch -c feat/42-add-filter' 'git switch -c fix
          'git tag --list --sort=-v:refname'; do
   allow $b "$c"
 done
+# resume check: read-only, changes nothing
+for c in 'git status --porcelain' 'git symbolic-ref --short HEAD' 'git rev-parse HEAD' 'git fetch origin' \
+         'git rev-list --count HEAD..origin/main'; do
+  allow $b "$c"
+done
 for c in 'gh issue close 42' 'gh issue edit 42 --title x' 'gh issue comment 42 --body x' 'gh issue view 42 --web' \
          'gh issue view 42 -R other/repo' 'gh issue list' 'gh api repos/x/y'; do
   deny $b "$c"

@@ -2,7 +2,7 @@
 # tdd-team run log — SubagentStart / SubagentStop hook, also called by guard.sh for each refusal.
 # Appends one JSON line per event to <git dir>/tdd-team/runs/<session>/events.jsonl, keeps each
 # agent's hand-back block beside it (the checkpoint a resumed run reads), and rewrites
-# <git dir>/tdd-team/report.md after every stop.
+# <git dir>/tdd-team/report.md and resume.md after every stop.
 #   run-log.sh                      hook mode: event read from the hook payload on stdin
 #   run-log.sh refusal ROLE REASON  guard mode: stdin is the PreToolUse payload the guard refused
 # A logger must never change what happens: on SubagentStop, exit 2 or JSON on stdout would keep
@@ -78,10 +78,16 @@ case "$kind" in
 esac
 printf '%s\n' "$line" 2>/dev/null >>"$dir/events.jsonl" || exit 0
 
+# after each stop: the run report (shown at approval) and the resume summary (read by a resumed run)
 if [ "$kind" = stop ] && [ -n "$branch" ]; then
-  out="$gitdir/tdd-team/report.md"
-  "$BASH" "$(cd "$(dirname "$0")" && pwd -P)/../bin/tdd-report" --branch "$branch" --out "$out.$$" 2>/dev/null \
-    && mv -f "$out.$$" "$out" 2>/dev/null
-  rm -f "$out.$$" 2>/dev/null
+  report="$(cd "$(dirname "$0")" && pwd -P)/../bin/tdd-report"
+  for name in report resume; do
+    out="$gitdir/tdd-team/$name.md"
+    flag=""; [ "$name" = resume ] && flag=--resume
+    # shellcheck disable=SC2086  # flag is one word or none
+    "$BASH" "$report" --branch "$branch" $flag --out "$out.$$" 2>/dev/null \
+      && mv -f "$out.$$" "$out" 2>/dev/null
+    rm -f "$out.$$" 2>/dev/null
+  done
 fi
 exit 0

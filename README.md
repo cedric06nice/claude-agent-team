@@ -60,7 +60,7 @@ claude-agent-team/
 
 ## Run report
 
-Every tdd-team agent run is logged by `scripts/run-log.sh` (SubagentStart and SubagentStop hooks) and every guard refusal by the guard itself, one JSON line each, in `<git-dir>/tdd-team/runs/<session>/events.jsonl`. Each line carries the role, agent id, branch, HEAD sha and time; a stop adds the agent's STATUS and transcript path, and its whole hand-back block is kept beside the log as `<agent-id>.handback`. After each agent stops, `bin/tdd-report` rewrites `<git-dir>/tdd-team/report.md` for the current branch: runs, model, time and tokens per role, loop counts (test-review, verify, refactor rounds) and refusals grouped by reason. The orchestrator shows it at the approval step. Run `tdd-report [--branch NAME]` yourself to see any branch's run, across sessions when a run was resumed. Nothing in it is committed, and no agent can write there. Hook and transcript formats are not a stable contract, so anything missing shows as `unknown`.
+Every tdd-team agent run is logged by `scripts/run-log.sh` (SubagentStart and SubagentStop hooks) and every guard refusal by the guard itself, one JSON line each, in `<git-dir>/tdd-team/runs/<session>/events.jsonl`. Each line carries the role, agent id, branch, HEAD sha and time; a stop adds the agent's STATUS and transcript path, and its whole hand-back block is kept beside the log as `<agent-id>.handback`. After each agent stops, `bin/tdd-report` rewrites `<git-dir>/tdd-team/report.md` for the current branch: runs, model, time and tokens per role, loop counts (test-review, verify, refactor rounds) and refusals grouped by reason. The orchestrator shows it at the approval step. Run `tdd-report [--branch NAME]` yourself to see any branch's run, across sessions when a run was resumed. Beside it, `<git-dir>/tdd-team/resume.md` (`tdd-report --resume`) lists every agent run of the branch in order with its pipeline step, status, HEAD and saved hand-back, the loop rounds used and the files the agents touched. Tell a new orchestrator session `Resume issue #42`: it reads that file, has branch-preparer check (without changing anything) that the branch and HEAD are as the run left them and that only the files the agents reported are uncommitted, rebuilds its context from the hand-backs and goes on at the first step that did not finish, with loop limits counting the rounds already run. When the old session can still be continued, `claude --resume` is simpler. Nothing in it is committed, and no agent can write there. Hook and transcript formats are not a stable contract, so anything missing shows as `unknown`.
 
 ## Releases
 
@@ -99,7 +99,7 @@ tests/tdd-release.test.sh      # version, build and files per stack, --pending-t
 tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
 tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, or with the sandbox off
 tests/run-log.test.sh          # run log lines, hand-back capture, never blocks or prints
-tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields
+tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 ```
 
 CI runs shellcheck and the suites on Linux (bash 5) and macOS (bash 3.2).
