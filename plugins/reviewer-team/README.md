@@ -1,6 +1,6 @@
 # reviewer-team
 
-A review lead plus 8 least-privilege agents that review every open pull request. Each PR is checked out at its exact head sha in a private worktree, validated with the project's own gates as the default branch defines them, and reviewed in parallel for correctness, tests, security and conventions. The findings go on the PR as one comment review: `[correction R1-1]` comments for the tdd-team to fix, `[question R1-2]` comments for it (or you) to answer, and a hidden `<!-- reviewer-team:v1 … -->` block it can parse. A `reviewer-team/verdict` commit status and labels say where each PR stands. In this version a clean PR is marked `ready-to-merge` and you merge it.
+A review lead plus 8 least-privilege agents that review every open pull request. Each PR is checked out at its exact head sha in a private shared clone inside the git dir, validated with the project's own gates as the default branch defines them, and reviewed in parallel for correctness, tests, security and conventions. The findings go on the PR as one comment review: `[correction R1-1]` comments for the tdd-team to fix, `[question R1-2]` comments for it (or you) to answer, and a hidden `<!-- reviewer-team:v1 … -->` block it can parse. A `reviewer-team/verdict` commit status and labels say where each PR stands. In this version a clean PR is marked `ready-to-merge` and you merge it.
 
 Start it with `claude --agent reviewer-team:review-lead`, then ask "Review open PRs" or "Review PR #12". It shows every verdict and finding, and posts nothing until you say yes.
 

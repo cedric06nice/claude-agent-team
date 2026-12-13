@@ -11,7 +11,7 @@ shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-workspace-test.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
 mkdir -p "$HOME"
@@ -65,6 +65,8 @@ git -C "$proj" switch -q -c feat/9-mine
 echo 'local work' >"$proj/notes.txt"
 gitdir=$(git -C "$proj" rev-parse --absolute-git-dir)
 ws="$gitdir/reviewer-team/pr-3"
+# as under the Bash sandbox: nothing may be created in .git/worktrees
+mkdir -p "$gitdir/worktrees" && chmod a-w "$gitdir/worktrees"
 
 rw() { (cd "$proj" && "$shell" "$bin" "$@" >"$tmp/out" 2>"$tmp/err"); }
 out() { cat "$tmp/out"; }
@@ -93,9 +95,14 @@ case "$(out)" in *"commits: 2"*"files: 2"*) ok ;; *) ko "prepare: counts: $(out)
 expect_eq 'prepare: your branch untouched' feat/9-mine "$(git -C "$proj" branch --show-current)"
 expect_eq 'prepare: your files untouched' '?? notes.txt' "$(git -C "$proj" status --porcelain)"
 expect_eq 'prepare: tags fetched for release checks' v1.0.0 "$(git -C "$ws/wt" describe --tags --abbrev=0 2>/dev/null)"
+expect_eq 'prepare: nothing written to .git/worktrees' '' "$(ls -A "$gitdir/worktrees")"
+expect_eq "prepare: the checkout sees origin's base" "$(git -C "$proj" rev-parse origin/main)" "$(git -C "$ws/wt" rev-parse --verify --quiet origin/main 2>/dev/null)"
+expect_eq 'prepare: the base...head range works in the checkout' 2 "$(git -C "$ws/wt" rev-list --count origin/main.."$sha" 2>/dev/null)"
+expect_eq 'prepare: the checkout is clean' '' "$(git -C "$ws/wt" status --porcelain 2>/dev/null)"
 
 rw prepare 3 "$sha"; expect_eq 'prepare again: replaces the worktree' 0 $?
-expect_eq 'prepare again: one worktree for the PR' 1 "$(git -C "$proj" worktree list | grep -c "pr-3/wt")"
+expect_eq 'prepare again: still at the head sha' "$sha" "$(git -C "$ws/wt" rev-parse HEAD 2>/dev/null)"
+expect_eq 'prepare: no git worktree registered' 1 "$(git -C "$proj" worktree list | grep -c .)"
 
 # --- the PR moved, is a fork, or is closed: no workspace ----------------------------------------------
 other=$(git -C "$tmp/seed" rev-parse HEAD~1)
@@ -117,7 +124,7 @@ if [ "$code" -eq 1 ] && [ ! -e "$gitdir/reviewer-team/pr-8/wt" ]; then ok; else 
 
 git -C "$proj" remote set-url origin "$tmp/nowhere.git"
 rw prepare 3 "$sha"; code=$?
-if [ "$code" -eq 1 ] && err | grep -q 'cannot fetch'; then ok; else ko "prepare: origin unreachable: $code $(err)"; fi
+if [ "$code" -eq 1 ] && err | grep -q 'cannot fetch' && err | grep -qi 'nowhere.git'; then ok; else ko "prepare: origin unreachable, with git's reason: $code $(err)"; fi
 git -C "$proj" remote set-url origin "$tmp/origin.git"
 
 # --- list and remove --------------------------------------------------------------------------------------
@@ -125,7 +132,7 @@ rw list; expect_eq 'list: exit' 0 $?
 case "$(out)" in *"#3 ${sha:0:7} worktree"*) ok ;; *) ko "list: shows PR 3: $(out)" ;; esac
 rw remove 3; expect_eq 'remove: exit' 0 $?
 if [ -e "$ws/wt" ]; then ko 'remove: worktree gone'; else ok; fi
-expect_eq 'remove: git forgets it' 0 "$(git -C "$proj" worktree list | grep -c "pr-3/wt")"
+expect_eq 'remove: no worktree registered' 1 "$(git -C "$proj" worktree list | grep -c .)"
 if [ -f "$ws/pr.json" ] && [ -f "$ws/diff.patch" ]; then ok; else ko 'remove: keeps the review files'; fi
 rw list; case "$(out)" in *"#3 ${sha:0:7} no worktree"*) ok ;; *) ko "list after remove: $(out)" ;; esac
 rw remove 3; expect_eq 'remove twice: fine' 0 $?
