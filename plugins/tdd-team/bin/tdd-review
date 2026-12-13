@@ -106,13 +106,15 @@ case "$1" in
     thread=$(jq -r '.thread // empty' <<<"$item")
     body="**[reply $3]** $text"
     if [ -n "$thread" ]; then
-      m='mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}'
-      gh api graphql -f query="$m" -f id="$thread" -f body="$body" >/dev/null || die "replying to $3 failed"
+      m='mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{url}}}'
+      a=$(gh api graphql -f query="$m" -f id="$thread" -f body="$body") || die "replying to $3 failed"
+      url=$(jq -r '.data.addPullRequestReviewThreadReply.comment.url // empty' <<<"$a" 2>/dev/null)
       where="in its thread"
     else
-      gh pr comment "$2" --body "$body" >/dev/null || die "commenting on PR #$2 failed"
+      url=$(gh pr comment "$2" --body "$body") || die "commenting on PR #$2 failed"
+      url=$(grep -Eo 'https://[^[:space:]]+' <<<"$url" | tail -1)
       where="as a PR comment"
     fi
     rm -f "$f"
-    echo "PR #$2: replied to $3 $where" ;;
+    echo "PR #$2: replied to $3 $where${url:+: $url}" ;;
 esac

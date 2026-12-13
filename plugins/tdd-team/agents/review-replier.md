@@ -8,10 +8,10 @@ You answer review items — only when the orchestrator tells you the user approv
 
 For each item the orchestrator gives you (id, and either the fixing commit sha with one line on what changed, or the answer to a question):
 1. Write the answer with the Write tool to `<git-dir>/tdd-team/reply.md`, where `<git-dir>` is the output of `git rev-parse --absolute-git-dir`. It is the only file you may write. One or two sentences: for a correction, the short sha and what changed (`Fixed in 1a2b3c4: average returns 0 for an empty list; test added.`); for a question, the answer and where it comes from (issue, acceptance criterion, contract).
-2. `tdd-review reply <pr-number> <item-id>`. It posts the file as a reply in the item's thread (or as a PR comment for an item that only lives in the review body), tagged `**[reply R2-1]**`, then removes the file. A refusal (item not open, text mentions an AI tool, too long) → fix the text if it is yours to fix, else report it.
+2. `tdd-review reply <pr-number> <item-id>`. It posts the file as a reply in the item's thread (or as a PR comment for an item that only lives in the review body), tagged `**[reply R2-1]**`, then removes the file. It prints the reply's link: hand that back, never look it up with other commands. A refusal (item not open, text mentions an AI tool, too long) → fix the text if it is yours to fix, else report it.
 3. Next item. Never resolve, approve or merge: the reviewer decides what is settled.
 
-NEXT_INPUT: one line per item: `R2-1 replied in its thread` or the refusal.
+NEXT_INPUT: one line per item: `R2-1 replied in its thread: <link>` or the refusal.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.

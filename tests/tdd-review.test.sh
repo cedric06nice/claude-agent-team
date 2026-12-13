@@ -31,12 +31,13 @@ echo 'Tip: try gh event listen to follow this repository' >&2
 case "$1 $2" in
   "repo view") echo '{"owner":{"login":"own"},"name":"rep"}' ;;
   "pr view") f="$STUB/pr-$3.json"; [ -f "$f" ] || { echo "no pull request found" >&2; exit 1; }; cat "$f" ;;
-  "pr comment") for a in "$@"; do [ "${prev:-}" = --body ] && printf '%s' "$a" >"$STUB/comment"; prev=$a; done ;;
+  "pr comment") for a in "$@"; do [ "${prev:-}" = --body ] && printf '%s' "$a" >"$STUB/comment"; prev=$a; done
+                echo "https://github.com/own/rep/pull/12#issuecomment-9" ;;
   "api graphql")
     case "$*" in
       *addPullRequestReviewThreadReply*)
         for a in "$@"; do case "$a" in id=*) printf '%s' "${a#id=}" >"$STUB/reply-thread" ;; body=*) printf '%s' "${a#body=}" >"$STUB/reply-body" ;; esac; done
-        echo '{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"c1"}}}}' ;;
+        echo '{"data":{"addPullRequestReviewThreadReply":{"comment":{"url":"https://github.com/own/rep/pull/12#discussion_r7"}}}}' ;;
       *reviewThreads*) cat "$STUB/threads.json" ;;
       *) exit 1 ;;
     esac ;;
@@ -159,7 +160,7 @@ rm -f "$gd/tdd-team/reply.md" "$gd/tdd-team/reply.md.link"
 
 printf 'Fixed in abc1234: average returns 0 for an empty list, test added.\n' >"$gd/tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply in a thread: exit' 0 $?
-expect_eq 'reply in a thread: says where' 'PR #12: replied to R1-1 in its thread' "$(out)"
+expect_eq 'reply in a thread: says where, with the link' 'PR #12: replied to R1-1 in its thread: https://github.com/own/rep/pull/12#discussion_r7' "$(out)"
 expect_eq 'reply in a thread: the right thread' 'PRRT_a' "$(cat "$STUB/reply-thread")"
 expect_eq 'reply in a thread: tagged body' '**[reply R1-1]** Fixed in abc1234: average returns 0 for an empty list, test added.' "$(cat "$STUB/reply-body")"
 if [ -e "$gd/tdd-team/reply.md" ]; then ko 'reply: file removed once posted'; else ok; fi
@@ -168,7 +169,7 @@ if calls | grep -q resolveReviewThread; then ko 'reply: never resolves'; else ok
 printf 'Added the [] case in def5678.\n' >"$gd/tdd-team/reply.md"
 reset; tr reply 12 R1-3; expect_eq 'reply, body-only item: exit' 0 $?
 expect_eq 'reply, body-only item: a PR comment' '**[reply R1-3]** Added the [] case in def5678.' "$(cat "$STUB/comment")"
-expect_eq 'reply, body-only item: says where' 'PR #12: replied to R1-3 as a PR comment' "$(out)"
+expect_eq 'reply, body-only item: says where, with the link' 'PR #12: replied to R1-3 as a PR comment: https://github.com/own/rep/pull/12#issuecomment-9' "$(out)"
 
 printf 'x\n' >"$gd/tdd-team/reply.md"
 reset; tr reply 12 R1-4; expect_eq 'reply, resolved item: refused' 1 $?
