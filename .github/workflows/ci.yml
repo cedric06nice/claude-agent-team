@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -x plugins/tdd-team/scripts/*.sh plugins/tdd-team/bin/* tests/*.sh actions/*/*.sh
+      - run: shellcheck -x plugins/*/scripts/*.sh plugins/*/bin/* plugins/reviewer-team/lib/*.sh tests/*.sh actions/*/*.sh
 
   hook-tests:
     strategy:
@@ -37,6 +37,12 @@ jobs:
       - run: ${{ matrix.shell }} tests/release-action.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/run-log.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-report.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/reviewer-guard.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/review-gh.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/review-workspace.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/review-run.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/review-report.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/reviewer-run-log.test.sh ${{ matrix.shell }}
 
   plugin-validate:
     runs-on: ubuntu-latest
@@ -47,3 +53,4 @@ jobs:
           node-version: 22
       - run: npx -y @anthropic-ai/claude-code plugin validate .
       - run: npx -y @anthropic-ai/claude-code plugin validate plugins/tdd-team
+      - run: npx -y @anthropic-ai/claude-code plugin validate plugins/reviewer-team
