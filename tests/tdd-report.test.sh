@@ -66,11 +66,11 @@ No events logged for this branch yet.' "$(cat "$tmp/out")"
 # sess-a starts on main (analyst, branch-preparer), then works on feat/9-filter.
 # An earlier run of the same session on another branch must not leak in.
 st sess-a 900 implementer old1 feat/8-other
-sp sess-a 950 implementer old1 feat/8-other done
+sp sess-a 950 implementer old1 feat/8-other 'done'
 st sess-a 1000 requirements-analyst ra main true
 st sess-a 1000 branch-preparer bp main true
-sp sess-a 1030 branch-preparer bp feat/9-filter done
-sp sess-a 1090 requirements-analyst ra feat/9-filter done
+sp sess-a 1030 branch-preparer bp feat/9-filter 'done'
+sp sess-a 1090 requirements-analyst ra feat/9-filter 'done'
 st sess-a 1100 verifier v1 feat/9-filter
 sp sess-a 1160 verifier v1 feat/9-filter failed
 rf sess-a 1170 implementer feat/9-filter 'tests belong to test-writer: test/a.test.ts'
@@ -80,13 +80,13 @@ st sess-a 1200 verifier v2 feat/9-filter
 echo 'garbage line' >>"$runs/sess-a/events.jsonl"
 # the session expired; a resumed session carries on with the same branch
 st sess-b 2000 verifier v3 feat/9-filter
-sp sess-b 2125 verifier v3 feat/9-filter done
+sp sess-b 2125 verifier v3 feat/9-filter 'done'
 st sess-b 2200 test-reviewer tr feat/9-filter
-sp sess-b 2230 test-reviewer tr feat/9-filter done
+sp sess-b 2230 test-reviewer tr feat/9-filter 'done'
 st sess-b 2300 refactorer rr feat/9-filter
 # another session working on main only, never on this branch: excluded
 st sess-c 1500 requirements-analyst zz main true
-sp sess-c 1600 requirements-analyst zz main done true
+sp sess-c 1600 requirements-analyst zz main 'done' true
 
 # transcripts: chunks of one message repeat its id; the last chunk carries the final usage
 { msg m1 claude-sonnet-5-5 10 1000 0 5; msg m1 claude-sonnet-5-5 10 1000 0 50; msg m2 claude-sonnet-5-5 2 0 1000 30; echo 'not json'; } >"$tx/ra.jsonl"
@@ -135,7 +135,7 @@ if grep -qF 'requirements-analyst' "$tmp/out"; then ko '--branch: later base eve
 # number and time formats
 rm -rf "$runs"; git -C "$proj" switch -q -c feat/10-big
 st s 0 implementer big feat/10-big
-sp s 3725 implementer big feat/10-big done
+sp s 3725 implementer big feat/10-big 'done'
 msg g1 claude-opus-5-5 1234567 0 999 1000 >"$tx/big.jsonl"
 rep; if grep -qF '| implementer | 1 | claude-opus-5-5 | 1h 02m | 1.23M | 999 | 1.0k | done 1 |' "$tmp/out"; then ok; else ko "formats: hours and millions ($(cat "$tmp/out"))"; fi
 if grep -qF -- '- Agents: 1 runs over 1h 02m' "$tmp/out"; then ok; else ko 'formats: summary wall time'; fi
@@ -145,7 +145,7 @@ if grep -qF 'Not counted' "$tmp/out"; then ko 'formats: no footnote when everyth
 
 # two models in one role are both listed
 st s 4000 implementer big2 feat/10-big
-sp s 4010 implementer big2 feat/10-big done
+sp s 4010 implementer big2 feat/10-big 'done'
 msg h1 claude-sonnet-5-5 1 0 0 1 >"$tx/big2.jsonl"
 rep; if grep -qF '| implementer | 2 | claude-opus-5-5, claude-sonnet-5-5 |' "$tmp/out"; then ok; else ko "two models listed ($(cat "$tmp/out"))"; fi
 

@@ -98,10 +98,10 @@ if [ -s "$proj/.git/tdd-team/report.md" ]; then ok; else ko 'stop: report.md reg
 if grep -qF 'feat/7-thing' "$proj/.git/tdd-team/report.md" 2>/dev/null; then ok; else ko 'stop: report is for the current branch'; fi
 
 # hand-back taken from the transcript when the hook payload has none
-transcript "$tmp/t-tool.jsonl" tool done
+transcript "$tmp/t-tool.jsonl" tool 'done'
 stop tdd-team:implementer a2 '' "$tmp/t-tool.jsonl"; expect_quiet 'stop via tool hand-back: quiet' $?
-expect_eq 'stop: status from the SubagentHandback tool call' done "$(last .status)"
-expect_eq 'stop: tool hand-back saved' "$(handback done)" "$(cat "$runs/$SID/a2.handback")"
+expect_eq 'stop: status from the SubagentHandback tool call' 'done' "$(last .status)"
+expect_eq 'stop: tool hand-back saved' "$(handback 'done')" "$(cat "$runs/$SID/a2.handback")"
 transcript "$tmp/t-text.jsonl" text blocked
 stop tdd-team:merge-guard a3 '' "$tmp/t-text.jsonl"; expect_quiet 'stop via text: quiet' $?
 expect_eq 'stop: status from the last text reply' blocked "$(last .status)"
@@ -110,7 +110,7 @@ expect_eq 'stop: no hand-back → unknown' unknown "$(last .status)"
 stop tdd-team:committer a5 'no block here' "$tmp/missing.jsonl"
 expect_eq 'stop: message without STATUS → unknown' unknown "$(last .status)"
 stop tdd-team:committer a6 "$(printf 'x\nSTATUS: Done\n')" "$tmp/missing.jsonl"
-expect_eq 'stop: status is lower-cased' done "$(last .status)"
+expect_eq 'stop: status is lower-cased' 'done' "$(last .status)"
 
 # --- refusals logged by the guard ----------------------------------------------------
 pre=$(jq -cn --arg s "$SID" --arg d "$proj" '{session_id:$s,cwd:$d,hook_event_name:"PreToolUse",agent_id:"a7",agent_type:"tdd-team:implementer",tool_name:"Write",tool_input:{file_path:"test/x.test.ts"}}')
@@ -161,7 +161,7 @@ git -C "$proj" switch -q feat/7-thing
 chmod a-w "$runs/$SID" "$runs/$SID/events.jsonl"
 n=$(lines)
 start tdd-team:verifier w1; expect_quiet 'unwritable log: quiet' $?
-stop tdd-team:verifier w1 "$(handback done)" "$tmp/none.jsonl"; expect_quiet 'unwritable log, stop: quiet' $?
+stop tdd-team:verifier w1 "$(handback 'done')" "$tmp/none.jsonl"; expect_quiet 'unwritable log, stop: quiet' $?
 chmod u+w "$runs/$SID" "$runs/$SID/events.jsonl"
 expect_eq 'unwritable log: nothing appended' "$n" "$(lines)"
 
