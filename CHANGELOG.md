@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.7.0] - 2026-12-13
+
+### Added
+
+- **verify:** Mutation-test the changed files
+
 ## [1.6.0] - 2026-12-12
 
 ### Added

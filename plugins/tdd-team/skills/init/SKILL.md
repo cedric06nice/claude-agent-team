@@ -22,6 +22,7 @@ Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was g
 - **"no vX.Y.Z tag yet"**: tell me the team needs one and suggest the command; never create or push a tag yourself.
 - **"CI releases: … Left for you"**: copy those numbered steps to me word for word, with the commands as printed. Never run `gh secret`, `gh api` or any other command that changes GitHub settings, even if I seem to agree: I run them myself.
 - **"… settings.local.json is not valid JSON"**: show me the error from `jq . .claude/settings.local.json` and the block init printed; fix the file only on my yes, then rerun.
+- **"mutation testing: add the tool with …"** / **"install muter …"**: relay the command; never install it yourself. A kept `paths.json` without `commands.mutation`: show me the template's `mutation` line and add it only on my yes. Leave `mutation_min` unset (report-only) until a few runs show real scores.
 - **Sandbox block written or updated**: tell me the Bash sandbox is on for this repository from the next session (`/sandbox` shows it). For a SwiftPM package (no `.xcodeproj`), add `--disable-sandbox` after `swift build` / `swift test` in `paths.json`: SwiftPM's own sandbox cannot run inside Claude Code's.
 - **"kept your .github/workflows/…"**: show me the diff with the template (`${CLAUDE_PLUGIN_ROOT}/templates/project/github/workflows/<file>`) and rerun with `--force` only on my yes.
 

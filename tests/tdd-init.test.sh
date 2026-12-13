@@ -351,6 +351,7 @@ sb 'sandbox: on, no way out' '.sandbox.enabled == true and .sandbox.allowUnsandb
 sb 'sandbox: gh can verify TLS' '.sandbox.enableWeakerNetworkIsolation == true'
 sb 'sandbox: typescript hosts' '.sandbox.network.allowedDomains | index("registry.npmjs.org") and index("github.com") and index("api.github.com")'
 sb 'sandbox: bun cache writable' '.sandbox.filesystem.allowWrite | index("~/.bun/install/cache")'
+sb 'sandbox: typescript lets Stryker bind its local port' '.sandbox.network.allowLocalBinding == true'
 sb 'sandbox: typescript excludes nothing' '.sandbox | has("excludedCommands") | not'
 sb 'sandbox: no user-only keys' '.sandbox.network | has("strictAllowlist") | not'
 if git -C "$proj" check-ignore -q .claude/settings.local.json; then ok; else ko 'sandbox: settings.local.json is ignored by git'; fi
@@ -383,7 +384,8 @@ run; expect_code 'sandbox: symlinked settings refused' 1 $?
 expect_same 'sandbox: symlink target untouched' '{}' "$(cat "$tmp/elsewhere.json")"
 
 fresh; touch "$proj/pubspec.yaml"
-run; sb 'sandbox: flutter hosts and cache' '(.sandbox.network.allowedDomains | index("pub.dev") and index("storage.googleapis.com")) and (.sandbox.filesystem.allowWrite | index("~/.pub-cache"))'
+run; sb 'sandbox: flutter binds no local port' '.sandbox.network | has("allowLocalBinding") | not'
+sb 'sandbox: flutter hosts and cache' '(.sandbox.network.allowedDomains | index("pub.dev") and index("storage.googleapis.com")) and (.sandbox.filesystem.allowWrite | index("~/.pub-cache"))'
 
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$stub:$PATH" run; expect_code 'sandbox swift: succeeds' 0 $?
@@ -391,7 +393,37 @@ sb 'sandbox swift: xcodebuild test and build run outside' '.sandbox.excludedComm
 sb 'sandbox swift: per-user temp and cache writable' "(.sandbox.filesystem.allowWrite | index(\"$tmp/vt/T\") and index(\"$tmp/vt/C\"))"
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
-sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 2 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
+sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 3 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
+
+# --- mutation testing ---------------------------------------------------------------------
+fresh; echo '{}' >"$proj/package.json"
+run; expect_code 'mutation ts: succeeds' 0 $?
+if jq -e '.commands.mutation | startswith("bunx stryker run")' "$proj/.claude/paths.json" >/dev/null 2>&1; then ok; else ko 'mutation ts: paths.json has the mutation command'; fi
+if jq -e '.testRunner == "command" and .commandRunner.command == "bun test"' "$proj/stryker.config.json" >/dev/null 2>&1; then ok; else ko "mutation ts: stryker.config.json runs bun test ($(cat "$proj/stryker.config.json" 2>/dev/null))"; fi
+expect_out 'mutation ts: says it wrote the config' 'wrote stryker.config.json'
+expect_out 'mutation ts: tool missing, says how to add it' 'bun add -d @stryker-mutator/core'
+run; expect_out 'mutation ts: rerun keeps the config' 'stryker.config.json unchanged'
+
+fresh; echo '{"devDependencies": {"@stryker-mutator/core": "^9.0.0"}}' >"$proj/package.json"
+echo '{"testRunner": "vitest"}' >"$proj/stryker.config.json"
+run; expect_same 'mutation ts: own config kept' '{"testRunner": "vitest"}' "$(cat "$proj/stryker.config.json")"
+expect_out 'mutation ts: own config, says so' 'kept your stryker.config.json'
+if grep -qF 'bun add -d @stryker-mutator/core' "$tmp/out"; then ko 'mutation ts: tool present, no install hint'; else ok; fi
+
+fresh; echo '{}' >"$proj/package.json"; ln -s "$tmp/elsewhere.json" "$proj/stryker.config.json"
+run; expect_code 'mutation ts: symlinked config refused' 1 $?
+
+fresh; touch "$proj/pubspec.yaml"
+run; expect_out 'mutation flutter: says how to add the tool' 'dart pub add dev:mutation_test'
+if jq -e '.commands.mutation | startswith("dart run mutation_test")' "$proj/.claude/paths.json" >/dev/null 2>&1; then ok; else ko 'mutation flutter: paths.json has the mutation command'; fi
+expect_absent 'mutation flutter: no stryker config' "$proj/stryker.config.json"
+fresh; touch "$proj/pubspec.yaml"; printf '%s\n' 'dev_dependencies:' '  mutation_test: ^1.0.0' >"$proj/pubspec.yaml"
+run; if grep -qF 'dart pub add dev:mutation_test' "$tmp/out"; then ko 'mutation flutter: tool present, no hint'; else ok; fi
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+PATH="$nostub:$PATH" run; expect_out 'mutation swift: says how to add the tool' 'muter'
+sb 'mutation swift: muter runs outside the sandbox (it calls xcodebuild test)' '.sandbox.excludedCommands | index("muter run *")'
+if jq -e '.commands.mutation | startswith("muter run")' "$proj/.claude/paths.json" >/dev/null 2>&1; then ok; else ko 'mutation swift: paths.json has the mutation command'; fi
 
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

@@ -21,6 +21,7 @@ Tests mirror the same tree under the test root. Shared fakes and builders live i
 
 ## Coverage
 Minimum: 75% (see `coverage_min`). Never lower it.
+Mutation testing (`commands.mutation`) runs on the changed source files; `mutation_min`, once set, is a gate that is never lowered either.
 
 ## Versioning (facts for the application-versioning skill)
 <!-- Keep only your stack -->

@@ -46,11 +46,15 @@ claude-agent-team/
 | 2 | RED | test-writer × 3 (domain ‖ data ‖ presentation) |
 | 2b | Test review | test-reviewer (gaps → test-writer) |
 | 3 | GREEN | implementer × 3 (domain ‖ data ‖ presentation) |
-| 4 | Verify | verifier |
+| 4 | Verify | verifier (tests, lint, coverage, then mutation testing on the changed files; survivors → test-writer when `mutation_min` is set) |
 | 5 | Review | code-reviewer ‖ architecture-guard ‖ security-reviewer ‖ comment-cleaner |
 | 6 | Refactor + docs | refactorer → verifier → doc-writer |
 | 7 | Integrate | committer → merge-guard → version-manager |
 | 8 | Ship | **you approve** → git-publisher (push branch + PR) |
+
+## Mutation testing
+
+`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init never installs the tool: it prints the command (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`).
 
 ## Releases
 
@@ -72,7 +76,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, test for test-reviewer and verifier) |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, test for test-reviewer, and for the verifier test, coverage, lint, format_check and mutation) |
 
 Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. The main session and other agents are not affected.
 
@@ -84,7 +88,7 @@ The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Se
 tests/guard.test.sh            # 400+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
-tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci, sandbox block
+tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci, sandbox block, mutation config and hints
 tests/tdd-release.test.sh      # version, build and files per stack, --pending-tag, --check-title
 tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
 tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, or with the sandbox off
