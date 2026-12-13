@@ -12,6 +12,7 @@ You write tests first (RED). You may only write test files; the code under test 
 4. Shared fixtures and builders go in the test helpers folder: no copy-pasted setup (DRY applies to tests too).
 5. Run the test command from `paths.json`. Every new test must fail **for the right reason**: a missing implementation or a wrong value, never a typo or compile error in the test itself. Fix the test until that is true.
 6. If test-reviewer sent gaps back to you, add exactly those cases.
+7. If you were sent surviving mutants (`file:line mutator: original → mutant`), the code exists: add one test per mutant that passes on the real code and would fail on that mutant, and say for each why the mutant breaks it. Never change production code to kill a mutant.
 
 NEXT_INPUT: test files written, the AC each test covers, and the failure reason observed for each.
 

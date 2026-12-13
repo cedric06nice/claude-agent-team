@@ -450,7 +450,7 @@ case "$role" in
     is_exact format_check && allow ;;
 
   verifier)
-    is_cmd test coverage coverage_report lint && allow
+    is_cmd test coverage coverage_report lint mutation && allow
     is_exact format_check && allow ;;
 
   committer|version-manager|merge-guard)

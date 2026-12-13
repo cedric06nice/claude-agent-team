@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "command",
+  "commandRunner": { "command": "bun test" },
+  "coverageAnalysis": "off",
+  "reporters": ["clear-text"],
+  "tsconfigFile": ""
+}

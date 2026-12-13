@@ -14,6 +14,7 @@
     "lint": "bunx tsc --noEmit",
     "format": "bunx biome format --write src test",
     "format_check": "bunx biome check src test",
-    "deps_add": "bun add"
+    "deps_add": "bun add",
+    "mutation": "bunx stryker run --mutate"
   }
 }

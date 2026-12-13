@@ -13,6 +13,7 @@
     "coverage_report": "xcrun xccov view --report --only-targets",
     "lint": "swiftlint lint --strict",
     "format": "swift format --in-place --recursive MyApp MyAppTests",
-    "format_check": "swift format lint --strict --recursive MyApp MyAppTests"
+    "format_check": "swift format lint --strict --recursive MyApp MyAppTests",
+    "mutation": "muter run --files-to-mutate"
   }
 }

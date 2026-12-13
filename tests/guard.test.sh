@@ -279,6 +279,14 @@ deny  verifier 'bunx biome format --write src test'
 deny  verifier 'bunx biome check src test --write'
 deny  verifier 'bun add x'
 deny_write verifier src/a.ts
+# mutation testing: the verifier runs paths.json → commands.mutation on the changed source files
+allow verifier 'bunx stryker run --mutate src/a.ts'
+allow verifier 'bunx stryker run --mutate src/a.ts,src/b.ts'
+deny  verifier 'bunx stryker run --mutate src/a.ts; rm -rf src'
+deny  verifier 'bunx stryker init'
+for r in test-writer test-reviewer implementer refactorer committer; do
+  deny $r 'bunx stryker run --mutate src/a.ts'
+done
 
 # --- doc-writer --------------------------------------------------------------------
 allow_write doc-writer README.md

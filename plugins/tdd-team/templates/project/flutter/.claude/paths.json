@@ -14,6 +14,7 @@
     "lint": "flutter analyze",
     "format": "dart format lib test",
     "format_check": "dart format --output=none --set-exit-if-changed lib test",
-    "deps_add": "flutter pub add"
+    "deps_add": "flutter pub add",
+    "mutation": "dart run mutation_test"
   }
 }

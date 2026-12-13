@@ -159,14 +159,16 @@ fi
 # out. The block goes in the local settings file because its paths are per machine, kept out of git.
 # Merged into what is there: other keys stay, lists gain the team's entries, the switches are set.
 sandbox_want() {
-  local hosts='[]' writes='[]' excl='[]' v d
+  local hosts='[]' writes='[]' excl='[]' bind=false v d
   case "$stack" in
-    typescript) hosts='["registry.npmjs.org"]'; writes='["~/.bun/install/cache"]' ;;
+    typescript)   # Stryker's workers report to a logging server on a local port
+      hosts='["registry.npmjs.org"]'; writes='["~/.bun/install/cache"]'; bind=true ;;
     flutter) hosts='["pub.dev", "storage.googleapis.com"]'; writes='["~/.pub-cache"]' ;;
     swift)
-      # xcodebuild cannot run sandboxed (xctest needs a pseudo-terminal), so test and build run outside;
-      # the guard keeps them to the bare paths.json commands. xccov and SwiftPM write the per-user dirs.
-      excl='["xcodebuild test *", "xcodebuild build *"]'
+      # xcodebuild cannot run sandboxed (xctest needs a pseudo-terminal), so test and build run outside,
+      # and so does muter, which runs xcodebuild test per mutant; the guard keeps them to the bare
+      # paths.json commands. xccov and SwiftPM write the per-user dirs.
+      excl='["xcodebuild test *", "xcodebuild build *", "muter run *"]'
       for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
         d=$(getconf "$v" 2>/dev/null) || continue
         d=$(cd "$d" 2>/dev/null && pwd -P) || continue
@@ -174,9 +176,9 @@ sandbox_want() {
       done ;;
   esac
   # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
-  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" '{sandbox: (
+  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" '{sandbox: (
     {enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, enableWeakerNetworkIsolation: true,
-     network: {allowedDomains: (["github.com", "api.github.com"] + $h)}}
+     network: ({allowedDomains: (["github.com", "api.github.com"] + $h)} + (if $b then {allowLocalBinding: true} else {} end))}
     + (if $w == [] then {} else {filesystem: {allowWrite: $w}} end)
     + (if $x == [] then {} else {excludedCommands: $x} end))}'
 }
@@ -209,6 +211,33 @@ if [ -f "$local_cfg" ] && ! git check-ignore -q "$local_cfg" 2>/dev/null; then
   printf '%s\n' "$local_cfg" >>"$exclude" || die "cannot write $exclude"
   say "added $local_cfg to $exclude: its paths are for this machine only, never commit it"
 fi
+
+# --- mutation testing ----------------------------------------------------------------
+# paths.json → commands.mutation runs on the branch's changed source files (verifier). Init only
+# writes the tool's config where the template needs one and says how to add the tool: never installs.
+case "$stack" in
+  typescript)
+    # Stryker's command runner on bun test; "tsconfigFile": "" skips its tsconfig rewrite, which
+    # needs the TypeScript JS API (missing in TypeScript 7)
+    sc=stryker.config.json
+    [ -L "$sc" ] && die "refusing to write through a symlink: $sc"
+    if [ ! -f "$sc" ]; then
+      cp "$tpl/typescript/$sc" "$sc" || die "cannot write $sc"
+      say "wrote $sc (mutation testing with Stryker on bun test)"
+    elif cmp -s "$sc" "$tpl/typescript/$sc"; then
+      say "$sc unchanged"
+    else
+      say "kept your $sc"
+    fi
+    grep -qF '"@stryker-mutator/core"' package.json 2>/dev/null \
+      || say "mutation testing: add the tool with: bun add -d @stryker-mutator/core" ;;
+  flutter)
+    grep -qE '^[[:space:]]+mutation_test:' pubspec.yaml 2>/dev/null \
+      || say "mutation testing: add the tool with: dart pub add dev:mutation_test" ;;
+  swift)
+    command -v muter >/dev/null 2>&1 \
+      || say "mutation testing: install muter (brew install muter-mutation-testing/formulae/muter), then run muter init once" ;;
+esac
 
 # --- CLAUDE.md ---------------------------------------------------------------------
 case "$stack" in

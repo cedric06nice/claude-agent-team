@@ -18,6 +18,7 @@ Run independent agents **in parallel** (several Agent calls in one turn). Pass e
 3. **Test review** — `test-reviewer`. Gaps → back to the relevant `test-writer`(s), then review again. Max 2 rounds, then ask the user.
 4. **GREEN** — `implementer` × 3 in parallel, one per layer, only once tests are approved.
 5. **Verify** — `verifier`. Failures → the implementer of the failing layer (or test-writer if the verifier shows a test bug), then verify again. Max 3 rounds, then ask the user.
+   **5b. Mutation** — when the verifier reports surviving mutants and `paths.json` sets `mutation_min` and the score is below it: send the survivors to the `test-writer` of their layer, who adds tests that fail on each mutant and pass on the real code, then `test-reviewer`, then verify again. Same 3-round limit. Without `mutation_min` survivors never loop: list them in step 11.
 6. **Review** — `code-reviewer` ‖ `architecture-guard` ‖ `security-reviewer` ‖ `comment-cleaner` in parallel, all read-only.
    Triage: accept every `must`; accept `should` unless it conflicts with the design; drop `nit` unless trivial. Findings in test files → `test-writer`; all others → `refactorer`.
 7. **Refactor** — `refactorer` (and `test-writer` for test findings), then `verifier` again. Max 2 loops.
@@ -25,7 +26,7 @@ Run independent agents **in parallel** (several Agent calls in one turn). Pass e
 9. **Commit** — `committer`.
 10. **Integrate** — `merge-guard`, then `verifier` if the branch was rebased or merged, then `version-manager` (with `"release": "ci"` it only predicts the version: no 🔖 commit on the branch, CI opens a release PR after the merge).
     Conflicts reported by merge-guard: route test files to `test-writer`, source to `implementer`, docs to `doc-writer`, then repeat steps 5–10. The same conflict twice → ask the user.
-11. **Approval** — show the user: branch, commits, version and build (release "ci": "this PR releases as X.Y.Z"), release notes, coverage, review findings accepted/dropped, and the PR title and body. Ask: "Push <branch> and open the PR?"
+11. **Approval** — show the user: branch, commits, version and build (release "ci": "this PR releases as X.Y.Z"), release notes, coverage, the mutation score and surviving mutants (when reported), review findings accepted/dropped, and the PR title and body. Ask: "Push <branch> and open the PR?"
 12. **Publish** — only after an explicit yes in this session: `git-publisher`. Report the PR URL.
 
 **Re-sync:** if the user says main moved, or the push is rejected, run step 10 again, then 11–12.
