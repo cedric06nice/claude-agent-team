@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# review-report — the report of one reviewer-team run, from the run log scripts/run-log.sh keeps.
+#
+#   review-report                   the newest run, on stdout
+#   review-report --session ID      another run
+#   review-report --out FILE        write it to FILE instead
+#
+# Verdicts come from <git dir>/reviewer-team/verdicts.jsonl (written by review-gh verdict): those
+# set between this run's first event and the next run's. Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2016  # $names inside single quotes are jq variables
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: review-report [--session ID] [--out FILE]"
+die() { echo "review-report: $*" >&2; exit "${2:-1}"; }
+
+session="" out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session) [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9_-]+$ ]] || die "$usage" 2; session=$2; shift ;;
+    --out) [ $# -ge 2 ] && [ -n "$2" ] || die "$usage" 2; out=$2; shift ;;
+    *) die "$usage" 2 ;;
+  esac
+  shift
+done
+command -v jq >/dev/null 2>&1 || die "jq is required"
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+runs="$gitdir/reviewer-team/runs"
+
+# every session with its first event time, oldest first
+starts=$(for f in "$runs"/*/events.jsonl; do
+  [ -f "$f" ] || continue
+  jq -Rr 'fromjson? | [.session, .t] | @tsv' "$f" 2>/dev/null | sort -t "$(printf '\t')" -k2,2n | head -1
+done | sort -t "$(printf '\t')" -k2,2n)
+[ -n "$starts" ] || die "no reviewer-team runs logged yet"
+[ -n "$session" ] || session=$(tail -1 <<<"$starts" | cut -f1)
+[ -f "$runs/$session/events.jsonl" ] || die "no run $session"
+from=$(awk -F '\t' -v s="$session" '$1 == s { print $2 }' <<<"$starts")
+until=$(awk -F '\t' -v f="$from" '$2 > f { print $2; exit }' <<<"$starts")
+
+report=$(jq -Rnr --arg s "$session" --argjson from "${from:-0}" --argjson until "${until:-0}" \
+  --slurpfile v <(jq -Rc 'fromjson? // empty' "$gitdir/reviewer-team/verdicts.jsonl" 2>/dev/null) '
+  [inputs | fromjson? // empty] as $ev
+  | [$v[] | select(.t >= $from and ($until == 0 or .t < $until))] as $verdicts
+  | ($ev | map(select(.event == "start")) | group_by(.role)) as $byrole
+  | def stops($r): [$ev[] | select(.event == "stop" and .role == $r)];
+  "# Review run \($s)\n",
+  "From \($ev[0].ts) to \(($ev | last).ts).\n",
+  "## Verdicts\n",
+  (if ($verdicts | length) == 0 then "No verdicts posted in this run.\n"
+   else "| PR | Head | Verdict | Note | At |\n| --- | --- | --- | --- | --- |",
+        ($verdicts | sort_by(.pr) | .[] | "| #\(.pr) | \(.sha[0:7]) | \(.state) | \(.description) | \(.ts) |"), ""
+   end),
+  "## Agents\n",
+  "| Role | Runs | Done | Failed or blocked | Unfinished | Refusals |\n| --- | --- | --- | --- | --- | --- |",
+  ($byrole[] | .[0].role as $r | length as $runs | stops($r) as $st
+   | ([$st[] | select(.status == "done")] | length) as $done
+   | ([$st[] | select(.status == "failed" or .status == "blocked")] | length) as $bad
+   | ([$ev[] | select(.event == "refusal" and .role == $r)] | length) as $ref
+   | "| \($r) | \($runs) | \($done) | \($bad) | \([$runs - ($st | length), 0] | max) | \($ref) |"),
+  "",
+  "## Refusals\n",
+  ([$ev[] | select(.event == "refusal")] | if length == 0 then "No refusals."
+   else .[] | "- \(.role): \(.reason)" end)
+  ' <"$runs/$session/events.jsonl") || die "cannot read the run log"
+
+if [ -n "$out" ]; then printf '%s\n' "$report" >"$out" || die "cannot write $out"; else printf '%s\n' "$report"; fi

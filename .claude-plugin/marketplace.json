@@ -7,6 +7,11 @@
       "name": "tdd-team",
       "source": "./plugins/tdd-team",
       "description": "Orchestrated TDD agent team: Clean Architecture by feature, separate test and code agents, least-privilege guard hook, derived versioning."
+    },
+    {
+      "name": "reviewer-team",
+      "source": "./plugins/reviewer-team",
+      "description": "Reviews every open PR: validates it on the exact head sha with the project's own gates, posts questions and corrections for the tdd-team, and marks it ready to merge when nothing is open."
     }
   ]
 }
