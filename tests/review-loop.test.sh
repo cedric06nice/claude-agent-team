@@ -14,7 +14,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-loop-test.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home" REVIEW_LOOP_NOTIFY=0
+export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home" REVIEW_LOOP_NOTIFY=0 REVIEW_LOOP_SETTLE=0
 unset REVIEWER_TEAM_LOOP REVIEW_LOOP_PERMISSION_MODE
 mkdir -p "$HOME"
 
@@ -35,6 +35,9 @@ case "$*" in
   *"contents/.claude/reviewer.json?ref=main") [ -f "$STUB/reviewer.json" ] || { echo "HTTP 404" >&2; exit 1; }; cat "$STUB/reviewer.json" ;;
   "pr list "*) cat "$STUB/prs.json" ;;
   "pr view "*" --json headRefOid --jq .headRefOid") cat "$STUB/head-$3" 2>/dev/null ;;
+  "pr view "*" --json mergeStateStatus --jq .mergeStateStatus") cat "$STUB/state-$3" 2>/dev/null || echo CLEAN ;;
+  "pr update-branch "*) [ -e "$STUB/update-fail" ] && { echo "merge conflict" >&2; exit 1; }
+                        echo CLEAN >"$STUB/state-$3"; echo "$(cat "$STUB/head-$3")u" >"$STUB/head-$3" ;;
   *) echo "stub gh: unexpected: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -55,6 +58,10 @@ while [ $# -gt 0 ]; do
 done
 printf '%s|%s|%s|%s%s\n' "$agent" "$prompt" "$mode" "${REVIEWER_TEAM_LOOP:-}" "" >>"$STUB/claude-calls"
 echo "session output for $prompt"
+if [ "$agent" = reviewer-team:review-lead ] && [ -e "$STUB/merge-once" ]; then
+  rm -f "$STUB/merge-once"
+  echo '{"pr":22,"by":"loop"}' >>"$(git rev-parse --absolute-git-dir)/reviewer-team/merges.jsonl"
+fi
 case "$prompt" in
   *"PR #"*)
     n=${prompt##*#}
@@ -177,6 +184,40 @@ addr; pr_ 12 feat/1-x reviewer:changes; touch "$STUB/claude-fail"
 loop run "$proj"; expect_eq 'a failed session: exit 1' 1 $?
 expect_eq 'a failed session: the pass goes on' 1 "$(count 'PR #12')"
 has 'a failed session: exit code reported' 'exit 3' "$report"
+
+# --- a clean PR left behind its base is brought up to date -------------------------------------------
+addr; pr_ 22 fix/19-x ready-to-merge; echo BEHIND >"$STUB/state-22"
+pr_ 23 feat/2-x ready-to-merge                                  # clean: left alone
+pr_ 24 feat/3-x ready-to-merge hold; echo BEHIND >"$STUB/state-24"
+pr_ 25 release/next ready-to-merge; echo BEHIND >"$STUB/state-25"
+pr_ 26 feat/4-x reviewer:changes; echo BEHIND >"$STUB/state-26"  # not ready: the orchestrator's
+loop run "$proj"; expect_eq 'behind: exit' 0 $?
+expect_eq 'behind: only the ready, eligible, behind PR is updated' 'pr update-branch 22' "$(grep '^pr update-branch' "$STUB/gh-calls")"
+has 'behind: reported' '#22: behind its base, branch updated' "$report"
+expect_eq 'behind: reviewed again after the update' 2 "$(count review-lead)"
+expect_eq 'behind: counted for the day' 1 "$(grep -c '^22$' "$work/loop/addressed-$(date +%Y-%m-%d)")"
+addr; pr_ 22 fix/19-x ready-to-merge; echo BEHIND >"$STUB/state-22"; touch "$STUB/update-fail"
+loop run "$proj"; expect_eq 'update refused: exit 1' 1 $?
+has 'update refused: reported' 'update refused: merge conflict' "$report"
+expect_eq 'update refused: no second review' 1 "$(count review-lead)"
+addr; pr_ 22 fix/19-x ready-to-merge; echo BEHIND >"$STUB/state-22"
+mkdir -p "$work/loop"; printf '22\n22\n22\n' >"$work/loop/addressed-$(date +%Y-%m-%d)"
+loop run "$proj"; expect_eq 'update cap: none' '' "$(grep '^pr update-branch' "$STUB/gh-calls")"
+has 'update cap: reported' 'updated 3 times today' "$report"
+fresh; pr_ 22 fix/19-x ready-to-merge; echo BEHIND >"$STUB/state-22"
+loop run "$proj"; expect_eq 'review mode: no update' '' "$(grep '^pr update-branch' "$STUB/gh-calls")"
+addr; pr_ 22 fix/19-x ready-to-merge; echo BEHIND >"$STUB/state-22"
+loop run --dry-run "$proj"; has 'dry run: says it would update' 'would run: gh pr update-branch 22' "$tmp/out"
+expect_eq 'dry run: no update' '' "$(grep '^pr update-branch' "$STUB/gh-calls")"
+
+# --- a merge brings one more review round, for the release PR CI opens --------------------------------
+fresh; touch "$STUB/merge-once"; loop run "$proj"; expect_eq 'merge, review mode: exit' 0 $?
+expect_eq 'merge, review mode: reviewed again' 2 "$(count review-lead)"
+has 'merge: reported' 'merged this round: reviewing again for the release PR' "$report"
+addr; touch "$STUB/merge-once"; loop run "$proj"
+expect_eq 'merge, address mode: reviewed again' 2 "$(count review-lead)"
+fresh; mkdir -p "$work"; echo '{"pr":1}' >"$work/merges.jsonl"; loop run "$proj"
+expect_eq 'an old merge does not count' 1 "$(count review-lead)"
 
 # --- dry run, several repositories ------------------------------------------------------------------
 addr; pr_ 12 feat/1-x reviewer:changes

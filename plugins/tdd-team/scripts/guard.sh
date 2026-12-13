@@ -122,6 +122,19 @@ if [ "$tool" != Bash ]; then
   [ -n "$pd" ] || deny "cannot resolve $d"
   [ "$pd" = "${proot}${d#"$root"}" ] || deny "write through a symlink: $rel"
 
+  # work never lands on the default branch: a step that lost its branch (a switch that did not happen,
+  # a session resumed after someone switched back) is stopped before it writes
+  case "$role" in
+    test-writer|implementer|refactorer|doc-writer|version-manager)
+      if [ -n "$gitdir" ]; then
+        wdef=$(in_git symbolic-ref --short refs/remotes/origin/HEAD || true)
+        wdef=${wdef#origin/}; wdef=${wdef:-main}
+        wcur=$(in_git branch --show-current || true)
+        [ -n "$wcur" ] || deny "HEAD is detached: switch to the work branch before writing $rel"
+        [ "$wcur" != "$wdef" ] || deny "on the default branch $wdef: switch to the work branch before writing $rel"
+      fi ;;
+  esac
+
   case "$role" in
     test-writer)
       matches "$rel" test || deny "test-writer writes test files only (paths.json → test): $rel" ;;
@@ -585,6 +598,8 @@ case "$role" in
           [ "$role" = committer ] && FLAGS[${#FLAGS[@]}]=--amend
           need 2
           [ "$(npos)" -eq 0 ] || deny "git commit of selected paths is not allowed: stage with git add"
+          [ -n "$cur" ] || deny "HEAD is detached: commit on the work branch"
+          [ "$cur" != "$def" ] || deny "on the default branch $def: commit on the work branch"
           has -m --message -am -m?* --message=* || has --no-edit || deny "git commit needs -m <message>"
           if has -m --message -am -m?* --message=*; then commit_msg; check_msg "$MSG"; fi
           if has --amend; then   # only to fix an approved message, before the first push

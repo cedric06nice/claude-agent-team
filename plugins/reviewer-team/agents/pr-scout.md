@@ -14,7 +14,7 @@ Commands: `review-gh prs`, `review-gh pr <n>`, `review-gh threads <n>`, `review-
 3. Mark `release/next` PRs `release`: they are validated and commented on, never more.
 4. `review-merge mode`: `auto` when the repository lets reviewer-team merge in this run (a scheduled run also needs `"loop_merge": "auto"`), `ready` when its owner merges.
 
-NEXT_INPUT: `merge: auto|ready` on the first line, then one line per PR: `#<n> <headRefOid> <headRefName> due|release|skip (<reason>)`, then the round of each due PR's last reviewer-team review (from `<!-- reviewer-team:v1 {"round":N…} -->` in its reviews, 0 if none).
+Your reply always ends with the hand-back block below, all four lines, `STATUS:` first, even when the list is long: the lead and the run log read only that block, and a reply without `STATUS:` counts as unfinished. NEXT_INPUT: `merge: auto|ready` on the first line, then one line per PR: `#<n> <headRefOid> <headRefName> due|release|skip (<reason>)`, then the round of each due PR's last reviewer-team review (from `<!-- reviewer-team:v1 {"round":N…} -->` in its reviews, 0 if none).
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`.
