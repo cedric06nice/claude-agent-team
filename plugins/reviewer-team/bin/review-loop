@@ -21,7 +21,8 @@
 #      says is BEHIND its base gets `gh pr update-branch N`, so a clean PR left behind by another
 #      merge is validated again and can merge, instead of being refused every night. Counts toward
 #      the same 3 a day.
-#   3. Back to 1 while step 2 pushed something.
+#   3. Back to 1 while step 2 pushed something, or step 1 merged a PR (after REVIEW_LOOP_SETTLE
+#      seconds, default 90, so the release PR CI opens after a merge gets its verdict in this pass).
 # A repository is skipped when <git dir>/reviewer-team/STOP exists or another pass holds its lock.
 # Step 2 needs a clean working tree and puts your branch back afterwards; a tree left dirty stops
 # the pass for that repository. Each pass appends to <git dir>/reviewer-team/loop/report.md, with the
@@ -191,6 +192,7 @@ ready() {
 merge_state() { gh pr view "$1" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null; }
 head_of() { gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null; }
 tried_today() { local c; c=$(grep -Fxc "$1" "$counts" 2>/dev/null); echo "${c:-0}"; }
+merged_count() { local c; c=$(wc -l <"$work/merges.jsonl" 2>/dev/null | tr -d ' '); echo "${c:-0}"; }
 dirty() { [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; }
 
 one_repo() {
@@ -219,10 +221,18 @@ one_repo() {
 
   round=1
   while [ "$round" -le "$max_rounds" ]; do
+    before=$(merged_count)
     session "r$round-review" reviewer-team:review-lead "Scheduled run: Review open PRs" || rc=1
-    [ "$mode" = address ] || break
-    if dirty; then say "no address step: the working tree has uncommitted changes"; break; fi
     pushed=0
+    # a merge makes CI open or rebuild the release PR: give it a moment, then review again so the
+    # release PR gets its verdict in this pass rather than the next
+    if [ "$(merged_count)" -gt "$before" ]; then
+      say "merged this round: reviewing again for the release PR"
+      [ "$dry" = 1 ] || sleep "${REVIEW_LOOP_SETTLE:-90}"
+      pushed=1
+    fi
+    if [ "$mode" != address ]; then [ "$pushed" = 1 ] || break; round=$((round + 1)); continue; fi
+    if dirty; then say "no address step: the working tree has uncommitted changes"; [ "$pushed" = 1 ] || break; round=$((round + 1)); continue; fi
     for n in $(due); do
       case "$skip" in *" $n "*) continue ;; esac
       if [ "$(tried_today "$n")" -ge "$max_per_day" ]; then say "#$n: addressed $max_per_day times today, left for you"; skip="$skip$n "; continue; fi
