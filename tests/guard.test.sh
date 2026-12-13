@@ -285,12 +285,17 @@ deny  verifier 'bunx biome check src test --write'
 deny  verifier 'bun add x'
 deny_write verifier src/a.ts
 # mutation testing: the verifier runs paths.json → commands.mutation on the changed source files
-allow verifier 'bunx stryker run --mutate src/a.ts'
-allow verifier 'bunx stryker run --mutate src/a.ts,src/b.ts'
-deny  verifier 'bunx stryker run --mutate src/a.ts; rm -rf src'
-deny  verifier 'bunx stryker init'
+# pinned to @stryker-mutator/core: a bare `bunx stryker` without it installed fetches the dead stryker 0.x
+mut='bunx --package @stryker-mutator/core stryker'
+allow verifier "$mut run --mutate src/a.ts"
+allow verifier "$mut run --mutate src/a.ts,src/b.ts"
+allow verifier "$mut run --mutate src/features/temperature/domain/average.ts"
+deny  verifier "$mut run --mutate src/a.ts; rm -rf src"
+deny  verifier "$mut init"
+deny  verifier 'bunx stryker run --mutate src/a.ts'
+deny  verifier 'bunx --package stryker stryker run --mutate src/a.ts'
 for r in test-writer test-reviewer implementer refactorer committer; do
-  deny $r 'bunx stryker run --mutate src/a.ts'
+  deny $r "$mut run --mutate src/a.ts"
 done
 
 # --- doc-writer --------------------------------------------------------------------
