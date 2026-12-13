@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.11.1] - 2026-12-13
+
+### Fixed
+
+- **init:** Open the 1Password signing socket
+
 ## [1.11.0] - 2026-12-13
 
 ### Added
