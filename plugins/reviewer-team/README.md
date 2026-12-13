@@ -63,7 +63,39 @@ Off by default: a clean PR gets `ready-to-merge` and you merge it. To let review
 - GitHub says mergeable and clean, every check green, CI included;
 - no change to `.github/`, `.claude/`, `CODEOWNERS`, `guard.sh` or a `protected` path, at most 400 changed lines, at most 3 merges a day.
 
-The lead still asks you first: "Post these reviews and merge #12?". Merges are logged in `<git dir>/reviewer-team/merges.jsonl`. Release PRs are validated and marked ready, never merged: merging one is the release.
+The lead still asks you first: "Post these reviews and merge #12?", except in a scheduled run with `"loop_merge": "auto"` (Scheduled loop). Merges are logged in `<git dir>/reviewer-team/merges.jsonl`. Release PRs are validated and marked ready, never merged: merging one is the release.
+
+## Scheduled loop
+
+`review-loop` runs reviewer-team on its own from launchd on your Mac, over the local clones you name:
+
+```sh
+review-loop install --at 02:00 ~/Developer/my-app ~/Developer/other-app   # add --at again for more runs a day
+review-loop status
+review-loop run --dry-run ~/Developer/my-app                             # what a pass would start
+review-loop uninstall
+```
+
+`review-loop` is on the PATH inside Claude Code sessions; from a terminal, call it from the plugin's `bin` folder. Install copies the script to `~/Library/Application Support/reviewer-team/`, so run `install` again after a plugin update. The output goes to `~/Library/Logs/reviewer-team/loop.log`, and each repository gets `<git dir>/reviewer-team/loop/report.md` plus every session's full output next to it. The Mac must be awake: launchd runs a missed time when it wakes.
+
+Each pass, per repository, at most 3 rounds:
+
+1. `claude -p --agent reviewer-team:review-lead "Scheduled run: Review open PRs"`. It posts without asking. It merges only with a second opt-in (below).
+2. With `"loop": "address"`: for each open tdd-team PR labelled `reviewer:changes` or `reviewer:questions` (no `hold`, `needs-cedric`, draft, fork or `release/next`), `claude -p --agent tdd-team:orchestrator "Scheduled run: Address review on PR #N"`. It pushes the PR branch and posts its replies without asking, and stops without pushing wherever it would otherwise ask you. At most 3 a day per PR; a PR it pushed nothing to is not tried again in that pass. It needs a clean working tree and puts your branch back afterwards.
+3. Back to 1 while step 2 pushed something.
+
+Opt in per repository in `.claude/reviewer.json` on the default branch, through a PR:
+
+```json
+{"merge": "auto", "loop": "address", "loop_merge": "auto"}
+```
+
+| Key | Values | Effect in a scheduled run |
+|---|---|---|
+| `loop` | `review` (default), `address` | `address` lets the loop push fixes and replies to PR branches |
+| `loop_merge` | `off` (default), `auto` | with `"merge": "auto"`, lets the loop merge with nobody at the keyboard |
+
+Without `"loop_merge": "auto"`, `review-merge mode` says `ready` and `review-merge N` refuses whenever `REVIEWER_TEAM_LOOP` is set (the loop sets it), so a clean PR waits for you. With it, every rail in Merging still holds, the 3-a-day cap included, and the merge is logged with `"by": "loop"`. `touch <git dir>/reviewer-team/STOP` skips the repository entirely. Sessions run with `--permission-mode acceptEdits` (`REVIEW_LOOP_PERMISSION_MODE` to change it): a tool that would ask for permission is refused, and the report shows it.
 
 ## Known limits
 
