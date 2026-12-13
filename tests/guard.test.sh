@@ -455,6 +455,59 @@ deny $p 'git push origin main'
 deny $p 'git push -u origin main'
 deny $m 'git commit --amend -m "🎉 chore: init again (coverage: 0.00%)"'   # default branch
 
+# --- search: on native builds an agent that has Bash gets no Glob or Grep tool, so it searches with
+# find, grep and ls; agents without Bash keep Glob and Grep and get no shell -----------------------
+ln -s "$tmp" "$proj/test/out"
+for r in requirements-analyst branch-preparer test-writer test-reviewer implementer verifier refactorer \
+         committer merge-guard version-manager git-publisher; do
+  allow $r 'find src'
+  allow $r "grep -rn 'export const' src"
+  allow $r 'ls -la'
+  deny  $r 'find src -delete'
+done
+for r in orchestrator architect code-reviewer architecture-guard security-reviewer comment-cleaner doc-writer; do
+  deny $r 'find src'
+  deny $r 'grep -rn foo src'
+  deny $r 'ls'
+done
+q=test-reviewer
+for c in 'find' 'find .' "find src test -name '*.ts'" "find . -type f -name '*.test.ts' -not -path './node_modules/*'" \
+         'find src -maxdepth 2 -type d' "find . -iname 'readme*' -print" 'find src -mindepth 1 -empty' \
+         "find . -path './.git' -prune -o -type f -print" "find src -newer package.json" "find $proj/src" \
+         "find . '(' -name '*.ts' -o -name '*.tsx' ')'" 'find test/link'; do
+  allow $q "$c"
+done
+for c in 'find src -exec rm {} +' 'find src -execdir cat x' 'find src -ok rm' 'find src -okdir rm' 'find src -delete' \
+         'find src -fprint /tmp/x' 'find src -fprint0 x' 'find src -fprintf x %p' 'find src -fls x' \
+         'find -L src' 'find -H src' 'find src -follow' 'find /etc' 'find ..' 'find ../other' 'find src/../..' \
+         "find $tmp" 'find test/out' 'find ~' 'find src -name' 'find src -bogus' 'find src -newer ../x'; do
+  deny $q "$c"
+done
+for c in 'grep -rn foo src' 'grep -rniw foo .' "grep -rl 'a = 1' src test" 'grep -c foo src/a.ts' 'grep -E "a|b" src/a.ts' \
+         "grep -rn --include='*.ts' foo src" "grep -rn --exclude-dir=node_modules foo ." 'grep -rn -e foo -e bar src' \
+         'grep -rn -A 3 foo src' 'grep -rn -m 5 foo src' 'grep -rnF foo src' 'grep -rLv foo src' 'grep -rn foo' \
+         'grep -rn -- -foo src' "grep -rn foo $proj/src"; do
+  allow $q "$c"
+done
+for c in 'grep -R foo src' 'grep -rn foo /etc' 'grep -rn foo ..' "grep -rn foo $tmp" 'grep -rn foo test/out' \
+         'grep -f /etc/passwd src' 'grep --file=x src' 'grep -rn --bogus foo src' 'grep -rnz foo src' 'grep -rn foo ~' \
+         'grep -rn -e foo ../x' 'grep'; do
+  deny $q "$c"
+done
+# file symlinks are followed: inside the project they are fine, out of it (or in a loop) they are not
+ln -s "$tmp/outside.txt" "$proj/test/escape.ts"
+ln -s loop1.ts "$proj/test/loop2.ts"; ln -s loop2.ts "$proj/test/loop1.ts"
+allow $q 'grep -n a test/evil.test.ts'
+deny  $q 'grep -n a test/escape.ts'
+deny  $q 'grep -n a test/loop1.ts'
+deny  $q 'find src -maxdepth'
+deny  $q 'grep -rn -e'
+allow $q 'grep -rn -- foo src'
+deny  $q 'grep -rn -- foo ../x'
+deny  $q 'grep -rn --'
+for c in 'ls' 'ls src' 'ls -la src test' 'ls -1' 'ls -R src' "ls $proj"; do allow $q "$c"; done
+for c in 'ls /' 'ls ..' "ls $tmp" 'ls test/out' 'ls -la ~' 'ls --bogus' 'ls src/../..'; do deny $q "$c"; done
+
 # --- refusals land in the run log; logging never changes a decision ------------------
 git -C "$proj" switch -q feat/1-thing
 refusal_payload() {   # refusal_payload SESSION COMMAND
