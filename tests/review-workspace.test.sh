@@ -96,6 +96,11 @@ expect_eq 'prepare: your branch untouched' feat/9-mine "$(git -C "$proj" branch 
 expect_eq 'prepare: your files untouched' '?? notes.txt' "$(git -C "$proj" status --porcelain)"
 expect_eq 'prepare: tags fetched for release checks' v1.0.0 "$(git -C "$ws/wt" describe --tags --abbrev=0 2>/dev/null)"
 expect_eq 'prepare: nothing written to .git/worktrees' '' "$(ls -A "$gitdir/worktrees")"
+# the sandbox refuses any .git/hooks and .git/config, nested ones too: the checkout's repository
+# lives in pr-N/repo, and wt/.git is only a pointer file
+if [ -f "$ws/wt/.git" ] && [ -d "$ws/repo" ]; then ok; else ko 'prepare: repository in pr-N/repo, wt/.git a pointer file'; fi
+expect_eq 'prepare: no hooks copied' '' "$(find "$ws" -name hooks 2>/dev/null)"
+expect_eq 'prepare: no .git/config written' '' "$(find "$ws" -path '*/.git/config' 2>/dev/null)"
 expect_eq "prepare: the checkout sees origin's base" "$(git -C "$proj" rev-parse origin/main)" "$(git -C "$ws/wt" rev-parse --verify --quiet origin/main 2>/dev/null)"
 expect_eq 'prepare: the base...head range works in the checkout' 2 "$(git -C "$ws/wt" rev-list --count origin/main.."$sha" 2>/dev/null)"
 expect_eq 'prepare: the checkout is clean' '' "$(git -C "$ws/wt" status --porcelain 2>/dev/null)"
@@ -131,7 +136,7 @@ git -C "$proj" remote set-url origin "$tmp/origin.git"
 rw list; expect_eq 'list: exit' 0 $?
 case "$(out)" in *"#3 ${sha:0:7} worktree"*) ok ;; *) ko "list: shows PR 3: $(out)" ;; esac
 rw remove 3; expect_eq 'remove: exit' 0 $?
-if [ -e "$ws/wt" ]; then ko 'remove: worktree gone'; else ok; fi
+if [ -e "$ws/wt" ] || [ -e "$ws/repo" ]; then ko 'remove: checkout and its repository gone'; else ok; fi
 expect_eq 'remove: no worktree registered' 1 "$(git -C "$proj" worktree list | grep -c .)"
 if [ -f "$ws/pr.json" ] && [ -f "$ws/diff.patch" ]; then ok; else ko 'remove: keeps the review files'; fi
 rw list; case "$(out)" in *"#3 ${sha:0:7} no worktree"*) ok ;; *) ko "list after remove: $(out)" ;; esac
