@@ -126,6 +126,7 @@ pre=$(jq -cn --arg s "$SID" --arg d "$proj" '{session_id:$s,cwd:$d,hook_event_na
 hookrun "$proj" "$pre" refusal pr-scout 'command not allowed for pr-scout: rm x'; expect_quiet 'refusal: quiet' $?
 expect_eq 'refusal: event' refusal "$(last .event)"
 expect_eq 'refusal: role as the guard names it' pr-scout "$(last .role)"
+expect_eq 'refusal: the refused path' test/x.test.ts "$(last .input)"
 expect_eq 'refusal: tool' Write "$(last .tool)"
 expect_eq 'refusal: reason' 'command not allowed for pr-scout: rm x' "$(last .reason)"
 expect_eq 'refusal: agent id' a7 "$(last .agent_id)"

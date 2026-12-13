@@ -3,6 +3,16 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.12.1] - 2026-12-13
+
+### Fixed
+
+- **validator:** Always end with the hand-back block
+- **review-workspace:** Move what the sandbox keeps to trash
+- **reviewer-team:** Take finding lines from the file
+- **run-log:** Log the refused command or path
+- **templates:** Pin the Stryker package for bunx
+
 ## [1.12.0] - 2026-12-13
 
 ### Added

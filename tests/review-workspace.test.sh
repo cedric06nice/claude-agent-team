@@ -142,5 +142,25 @@ if [ -f "$ws/pr.json" ] && [ -f "$ws/diff.patch" ]; then ok; else ko 'remove: ke
 rw list; case "$(out)" in *"#3 ${sha:0:7} no worktree"*) ok ;; *) ko "list after remove: $(out)" ;; esac
 rw remove 3; expect_eq 'remove twice: fine' 0 $?
 
+# the Bash sandbox refuses to delete some files (an IDE folder a dependency ships, such as
+# node_modules/tunnel/.idea): remove moves the checkout aside instead of failing, and empties the
+# trash on a later run that may delete them; a read-only folder stands in for the sandbox here
+rw prepare 3 "$sha"; expect_eq 'protected: prepare again' 0 $?
+mkdir -p "$ws/wt/node_modules/tunnel/.idea" && echo x >"$ws/wt/node_modules/tunnel/.idea/vcs.xml"
+chmod 555 "$ws/wt/node_modules/tunnel/.idea"
+rw remove 3; expect_eq 'protected: remove still succeeds' 0 $?
+if [ -e "$ws/wt" ] || [ -e "$ws/repo" ]; then ko 'protected: checkout moved out of the workspace'; else ok; fi
+case "$(out)" in *"node_modules/tunnel/.idea/vcs.xml"*trash*) ok ;; *) ko "protected: names the file it could not delete and the trash: $(out)" ;; esac
+left=$(find "$gitdir/reviewer-team/trash" -name vcs.xml 2>/dev/null | grep -c .)
+expect_eq 'protected: the file waits in the trash' 1 "$left"
+find "$gitdir/reviewer-team/trash" -type d -exec chmod 755 {} + 2>/dev/null
+rw list; expect_eq 'protected: list empties the trash when it can' 0 "$(find "$gitdir/reviewer-team/trash" -mindepth 1 2>/dev/null | grep -c .)"
+# a checkout that cannot even be moved: a clear failure naming the file
+rw prepare 3 "$sha"
+mkdir -p "$ws/wt/locked" && echo x >"$ws/wt/locked/f" && chmod 555 "$ws/wt/locked" && chmod 555 "$ws"
+rw remove 3; expect_eq 'unmovable: fails' 1 $?
+case "$(err)" in *"cannot remove"*"wt/locked/f"*) ok ;; *) ko "unmovable: names the file: $(err)" ;; esac
+chmod 755 "$ws" "$ws/wt/locked"; rw remove 3
+
 echo "review-workspace tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

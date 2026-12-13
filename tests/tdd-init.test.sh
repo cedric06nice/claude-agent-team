@@ -448,7 +448,7 @@ expect_out 'signing 1Password, agent not running: says so' 'agent socket is miss
 # --- mutation testing ---------------------------------------------------------------------
 fresh; echo '{}' >"$proj/package.json"
 run; expect_code 'mutation ts: succeeds' 0 $?
-if jq -e '.commands.mutation | startswith("bunx stryker run")' "$proj/.claude/paths.json" >/dev/null 2>&1; then ok; else ko 'mutation ts: paths.json has the mutation command'; fi
+if jq -e '.commands.mutation | startswith("bunx --package @stryker-mutator/core stryker run")' "$proj/.claude/paths.json" >/dev/null 2>&1; then ok; else ko 'mutation ts: paths.json has the mutation command'; fi
 if jq -e '.testRunner == "command" and .commandRunner.command == "bun test"' "$proj/stryker.config.json" >/dev/null 2>&1; then ok; else ko "mutation ts: stryker.config.json runs bun test ($(cat "$proj/stryker.config.json" 2>/dev/null))"; fi
 expect_out 'mutation ts: says it wrote the config' 'wrote stryker.config.json'
 expect_out 'mutation ts: tool missing, says how to add it' 'bun add -d @stryker-mutator/core'

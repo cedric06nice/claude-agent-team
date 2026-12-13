@@ -15,7 +15,7 @@ Commands, in this order, one call each, no retries: `review-run <n> install`, `r
 - Never suggest lowering a threshold or skipping a test.
 - The checkout lives under `.git`, where the Bash sandbox renames symlinks (for example `node_modules/.bin/<tool>` becomes `.<tool>.claude-sandbox-quarantine-<hex>`). That is expected and not a finding, so do not pass Claude Code's notice about it on: judge the gates by their exit codes. Only when a gate fails because such a link is missing, report it as a blocker naming the link.
 
-STATUS `done` only if every gate passes. NEXT_INPUT: `COVERAGE: XX.XX%` (claimed YY.YY%), `MUTATION: XX.XX%` with surviving mutants as `file:line mutator: original → mutant`, `VERSION: X.Y.Z` (claimed), `TITLE: ok|<error>`, then each failure with file, test name and the shortest useful excerpt.
+Your reply always ends with the hand-back block below, all four lines, `STATUS:` first, whatever notes or discrepancies you report before it: the lead and the run log read only that block. STATUS `done` only if every gate passes. NEXT_INPUT: `COVERAGE: XX.XX%` (claimed YY.YY%), `MUTATION: XX.XX%` with surviving mutants as `file:line mutator: original → mutant`, `VERSION: X.Y.Z` (claimed), `TITLE: ok|<error>`, then each failure with file, test name and the shortest useful excerpt.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`.

@@ -19,7 +19,7 @@ Do not flag: style the linter enforces, naming taste, anything the validator alr
 ## Findings
 One line each, most important first, at most 10:
 `[must|should|nit] [correction|question] path:line — problem → concrete fix (or the question)`
-`path:line` is a line on the new side of `diff.patch` when there is one; otherwise the closest line in the file. A `question` is only for intent the code and the PR cannot answer. No finding → say `no findings`.
+`line` is the line number in the file itself, `<workspace>/wt/<path>`: Read it there and take the number Read shows, never a line count of `diff.patch`, and never a closing `}` or `},`: the line of the statement the finding is about. Prefer a line the PR changed; otherwise the closest line in the file. A `question` is only for intent the code and the PR cannot answer. No finding → say `no findings`.
 
 ## Hand back
 End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
