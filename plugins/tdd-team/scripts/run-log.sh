@@ -70,8 +70,11 @@ case "$kind" in
         | if .type == "tool_use" and .name == "SubagentHandback" then .input.message
           elif .type == "text" then .text else empty end | tostring | @json' "$transcript" 2>/dev/null | tail -1 | jq -r .)
     fi
+    # STATUS: done|blocked|failed ends its line, maybe in bold or after a sentence ("… STATUS: done.");
+    # the last one wins, and the template line "done | blocked | failed" never counts
     status=$(jq -rn --arg m "$handback" \
-      '[$m | splits("\n") | capture("^\\s*STATUS:\\s*(?<s>[A-Za-z]+)").s] | last // "unknown" | ascii_downcase')
+      '[$m | splits("\n") | capture("(^|[^A-Za-z0-9_])[*_`]*STATUS[*_`]*:[*_`\\s]*(?<s>done|blocked|failed)[*_`]*[.!]?\\s*$"; "i").s]
+       | last // "unknown" | ascii_downcase')
     line=$(jq -c --arg status "$status" --arg transcript "$transcript" \
       '. + {status: $status, transcript: $transcript}' <<<"$line")
     [ -n "$handback" ] && [ -n "$agent_id" ] && printf '%s\n' "$handback" 2>/dev/null >"$dir/$agent_id.handback" ;;
