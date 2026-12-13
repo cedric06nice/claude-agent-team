@@ -413,7 +413,7 @@ inside() {   # inside PATH : PATH, and every symlink on the way to it, stays in 
   p=${p%/}; [ -n "$p" ] || return 1
   [ "$p" = "$root" ] || [[ $p == "$root/"* ]] || return 1
   while [ -L "$p" ] && [ ! -d "$p" ]; do   # a file symlink: follow it, at most 8 links
-    n=$((n + 1)); [ $n -le 8 ] || return 1
+    n=$((n + 1)); [ "$n" -le 8 ] || return 1
     t=$(readlink "$p") || return 1
     [[ $t == /* ]] || t="${p%/*}/$t"
     p=$t
@@ -426,18 +426,18 @@ inside() {   # inside PATH : PATH, and every symlink on the way to it, stays in 
 }
 search_find() {
   local i=1 n=${#W[@]} a
-  while [ $i -lt $n ] && [ "${W[$i]}" = -P ]; do i=$((i + 1)); done
-  while [ $i -lt $n ]; do   # start paths come before the expression
+  while [ "$i" -lt "$n" ] && [ "${W[$i]}" = -P ]; do i=$((i + 1)); done
+  while [ "$i" -lt "$n" ]; do   # start paths come before the expression
     a=${W[$i]}
     case "$a" in -*|'('|')'|'!') break ;; esac
     inside "$a" || deny "find stays inside the project: $a"
     i=$((i + 1))
   done
-  while [ $i -lt $n ]; do
+  while [ "$i" -lt "$n" ]; do
     a=${W[$i]}; i=$((i + 1))
     case "$a" in
       -name|-iname|-path|-ipath|-wholename|-iwholename|-type|-maxdepth|-mindepth|-size|-mtime|-mmin|-regex|-iregex|-newer)
-        [ $i -lt $n ] || deny "find: $a needs a value"
+        [ "$i" -lt "$n" ] || deny "find: $a needs a value"
         [ "$a" = -newer ] && { inside "${W[$i]}" || deny "find stays inside the project: ${W[$i]}"; }
         i=$((i + 1)) ;;
       -not|-o|-or|-a|-and|-print|-print0|-prune|-empty|-depth|'('|')'|'!') ;;
@@ -448,12 +448,12 @@ search_find() {
 }
 search_grep() {
   local i=1 n=${#W[@]} a pat=0
-  while [ $i -lt $n ]; do
+  while [ "$i" -lt "$n" ]; do
     a=${W[$i]}; i=$((i + 1))
     if [ "$a" = -- ]; then break; fi
     case "$a" in
       -e|-m|-A|-B|-C)
-        [ $i -lt $n ] || deny "grep: $a needs a value"
+        [ "$i" -lt "$n" ] || deny "grep: $a needs a value"
         [ "$a" = -e ] && pat=1
         i=$((i + 1)); continue ;;
       -[mABC][0-9]*|--include=*|--exclude=*|--exclude-dir=*|--max-count=*|--context=*|--color|--color=*|\
@@ -464,20 +464,20 @@ search_grep() {
         continue ;;
     esac
     # the pattern, unless -e gave it, then the paths
-    if [ $pat = 0 ]; then pat=1; continue; fi
+    if [ "$pat" = 0 ]; then pat=1; continue; fi
     inside "$a" || deny "grep stays inside the project: $a"
   done
-  while [ $i -lt $n ]; do
+  while [ "$i" -lt "$n" ]; do
     a=${W[$i]}; i=$((i + 1))
-    if [ $pat = 0 ]; then pat=1; continue; fi
+    if [ "$pat" = 0 ]; then pat=1; continue; fi
     inside "$a" || deny "grep stays inside the project: $a"
   done
-  [ $pat = 1 ] || deny "grep needs a pattern"
+  [ "$pat" = 1 ] || deny "grep needs a pattern"
   allow
 }
 search_ls() {
   local i=1 a
-  while [ $i -lt ${#W[@]} ]; do
+  while [ "$i" -lt "${#W[@]}" ]; do
     a=${W[$i]}; i=$((i + 1))
     case "$a" in
       -?*) [[ $a == --* || $a == *[!-lahRtrSdpFA1G]* ]] && deny "ls: option not allowed: $a" ;;
