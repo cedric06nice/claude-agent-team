@@ -241,7 +241,22 @@ expect_has 'ci: title checkout on Node 24' "$(wf tdd-pr-title.yml)" 'actions/che
 expect_out 'ci: token command' 'gh secret set TDD_RELEASE_TOKEN --repo someone/shop'
 expect_out 'ci: token permissions' 'Pull requests: Read and write'
 expect_out 'ci: action access command' 'repos/cedric06nice/claude-agent-team/actions/permissions/access -f access_level=user'
-expect_out 'ci: branch protection command' 'repos/someone/shop/branches/trunk/protection'
+expect_out 'ci: ruleset command' 'gh api -X POST repos/someone/shop/rulesets --input -'
+# every JSON block printed between <<'JSON' and JSON parses
+rulesets=$(awk '/<<.JSON.$/ { on = 1; b = ""; next } on && /^ *JSON$/ { on = 0; print b; next } on { b = b $0 }' "$tmp/out" | jq -sc .)
+expect_same 'ci: two rulesets, valid JSON' 2 "$(jq length <<<"$rulesets")"
+expect_same 'ci: tdd-team ruleset on the default branch' '["~DEFAULT_BRANCH"]' "$(jq -c '.[0].conditions.ref_name.include' <<<"$rulesets")"
+expect_same 'ci: PRs only, squash only, no approvals' '0 ["squash"]' \
+  "$(jq -r '.[0].rules[] | select(.type == "pull_request") | "\(.parameters.required_approving_review_count) \(.parameters.allowed_merge_methods | tojson)"' <<<"$rulesets")"
+expect_same 'ci: no force-push, no deletion' 'deletion non_fast_forward' "$(jq -r '[.[0].rules[].type | select(. == "deletion" or . == "non_fast_forward")] | join(" ")' <<<"$rulesets")"
+expect_same 'ci: the title check, branch up to date' 'title true' \
+  "$(jq -r '.[0].rules[] | select(.type == "required_status_checks") | "\(.parameters.required_status_checks[0].context) \(.parameters.strict_required_status_checks_policy)"' <<<"$rulesets")"
+expect_same 'ci: admins may bypass' 'RepositoryRole 5' "$(jq -r '.[0].bypass_actors[0] | "\(.actor_type) \(.actor_id)"' <<<"$rulesets")"
+expect_same 'ci: reviewer-team ruleset requires its verdict' 'reviewer-team/verdict' \
+  "$(jq -r '.[1].rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' <<<"$rulesets")"
+expect_out 'ci: how to list the CI check names' 'gh api repos/someone/shop/commits/trunk/check-runs'
+expect_out 'ci: reviewer-team merge is opt-in' '{"merge": "auto"}'
+expect_lacks 'ci: no classic branch protection' "$(cat "$tmp/out")" 'branches/trunk/protection'
 expect_out 'ci: says it changes no settings' 'changes no GitHub settings'
 expect_out 'ci: says what to commit' 'Commit .claude/paths.json and .github/workflows'
 run; expect_code 'ci rerun without the flag: keeps ci' 0 $?
