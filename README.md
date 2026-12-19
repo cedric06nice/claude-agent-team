@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace (`cedric06nice-tools`) with two plugins:
 
-- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 19 least-privilege agents.
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 20 least-privilege agents.
 - **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). Details: [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 The setup guide below goes from a bare Mac to a repository where the tdd-team opens PRs, CI cuts releases, and reviewer-team reviews (and optionally merges) every night. Steps 1 to 3 are needed once per Mac; steps 4 to 9 once per repository. Every command is meant to be copied as is, after setting the variables in step 4.
@@ -352,6 +352,7 @@ cd "$DIR" && tdd                         # = claude --agent tdd-team:orchestrato
 
 - `42` or `Issue #42`: issue → branch → TDD → reviews → run report → **your yes** → push + PR.
 - `Address review on PR #12`: works reviewer-team's corrections and questions, then after your yes pushes and replies.
+- `What's been found?` / `Work the next found item`: lists, or picks up, problems earlier runs recorded but did not fix.
 - `Resume issue #42`: continues a run whose session ended (or use `claude --resume`).
 - Run report of any branch: `"$TDD/bin/tdd-report" --branch feat/my-branch` (also at `.git/tdd-team/report.md`).
 - `/tdd-team:fix-build`: manual build-fix loop in a plain session.
@@ -380,8 +381,9 @@ claude-agent-team/
 │   └── pr-title/                        composite action behind tdd-pr-title.yml (squash-title tier)
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json
-│   ├── agents/                          orchestrator + 19 agents
+│   ├── agents/                          orchestrator + 20 agents
 │   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
+│   ├── bin/tdd-issue                    files found problems as issues, or private security advisories on public repos
 │   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
 │   ├── bin/tdd-release                  computes and writes the next release (CI; --dry-run for agents)
 │   ├── bin/tdd-report                   the run report: time, tokens, loops and refusals per role
@@ -430,7 +432,11 @@ claude-agent-team/
 | 5 | Review | code-reviewer ‖ architecture-guard ‖ security-reviewer ‖ comment-cleaner |
 | 6 | Refactor + docs | refactorer → verifier → doc-writer |
 | 7 | Integrate | committer → merge-guard → version-manager |
-| 8 | Ship | **you approve** (with the run report) → git-publisher (push branch + PR) |
+| 8 | Ship | **you approve** (with the run report and the found items) → issue-filer (found items) → git-publisher (push branch + PR) |
+
+## Found items
+
+Problems the run sees but does not fix are recorded instead of lost or fixed out of scope: reviewers report problems that predate the change as `[found]`, and the orchestrator adds `should` findings it dropped, mutants that survive without a `mutation_min` gate, questions you postponed and loop limits you stopped at. At approval it lists them; after your yes `issue-filer` files each through `bin/tdd-issue`: a GitHub issue labelled `tdd-team:found` and `tdd-team:<kind>` (`bug`, `debt`, `test`, `docs`, `question`), with a hidden `<!-- tdd-team:found v1 {...} -->` block (kind, fingerprint, files) that tools can read back. The same item is never filed twice, and one closed as *not planned* is not filed again. A security problem is fixed on the branch when it is in the change's own lines; one that predates it becomes a **draft private security advisory** when the repository is public (it needs an admin or security-manager gh login, and is never downgraded to a public issue: a refusal stops and tells you), or an issue labelled `security` when the repository is private. The PR body links the filed issues and never names an advisory. At the start of each run the analyst runs `tdd-issue list` and the orchestrator asks whether related found items should be fixed on the same branch (`Closes #31`).
 
 ## Mutation testing
 
@@ -459,8 +465,9 @@ Two modes, set by `release` in `.claude/paths.json`:
 | version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, coverage, `tdd-changelog [--check]`, `tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test |
+| issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `tdd-issue list`, `tdd-issue file <kind> [<severity>]` |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, test for test-reviewer, and for the verifier test, coverage, lint, format_check and mutation) |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `tdd-issue list` for the analyst, test for test-reviewer, and for the verifier test, coverage, lint, format_check and mutation) |
 
 Every agent that has Bash may also search: on native macOS and Linux builds Claude Code gives such an agent no Glob or Grep tool (it searches with `find` and `grep`, run as embedded bfs and ugrep), so the guard allows read-only `find`, `grep` and `ls` inside the project. `find` takes only tests such as `-name`, `-path`, `-type` and `-maxdepth` (never `-exec`, `-ok`, `-delete`, `-fprint`, `-L`); `grep` takes the usual read flags but not `-R`, `-f` or `-z`; any path, and any symlink on the way to it, must stay in the project. Agents without Bash (architect, the four reviewers, doc-writer, the orchestrator) keep the Glob and Grep tools and get no shell.
 
@@ -480,6 +487,7 @@ tests/release-action.test.sh   # the release workflow script against a local ori
 tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, or with the sandbox off
 tests/run-log.test.sh          # run log lines, hand-back capture, never blocks or prints
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
+tests/tdd-issue.test.sh        # found items: issues, dedupe, private advisories on public repos
 ```
 
 

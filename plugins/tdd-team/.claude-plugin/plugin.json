@@ -2,7 +2,7 @@
   "name": "tdd-team",
   "displayName": "TDD Team",
   "version": "1.14.0",
-  "description": "An orchestrator plus 19 least-privilege agents that take a GitHub issue from branch to PR with strict TDD, reviews, and derived semantic versioning.",
+  "description": "An orchestrator plus 20 least-privilege agents that take a GitHub issue from branch to PR with strict TDD, reviews, and derived semantic versioning.",
   "author": { "name": "Cedric", "url": "https://github.com/cedric06nice" },
   "repository": "https://github.com/cedric06nice/claude-agent-team",
   "license": "MIT",

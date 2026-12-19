@@ -28,7 +28,7 @@ role=${agent##*:}
 case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
-  committer|merge-guard|version-manager|git-publisher|review-reader|review-replier) ;;
+  committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer) ;;
   *) exit 0 ;;
 esac
 
@@ -88,6 +88,9 @@ body_file=""
 # review-replier's answer to one review item, posted by tdd-review reply, which then removes it
 reply_file=""
 [ -n "$gitdir" ] && reply_file="$gitdir/tdd-team/reply.md"
+# issue-filer's found item, filed by tdd-issue file, which then removes it
+issue_file=""
+[ -n "$gitdir" ] && issue_file="$gitdir/tdd-team/issue.md"
 
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
@@ -104,6 +107,10 @@ if [ "$tool" != Bash ]; then
   if [ "$role" = review-replier ]; then
     [ -n "$reply_file" ] && [ "$fp" = "$reply_file" ] && [ ! -L "$fp" ] && allow
     deny "review-replier writes only the reply file: $reply_file"
+  fi
+  if [ "$role" = issue-filer ]; then
+    [ -n "$issue_file" ] && [ "$fp" = "$issue_file" ] && [ ! -L "$fp" ] && allow
+    deny "issue-filer writes only the issue file: $issue_file"
   fi
 
   [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
@@ -408,7 +415,7 @@ if [ "${W[0]}" = git ]; then
   [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed"
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-    committer|version-manager|merge-guard|git-publisher|review-reader|review-replier)
+    committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer)
       git_read ;;
   esac
 fi
@@ -508,7 +515,7 @@ search_ls() {
 }
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher)
+  committer|merge-guard|version-manager|git-publisher|issue-filer)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
@@ -519,6 +526,11 @@ esac
 # --- per-role commands ---------------------------------------------------------
 case "$role" in
   requirements-analyst)
+    # what earlier runs recorded: read-only
+    if [ "${W[0]}" = tdd-issue ]; then
+      [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
+      deny "only 'tdd-issue list'"
+    fi
     if gh_cmd "issue view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3; allow; fi
     if gh_cmd "issue list"; then
       VALS=(-s --state -L --limit -l --label -A --author -a --assignee -S --search -m --milestone --json -q --jq -t --template)
@@ -676,6 +688,20 @@ case "$role" in
       item='^R[0-9]{1,3}-[0-9]{1,4}$'
       [ "${#W[@]}" -eq 4 ] && [ "${W[1]}" = reply ] && [[ ${W[2]} =~ ^[1-9][0-9]{0,8}$ ]] && [[ ${W[3]} =~ $item ]] && allow
       deny "only 'tdd-review reply <pr-number> R<round>-<k>'"
+    fi ;;
+
+  issue-filer)
+    # found items go to GitHub only through the plugin's own tool: it checks the text, dedupes, and
+    # sends security problems on a public repository to a draft private advisory, never an issue
+    if [ "${W[0]}" = tdd-issue ]; then
+      [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
+      if [ "${#W[@]}" -eq 3 ] && [ "${W[1]}" = file ]; then
+        case "${W[2]}" in bug|debt|test|docs|question) allow ;; esac
+      fi
+      if [ "${#W[@]}" -eq 4 ] && [ "${W[1]}" = file ] && [ "${W[2]}" = security ]; then
+        case "${W[3]}" in low|medium|high|critical) allow ;; esac
+      fi
+      deny "only 'tdd-issue list', 'tdd-issue file <bug|debt|test|docs|question>' or 'tdd-issue file security <low|medium|high|critical>'"
     fi ;;
 
   git-publisher)

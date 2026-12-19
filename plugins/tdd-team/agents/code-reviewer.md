@@ -12,6 +12,8 @@ Do not flag: entity/DTO similarity across layers (intentional in Clean Architect
 
 Each finding: `[severity] file:line — problem → concrete fix`. Severity: `must` (bug or clear violation), `should`, `nit`. Max 15 findings, most important first.
 
+Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] <bug|debt> file:line — problem → fix`, at most 5. The orchestrator records them; never let them block this change.
+
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.

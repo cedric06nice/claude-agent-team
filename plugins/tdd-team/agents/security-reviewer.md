@@ -10,6 +10,8 @@ Check: hard-coded secrets, keys or tokens; untrusted input reaching queries, fil
 
 Each finding: `[must|should] file:line — risk → fix`. No findings → say so in one line.
 
+Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] security <low|medium|high|critical> file:line — risk → fix`, at most 5. The orchestrator records them; never let them block this change. Describe the risk, never a working exploit.
+
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
