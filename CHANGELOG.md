@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.14.0] - 2026-12-19
+
+### Added
+
+- **hooks:** Prefer swiftformat given .swiftformat
+
 ## [1.13.1] - 2026-12-13
 
 ### Fixed
