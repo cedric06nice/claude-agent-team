@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.16.1] - 2026-12-19
+
+### Fixed
+
+- **init:** Let xcresulttool write its cache in the sandbox
+
 ## [1.16.0] - 2026-12-19
 
 ### Added
