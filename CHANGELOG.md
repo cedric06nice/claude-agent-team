@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.16.0] - 2026-12-19
+
+### Added
+
+- **guard:** Let test agents read xcresult failures
+
 ## [1.15.0] - 2026-12-19
 
 ### Added

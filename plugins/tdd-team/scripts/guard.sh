@@ -523,6 +523,52 @@ case "$role" in
     esac ;;
 esac
 
+# --- Xcode test results ------------------------------------------------------------
+# xcodebuild prints little about a failing test; the result bundle holds the failure messages.
+# Only the read-only test-results queries, only on a bundle under build/ in the project
+# (never export, merge, compare or metadata, which write).
+XCR_USAGE="only 'xcrun xcresulttool get test-results summary|tests|test-details [--test-id <id>] --path build/<name>.xcresult [--compact]'"
+xcresult_read() {
+  [ "${#W[@]}" -ge 5 ] && [ "${W[2]}" = get ] && [ "${W[3]}" = test-results ] || deny "$XCR_USAGE"
+  local sub=${W[4]} k=5 a v p="" id="" compact=0 rel
+  case "$sub" in
+    summary|tests|test-details) ;;
+    *) deny "xcresulttool: only summary, tests or test-details (not $sub)" ;;
+  esac
+  while [ "$k" -lt "${#W[@]}" ]; do
+    a=${W[$k]}; k=$((k + 1)); v=""
+    case "$a" in
+      --compact) [ $compact = 0 ] || deny "xcresulttool: --compact given twice"; compact=1; continue ;;
+      --path|--test-id)
+        [ "$k" -lt "${#W[@]}" ] || deny "xcresulttool: $a needs a value"
+        v=${W[$k]}; k=$((k + 1)) ;;
+      --path=*|--test-id=*) v=${a#*=}; a=${a%%=*} ;;
+      *) deny "xcresulttool: not allowed: $a ($XCR_USAGE)" ;;
+    esac
+    [ -n "$v" ] && [[ $v != -* ]] || deny "xcresulttool: $a needs a value that does not start with -"
+    if [ "$a" = --path ]; then
+      [ -z "$p" ] || deny "xcresulttool: one --path only"
+      p=$v
+    else
+      [ "$sub" = test-details ] || deny "xcresulttool: --test-id goes with test-details only"
+      [ -z "$id" ] || deny "xcresulttool: one --test-id only"
+      id=$v
+    fi
+  done
+  [ -n "$p" ] || deny "xcresulttool: --path build/<name>.xcresult is required"
+  [ "$sub" != test-details ] || [ -n "$id" ] || deny "xcresulttool: test-details needs --test-id <id>"
+  rel=${p%/}
+  [[ $rel == /* ]] && rel=${rel#"$root/"}
+  [[ $rel == build/?*.xcresult ]] && [[ /$rel/ != */../* && /$rel/ != */./* ]] \
+    || deny "xcresulttool reads only bundles under build/: $p"
+  inside "$p" || deny "xcresulttool: bundle must stay inside the project: $p"
+  allow
+}
+case "$role" in
+  test-writer|test-reviewer|verifier)
+    [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ] && xcresult_read ;;
+esac
+
 # --- per-role commands ---------------------------------------------------------
 case "$role" in
   requirements-analyst)
