@@ -167,8 +167,12 @@ sandbox_want() {
     swift)
       # xcodebuild cannot run sandboxed (xctest needs a pseudo-terminal), so test and build run outside,
       # and so does muter, which runs xcodebuild test per mutant; the guard keeps them to the bare
-      # paths.json commands. xccov and SwiftPM write the per-user dirs.
+      # paths.json commands. xccov and SwiftPM write the per-user dirs. xcresulttool, which the test
+      # agents run to read failures, leaves an empty folder per run in Xcode's TestReport cache, found
+      # through the user's Library/Caches (not TMPDIR): that one folder, made now so the sandbox need not.
       excl='["xcodebuild test *", "xcodebuild build *", "muter run *"]'
+      writes='["~/Library/Caches/com.apple.dt.Xcode/TestReport"]'
+      mkdir -p "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" 2>/dev/null || true
       for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
         d=$(getconf "$v" 2>/dev/null) || continue
         d=$(cd "$d" 2>/dev/null && pwd -P) || continue

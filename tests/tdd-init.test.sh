@@ -405,6 +405,8 @@ sb 'sandbox: flutter hosts and cache' '(.sandbox.network.allowedDomains | index(
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$stub:$PATH" run; expect_code 'sandbox swift: succeeds' 0 $?
 sb 'sandbox swift: xcodebuild test and build run outside' '.sandbox.excludedCommands | index("xcodebuild test *") and index("xcodebuild build *")'
+sb 'sandbox swift: xcresulttool TestReport cache writable' '.sandbox.filesystem.allowWrite | index("~/Library/Caches/com.apple.dt.Xcode/TestReport")'
+if [ -d "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" ]; then ok; else ko 'sandbox swift: TestReport cache folder made'; fi
 sb 'sandbox swift: per-user temp and cache writable' "(.sandbox.filesystem.allowWrite | index(\"$tmp/vt/T\") and index(\"$tmp/vt/C\"))"
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
