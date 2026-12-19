@@ -1,6 +1,6 @@
 #!/bin/bash
 # PostToolUse hook: format every file Claude writes or edits, by extension.
-# Swift → swift-format (Xcode 16+), Dart → dart format, TS/JS → the project's local Biome.
+# Swift → swiftformat when the project has a .swiftformat, else swift-format (Xcode 16+); Dart → dart format, TS/JS → the project's local Biome.
 # Uses the project's own formatter config. Never blocks.
 
 input=$(cat)
@@ -23,7 +23,13 @@ fi
 
 case "$file_path" in
   *.swift)
-    xcrun swift-format format --in-place "$file_path" >/dev/null 2>&1 ;;
+    # A .swiftformat means the project uses swiftformat's rules; swift-format would fight them,
+    # so without swiftformat installed the file is left as written.
+    if [[ -f "$root/.swiftformat" ]]; then
+      command -v swiftformat >/dev/null 2>&1 && swiftformat "$file_path" >/dev/null 2>&1
+    else
+      xcrun swift-format format --in-place "$file_path" >/dev/null 2>&1
+    fi ;;
   *.dart)
     command -v dart >/dev/null 2>&1 && dart format "$file_path" >/dev/null 2>&1 ;;
   *.ts|*.tsx|*.js|*.jsx|*.json)
