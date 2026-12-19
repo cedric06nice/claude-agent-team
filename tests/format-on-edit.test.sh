@@ -29,19 +29,26 @@ for a in "\$@"; do f=\$a; done
 echo "\$f" >>"$log"
 EOF
 chmod +x "$proj/node_modules/.bin/biome"
-mkdir -p "$tmp/bin"
+mkdir -p "$tmp/bin" "$tmp/swiftformat-bin"
 cp "$proj/node_modules/.bin/biome" "$tmp/bin/xcrun"     # stands in for xcrun swift-format
 cp "$proj/node_modules/.bin/biome" "$tmp/bin/dart"
+# fake swiftformat (Nick Lockwood's): logs "swiftformat FILE" so a case can tell it from xcrun swift-format
+cat >"$tmp/swiftformat-bin/swiftformat" <<EOF
+#!/bin/sh
+for a in "\$@"; do f=\$a; done
+echo "swiftformat \$f" >>"$log"
+EOF
+chmod +x "$tmp/swiftformat-bin/swiftformat"
 for f in src/a.swift src/a.dart src/a.ts src/feature/b.tsx src/c.json test/a.test.ts package.json bun.lock biome.json CHANGELOG.md tsconfig.json; do
   echo '{}' >"$proj/$f"
 done
 
 # --- harness -------------------------------------------------------------------
-run() {   # run FILE [PROJECT] : feed the hook one PostToolUse payload for FILE
-  local file=$1 dir=${2:-$proj} payload
+run() {   # run FILE [PROJECT] [EXTRA-PATH] : feed the hook one PostToolUse payload for FILE
+  local file=$1 dir=${2:-$proj} extra=${3:-} payload
   payload=$(jq -cn --arg p "$file" --arg d "$dir" '{tool_name:"Edit",tool_input:{file_path:$p},cwd:$d}')
   : >"$log"
-  (cd "$dir" && PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$dir" "$shell" "$hook" <<<"$payload" >/dev/null 2>&1)
+  (cd "$dir" && PATH="$extra${extra:+:}$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$dir" "$shell" "$hook" <<<"$payload" >/dev/null 2>&1)
 }
 check() {   # check formatted|skipped FILE [PROJECT]
   local want=$1 file=$2 got=skipped code
@@ -63,6 +70,26 @@ check formatted "$proj/src/feature/b.tsx"
 check formatted "$proj/src/c.json"
 check formatted "$proj/test/a.test.ts"
 check formatted "$proj/tsconfig.json"
+
+# --- Swift: swiftformat when the project has a .swiftformat, else xcrun swift-format ---
+swift_with() {   # swift_with WANT PROJECT [EXTRA-PATH] : WANT is the exact log expected ("" = nothing ran)
+  local want=$1 dir=$2 extra=${3:-} got code
+  run "$dir/src/a.swift" "$dir" "$extra"; code=$?
+  got=$(cat "$log")
+  if [ "$got" = "$want" ] && [ "$code" -eq 0 ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    printf 'FAIL  want [%s] got [%s] exit %s: %s\n' "$want" "$got" "$code" "$dir/src/a.swift"
+  fi
+}
+sw="$tmp/swift"
+mkdir -p "$sw/src"
+echo '{}' >"$sw/src/a.swift"
+swift_with "$sw/src/a.swift" "$sw" "$tmp/swiftformat-bin"             # no .swiftformat: swift-format, even with swiftformat installed
+echo '--indent 4' >"$sw/.swiftformat"
+swift_with "swiftformat $sw/src/a.swift" "$sw" "$tmp/swiftformat-bin"  # .swiftformat: swiftformat only
+swift_with "" "$sw"                                                    # .swiftformat, no swiftformat: leave the file, never swift-format
 
 # --- version, release-notes and dependency files are left as they are --------------
 check skipped "$proj/package.json"            # version + deps
