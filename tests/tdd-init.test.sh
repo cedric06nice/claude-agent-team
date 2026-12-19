@@ -427,6 +427,21 @@ fresh; echo '{}' >"$proj/package.json"
 run
 expect_same 'typescript: build/ left alone' 0 "$(grep -cxF /build/ "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude" 2>/dev/null || true)"
 
+# --check-sandbox: writes nothing, lists what this init would add that no settings file has (exit 4)
+fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude"; echo '{"stack": "swift"}' >"$proj/.claude/paths.json"
+echo '{"sandbox": {"enabled": true}}' >"$proj/.claude/settings.local.json"
+rm -rf "$HOME/Library"
+before=$(cd "$proj" && find . -path ./.git -prune -o -print | sort; cat .claude/settings.local.json)
+PATH="$stub:$PATH" run --check-sandbox; expect_code 'check: stale settings exit 4' 4 $?
+# shellcheck disable=SC2088  # the literal ~ spelling, as init writes it
+expect_out 'check: names the TestReport folder' '~/Library/Caches/com.apple.dt.Xcode/TestReport'
+expect_same 'check: repo untouched' "$before" "$(cd "$proj" && find . -path ./.git -prune -o -print | sort; cat .claude/settings.local.json)"
+expect_absent 'check: makes no cache folder' "$HOME/Library"
+if grep -q 'tdd-init:' "$tmp/out"; then ko 'check: prints only what is missing'; else ok; fi
+PATH="$stub:$PATH" run; expect_code 'check: init itself succeeds' 0 $?
+PATH="$stub:$PATH" run --check-sandbox; expect_code 'check: after init, complete (exit 0)' 0 $?
+expect_same 'check: complete prints nothing' '' "$(cat "$tmp/out")"
+
 # commits signed through 1Password: op-ssh-sign reaches the 1Password agent socket, and only that one
 sock_dir="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t"
 sock="$sock_dir/agent.sock"
