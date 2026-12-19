@@ -629,5 +629,68 @@ for a in implementer test-writer git-publisher committer review-replier code-rev
   deny_write $a "$issuef"; deny $a 'tdd-issue file bug'; deny $a 'tdd-issue list'
 done
 
+# --- Xcode result bundles: read-only test-results queries on bundles under build/ ------------
+mkdir -p "$proj/build/Test.xcresult" "$proj/build/ci/Run 1.xcresult" "$tmp/outside.xcresult"
+ln -s "$tmp/outside.xcresult" "$proj/build/escape.xcresult"
+ln -s "$tmp" "$proj/build/up"
+xr='xcrun xcresulttool get test-results'
+for a in verifier test-writer test-reviewer tdd-team:verifier; do
+  allow $a "$xr summary --path build/Test.xcresult"
+  allow $a "$xr tests --path build/Test.xcresult --compact"
+  allow $a "$xr test-details --test-id 'MyAppTests/testAverage()' --path build/Test.xcresult"
+done
+allow verifier "$xr summary --path=build/Test.xcresult"
+allow verifier "$xr summary --path build/Test.xcresult/"
+allow verifier "$xr summary --path $proj/build/Test.xcresult"
+allow verifier "$xr summary --path 'build/ci/Run 1.xcresult'"
+allow verifier "$xr test-details --test-id=MyAppTests/testAverage --path build/Test.xcresult"
+allow verifier "$xr summary --compact --path build/Missing.xcresult"
+# where the Swift template's -derivedDataPath build/DerivedData leaves each run's bundle
+mkdir -p "$proj/build/DerivedData/Logs/Test/Test-Shop-2026.12.19_15-00-00-+0100.xcresult"
+allow verifier 'ls -t build/DerivedData/Logs/Test'
+allow test-writer "$xr tests --compact --path build/DerivedData/Logs/Test/Test-Shop-2026.12.19_15-00-00-+0100.xcresult"
+# outside build/, outside the project, or through a symlink out
+deny  verifier "$xr summary --path Test.xcresult"
+deny  verifier "$xr summary --path DerivedData/Test.xcresult"
+deny  verifier "$xr summary --path build/../Test.xcresult"
+deny  verifier "$xr summary --path build/./Test.xcresult"
+deny  verifier "$xr summary --path build/up/outside.xcresult"
+deny  verifier "$xr summary --path build/escape.xcresult"
+deny  verifier "$xr summary --path $tmp/outside.xcresult"
+deny  verifier "$xr summary --path /tmp/build/Test.xcresult"
+deny  verifier "$xr summary --path build/Test"
+deny  verifier "$xr summary --path build/.xcresult"
+deny  verifier "$xr summary --path ~/build/Test.xcresult"
+# shape: subcommand, options, values
+deny  verifier "$xr summary"
+deny  verifier "$xr test-details --path build/Test.xcresult"
+deny  verifier "$xr tests --test-id x --path build/Test.xcresult"
+deny  verifier "$xr summary --path build/Test.xcresult --path build/Other.xcresult"
+deny  verifier "$xr test-details --test-id a --test-id b --path build/Test.xcresult"
+deny  verifier "$xr summary --path"
+deny  verifier "$xr summary --path --compact"
+deny  verifier "$xr summary --path= "
+deny  verifier "$xr summary --compact --compact --path build/Test.xcresult"
+deny  verifier "$xr summary --path build/Test.xcresult extra"
+deny  verifier "$xr summary --path build/Test.xcresult --output-path build/x"
+deny  verifier "$xr activities --test-id x --path build/Test.xcresult"
+deny  verifier "$xr metrics --path build/Test.xcresult"
+deny  verifier "$xr insights --path build/Test.xcresult"
+deny  verifier 'xcrun xcresulttool get --path build/Test.xcresult'
+deny  verifier 'xcrun xcresulttool get object --legacy --format json --path build/Test.xcresult'
+deny  verifier 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/out'
+deny  verifier 'xcrun xcresulttool merge build/Test.xcresult build/Test.xcresult --output-path build/m.xcresult'
+deny  verifier 'xcrun xcresulttool metadata add-external-location --path build/Test.xcresult'
+deny  verifier 'xcrun xcresulttool'
+deny  verifier "xcrun --sdk iphoneos xcresulttool get test-results summary --path build/Test.xcresult"
+deny  verifier "xcrun -r xcresulttool get test-results summary --path build/Test.xcresult"
+deny  verifier "TOOLCHAINS=x $xr summary --path build/Test.xcresult"
+deny  verifier "$xr summary --path build/Test.xcresult; rm -rf src"
+deny  verifier "$xr summary --path build/*.xcresult"
+deny  verifier 'xcrun simctl list'
+for a in implementer refactorer committer version-manager git-publisher code-reviewer orchestrator requirements-analyst; do
+  deny $a "$xr summary --path build/Test.xcresult"
+done
+
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

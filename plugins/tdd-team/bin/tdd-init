@@ -231,6 +231,16 @@ if [ -f "$local_cfg" ] && ! git check-ignore -q "$local_cfg" 2>/dev/null; then
   say "added $local_cfg to $exclude: its paths are for this machine only, never commit it"
 fi
 
+# --- Swift build output ---------------------------------------------------------------
+# the Swift test command keeps DerivedData, and so every test run's .xcresult bundle, under build/,
+# where the test agents may read failures; it must never be staged by git add -A
+if [ "$stack" = swift ] && ! git check-ignore -q build/DerivedData 2>/dev/null; then
+  exclude=$(git rev-parse --git-path info/exclude) || die "cannot find .git/info/exclude"
+  mkdir -p "$(dirname "$exclude")" || die "cannot create $(dirname "$exclude")"
+  printf '%s\n' "/build/" >>"$exclude" || die "cannot write $exclude"
+  say "added /build/ to $exclude: test runs keep DerivedData and result bundles there (add it to .gitignore to share)"
+fi
+
 # --- mutation testing ----------------------------------------------------------------
 # paths.json → commands.mutation runs on the branch's changed source files (verifier). Init only
 # writes the tool's config where the template needs one and says how to add the tool: never installs.

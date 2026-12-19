@@ -410,6 +410,21 @@ fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
 sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 3 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
 
+# Swift: test runs keep DerivedData and result bundles under build/, which git must never stage
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+PATH="$stub:$PATH" run; expect_code 'swift build/: succeeds' 0 $?
+case "$(paths)" in *'-derivedDataPath build/DerivedData'*) ok ;; *) ko 'swift build/: test command keeps DerivedData under build/' ;; esac
+if git -C "$proj" check-ignore -q build/DerivedData/Logs/Test/Run.xcresult; then ok; else ko 'swift build/: build/ is ignored by git'; fi
+expect_out 'swift build/: says so' 'added /build/ to'
+PATH="$stub:$PATH" run
+expect_same 'swift build/: ignored once' 1 "$(grep -cxF /build/ "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude")"
+fresh; mkdir -p "$proj/Shop.xcodeproj"; echo 'build/' >"$proj/.gitignore"
+PATH="$stub:$PATH" run
+expect_same 'swift build/: already ignored, exclude untouched' 0 "$(grep -cxF /build/ "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude" 2>/dev/null || true)"
+fresh; echo '{}' >"$proj/package.json"
+run
+expect_same 'typescript: build/ left alone' 0 "$(grep -cxF /build/ "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude" 2>/dev/null || true)"
+
 # commits signed through 1Password: op-ssh-sign reaches the 1Password agent socket, and only that one
 sock_dir="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t"
 sock="$sock_dir/agent.sock"
