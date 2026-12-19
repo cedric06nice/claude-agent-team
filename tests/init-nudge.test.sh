@@ -76,5 +76,36 @@ if [ "$code" -eq 0 ]; then ok; else ko "garbage input: exit $code"; fi
 run "$tmp/plain" "{\"cwd\":\"$tmp/bare\"}"; code=$?
 if [ "$code" -eq 0 ] && grep -qF '/tdd-team:init' "$tmp/out"; then ok; else ko "cwd from the payload wins over the process folder ($(cat "$tmp/out"))"; fi
 
+# sandbox on, but written by an older plugin: the installed init lists what it would add; nothing is written
+expect_stale() {   # expect_stale NAME CODE TEXT
+  if [ "$2" -eq 0 ] && jq -e --arg t "$3" '(.systemMessage | contains($t)) and (.systemMessage | contains("/tdd-team:init"))
+      and (.hookSpecificOutput.additionalContext | contains($t))' "$tmp/out" >/dev/null 2>&1; then ok
+  else ko "$1: exit $2, out '$(cat "$tmp/out")'"; fi
+}
+# shellcheck disable=SC2088  # the literal ~ spelling, as init writes it
+tr_cache='~/Library/Caches/com.apple.dt.Xcode/TestReport'
+git init -q "$tmp/old"; mkdir -p "$tmp/old/.claude"; echo '{"stack": "swift"}' >"$tmp/old/.claude/paths.json"
+echo '{"sandbox": {"enabled": true, "network": {"allowedDomains": ["github.com", "api.github.com"]}, "excludedCommands": ["xcodebuild test *", "xcodebuild build *", "muter run *"]}}' >"$tmp/old/.claude/settings.local.json"
+before=$(snapshot "$tmp/old"); hb=$(snapshot "$HOME")
+run "$tmp/old"; expect_stale 'stale swift sandbox: names the missing TestReport folder' $? "$tr_cache"
+if [ "$before" = "$(snapshot "$tmp/old")" ] && [ "$hb" = "$(snapshot "$HOME")" ]; then ok; else ko 'stale check: wrote something (repo or home)'; fi
+if grep -qF 'xcodebuild' "$tmp/out"; then ko 'stale check: lists entries already there'; else ok; fi
+# on macOS init also wants the per-user temp and cache dirs, as getconf names them (none on Linux)
+darwin_dirs='[]'
+for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
+  d=$(getconf "$v" 2>/dev/null) || continue
+  d=$(cd "$d" 2>/dev/null && pwd -P) || continue
+  darwin_dirs=$(jq -c --arg d "$d" '. + [$d]' <<<"$darwin_dirs")
+done
+jq --arg w "$tr_cache" --argjson d "$darwin_dirs" '.sandbox.filesystem.allowWrite = [$w] + $d' "$tmp/old/.claude/settings.local.json" >"$tmp/s.json" && mv "$tmp/s.json" "$tmp/old/.claude/settings.local.json"
+run "$tmp/old"; expect_silent 'swift sandbox complete: silent' $?
+jq --argjson d "$darwin_dirs" '.sandbox.filesystem.allowWrite = $d' "$tmp/old/.claude/settings.local.json" >"$tmp/s.json" && mv "$tmp/s.json" "$tmp/old/.claude/settings.local.json"
+mkdir -p "$HOME/.claude"; jq -n --arg w "$tr_cache" '{sandbox: {filesystem: {allowWrite: [$w]}}}' >"$HOME/.claude/settings.json"
+run "$tmp/old"; expect_silent 'entry in the user settings counts (lists combine): silent' $?
+rm -f "$HOME/.claude/settings.json"
+git init -q "$tmp/oldts"; mkdir -p "$tmp/oldts/.claude"; echo '{"stack": "typescript"}' >"$tmp/oldts/.claude/paths.json"
+echo '{"sandbox": {"enabled": true}}' >"$tmp/oldts/.claude/settings.local.json"
+run "$tmp/oldts"; expect_stale 'stale typescript sandbox: names the missing host' $? 'registry.npmjs.org'
+
 echo "init-nudge tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

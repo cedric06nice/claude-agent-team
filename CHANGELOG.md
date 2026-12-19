@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.17.0] - 2026-12-19
+
+### Added
+
+- **hooks:** Flag sandbox settings from an older plugin
+
 ## [1.16.1] - 2026-12-19
 
 ### Fixed

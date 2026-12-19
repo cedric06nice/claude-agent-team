@@ -9,21 +9,24 @@
 #                               .github/workflows/tdd-release.yml and tdd-pr-title.yml, and prints the
 #                               GitHub settings to make by hand (init never changes them)
 #   tdd-init --release branch   back to the 🔖 release commit on each branch (the default)
+#   tdd-init --check-sandbox    write nothing, print nothing on success: exit 4 and list the sandbox entries
+#                               this version of init would add that no settings file has yet (the
+#                               SessionStart nudge runs it so settings made by an older plugin get noticed)
 #
 # Also turns on the Bash sandbox for the repository in .claude/settings.local.json (merged,
 # kept out of git). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
 # "changelog" when the repo already keeps a CHANGELOG.md listed under notes), and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
-# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack).
+# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 sandbox settings incomplete (--check-sandbox).
 # Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
 export LC_ALL=C
 
 die() { echo "tdd-init: $*" >&2; exit 1; }
 say() { echo "tdd-init: $*"; }
-usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force]"
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--check-sandbox]"
 
-stack="" force=0 release=""
+stack="" force=0 release="" check_sb=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack)
@@ -35,10 +38,13 @@ while [ $# -gt 0 ]; do
       case "$2" in ci|branch) release=$2 ;; *) die "unknown release mode '$2'. $usage" ;; esac
       shift ;;
     --force) force=1 ;;
+    --check-sandbox) check_sb=1 ;;
     *) die "$usage" ;;
   esac
   shift
 done
+
+[ "$check_sb" = 1 ] && say() { :; }   # a check prints only what is missing
 
 # The templates ship inside the plugin, next to bin/: this is what an installed copy has.
 self=$0
@@ -69,6 +75,71 @@ if [ -z "$stack" ]; then
     *" "*) say "several stacks detected: $found; rerun with --stack and one of them" >&2; exit 3 ;;
     *) stack=$found ;;
   esac
+fi
+
+# --- the Bash sandbox: .claude/settings.local.json ----------------------------------
+# The team's commands (test, lint, format, git, gh) run inside the Bash sandbox with no way
+# out. The block goes in the local settings file because its paths are per machine, kept out of git.
+# Merged into what is there: other keys stay, lists gain the team's entries, the switches are set.
+sandbox_want() {
+  local hosts='[]' writes='[]' excl='[]' bind=false v d
+  case "$stack" in
+    typescript)   # Stryker's workers report to a logging server on a local port
+      hosts='["registry.npmjs.org"]'; writes='["~/.bun/install/cache"]'; bind=true ;;
+    flutter) hosts='["pub.dev", "storage.googleapis.com"]'; writes='["~/.pub-cache"]' ;;
+    swift)
+      # xcodebuild cannot run sandboxed (xctest needs a pseudo-terminal), so test and build run outside,
+      # and so does muter, which runs xcodebuild test per mutant; the guard keeps them to the bare
+      # paths.json commands. xccov and SwiftPM write the per-user dirs. xcresulttool, which the test
+      # agents run to read failures, leaves an empty folder per run in Xcode's TestReport cache, found
+      # through the user's Library/Caches (not TMPDIR): that one folder, made now so the sandbox need not.
+      excl='["xcodebuild test *", "xcodebuild build *", "muter run *"]'
+      writes='["~/Library/Caches/com.apple.dt.Xcode/TestReport"]'
+      [ "$check_sb" = 1 ] || mkdir -p "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" 2>/dev/null || true
+      for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
+        d=$(getconf "$v" 2>/dev/null) || continue
+        d=$(cd "$d" 2>/dev/null && pwd -P) || continue
+        writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
+      done ;;
+  esac
+  # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
+  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" --argjson u "$sockets" '{sandbox: (
+    {enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, enableWeakerNetworkIsolation: true,
+     network: ({allowedDomains: (["github.com", "api.github.com"] + $h)} + (if $b then {allowLocalBinding: true} else {} end)
+               + (if $u == [] then {} else {allowUnixSockets: $u} end))}
+    + (if $w == [] then {} else {filesystem: {allowWrite: $w}} end)
+    + (if $x == [] then {} else {excludedCommands: $x} end))}'
+}
+# Signed commits: the sandbox blocks every Unix socket, so 1Password's signer (op-ssh-sign) cannot
+# reach its agent and committer fails. Open that one socket, by its real path, and nothing else.
+sockets='[]'
+if [ "$(git config --get commit.gpgsign 2>/dev/null)" = true ] && [ "$(git config --get gpg.format 2>/dev/null)" = ssh ]; then
+  prog=$(git config --get gpg.ssh.program 2>/dev/null || true)
+  case "$prog" in
+    *op-ssh-sign*)
+      op_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+      real=$(cd "$(dirname "$op_sock")" 2>/dev/null && pwd -P)/agent.sock
+      if [ -e "$op_sock" ] && [ ! -L "$op_sock" ]; then
+        sockets=$(jq -nc --arg s "$real" '[$s]')
+        say "commits are signed through 1Password: the sandbox may reach its agent socket, $real"
+      else
+        say "commits are signed through 1Password, but its agent socket is missing ($op_sock): turn on the SSH agent in 1Password and rerun init, or the team's commits will fail to sign"
+      fi ;;
+    *) say "signed commits need a signer the sandbox can reach: only 1Password's op-ssh-sign is set up by init, so the team's commits may fail to sign (commit them yourself)" ;;
+  esac
+fi
+want_sb=$(sandbox_want) || die "cannot build the sandbox settings"
+# --check-sandbox: only compare. Every list entry init would add must already be in one of the settings
+# files (lists combine across local, project and user settings), else name what is missing and exit 4.
+if [ "$check_sb" = 1 ]; then
+  missing=$(jq -rn --argjson w "$want_sb" --slurpfile have <(cat .claude/settings.local.json .claude/settings.json \
+      "${HOME:-/nonexistent}/.claude/settings.json" 2>/dev/null | jq -c 'select(type == "object")' 2>/dev/null) '
+    [$w | paths(type == "array") as $p | ($w | getpath($p))[] as $e
+     | select([$have[] | (getpath($p)? // []) | if type == "array" then .[] else empty end] | index([$e]) | not)
+     | $e] | join(", ")') || exit 0
+  [ -z "$missing" ] && exit 0
+  echo "$missing"
+  exit 4
 fi
 
 # --- .claude/paths.json ------------------------------------------------------------
@@ -154,60 +225,9 @@ if [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && jq -e 'type == "object" and (
   fi
 fi
 
-# --- the Bash sandbox: .claude/settings.local.json ----------------------------------
-# The team's commands (test, lint, format, git, gh) run inside the Bash sandbox with no way
-# out. The block goes in the local settings file because its paths are per machine, kept out of git.
-# Merged into what is there: other keys stay, lists gain the team's entries, the switches are set.
-sandbox_want() {
-  local hosts='[]' writes='[]' excl='[]' bind=false v d
-  case "$stack" in
-    typescript)   # Stryker's workers report to a logging server on a local port
-      hosts='["registry.npmjs.org"]'; writes='["~/.bun/install/cache"]'; bind=true ;;
-    flutter) hosts='["pub.dev", "storage.googleapis.com"]'; writes='["~/.pub-cache"]' ;;
-    swift)
-      # xcodebuild cannot run sandboxed (xctest needs a pseudo-terminal), so test and build run outside,
-      # and so does muter, which runs xcodebuild test per mutant; the guard keeps them to the bare
-      # paths.json commands. xccov and SwiftPM write the per-user dirs. xcresulttool, which the test
-      # agents run to read failures, leaves an empty folder per run in Xcode's TestReport cache, found
-      # through the user's Library/Caches (not TMPDIR): that one folder, made now so the sandbox need not.
-      excl='["xcodebuild test *", "xcodebuild build *", "muter run *"]'
-      writes='["~/Library/Caches/com.apple.dt.Xcode/TestReport"]'
-      mkdir -p "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" 2>/dev/null || true
-      for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
-        d=$(getconf "$v" 2>/dev/null) || continue
-        d=$(cd "$d" 2>/dev/null && pwd -P) || continue
-        writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
-      done ;;
-  esac
-  # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
-  jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" --argjson u "$sockets" '{sandbox: (
-    {enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, enableWeakerNetworkIsolation: true,
-     network: ({allowedDomains: (["github.com", "api.github.com"] + $h)} + (if $b then {allowLocalBinding: true} else {} end)
-               + (if $u == [] then {} else {allowUnixSockets: $u} end))}
-    + (if $w == [] then {} else {filesystem: {allowWrite: $w}} end)
-    + (if $x == [] then {} else {excludedCommands: $x} end))}'
-}
-# Signed commits: the sandbox blocks every Unix socket, so 1Password's signer (op-ssh-sign) cannot
-# reach its agent and committer fails. Open that one socket, by its real path, and nothing else.
-sockets='[]'
-if [ "$(git config --get commit.gpgsign 2>/dev/null)" = true ] && [ "$(git config --get gpg.format 2>/dev/null)" = ssh ]; then
-  prog=$(git config --get gpg.ssh.program 2>/dev/null || true)
-  case "$prog" in
-    *op-ssh-sign*)
-      op_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
-      real=$(cd "$(dirname "$op_sock")" 2>/dev/null && pwd -P)/agent.sock
-      if [ -e "$op_sock" ] && [ ! -L "$op_sock" ]; then
-        sockets=$(jq -nc --arg s "$real" '[$s]')
-        say "commits are signed through 1Password: the sandbox may reach its agent socket, $real"
-      else
-        say "commits are signed through 1Password, but its agent socket is missing ($op_sock): turn on the SSH agent in 1Password and rerun init, or the team's commits will fail to sign"
-      fi ;;
-    *) say "signed commits need a signer the sandbox can reach: only 1Password's op-ssh-sign is set up by init, so the team's commits may fail to sign (commit them yourself)" ;;
-  esac
-fi
+# --- the Bash sandbox: writing it (computed above) ------------------------------------
 local_cfg=.claude/settings.local.json
 [ -L "$local_cfg" ] && die "refusing to write through a symlink: $local_cfg"
-want_sb=$(sandbox_want) || die "cannot build the sandbox settings"
 if [ ! -f "$local_cfg" ]; then
   mkdir -p .claude || die "cannot create .claude"
   printf '%s\n' "$want_sb" >"$local_cfg" || die "cannot write $local_cfg"
@@ -234,6 +254,7 @@ if [ -f "$local_cfg" ] && ! git check-ignore -q "$local_cfg" 2>/dev/null; then
   printf '%s\n' "$local_cfg" >>"$exclude" || die "cannot write $exclude"
   say "added $local_cfg to $exclude: its paths are for this machine only, never commit it"
 fi
+
 
 # --- Swift build output ---------------------------------------------------------------
 # the Swift test command keeps DerivedData, and so every test run's .xcresult bundle, under build/,
