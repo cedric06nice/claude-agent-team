@@ -585,5 +585,49 @@ deny_write review-replier "$reply"
 rm -f "$gitdir/tdd-team/reply.md"
 for a in implementer test-writer git-publisher committer; do deny_write $a "$reply"; deny $a 'tdd-review reply 12 R1-1'; deny $a 'tdd-review read 12'; done
 
+# --- issue-filer (found items) and the analyst's read of them -------------------------
+issuef="$gitdir/tdd-team/issue.md"
+f=issue-filer
+allow $f 'tdd-issue list'
+allow $f 'tdd-issue file bug'
+allow $f 'tdd-issue file debt'
+allow $f 'tdd-issue file test'
+allow $f 'tdd-issue file docs'
+allow $f 'tdd-issue file question'
+allow $f 'tdd-issue file security low'
+allow $f 'tdd-issue file security critical'
+allow $f 'git status'
+allow $f 'git rev-parse --absolute-git-dir'
+allow $f "grep -rn 'token' src"
+deny  $f 'tdd-issue file security'
+deny  $f 'tdd-issue file security urgent'
+deny  $f 'tdd-issue file bug high'
+deny  $f 'tdd-issue file feature'
+deny  $f 'tdd-issue list --all'
+deny  $f 'tdd-issue file bug; rm -rf src'
+deny  $f 'gh issue create --title x --body y'
+deny  $f 'gh api -X POST repos/o/r/security-advisories'
+deny  $f 'gh issue close 3'
+deny  $f 'git push -u origin feat/1-thing'
+deny  $f 'git commit -m x'
+deny  $f 'tdd-review reply 12 R1-1'
+allow_write $f "$issuef"
+check allow $f Edit "$issuef"
+deny_write $f "$gitdir/tdd-team/issue.md.bak"
+deny_write $f "$gitdir/tdd-team/../tdd-team/issue.md"
+deny_write $f "$proj/issue.md"
+deny_write $f "$proj/src/a.ts"
+deny_write $f "$body"
+deny_write $f "$reply"
+mkdir -p "$gitdir/tdd-team" && ln -s "$proj/src/a.ts" "$issuef"
+deny_write $f "$issuef"
+rm -f "$issuef"
+allow requirements-analyst 'tdd-issue list'
+deny  requirements-analyst 'tdd-issue file bug'
+deny  requirements-analyst 'tdd-issue file security high'
+for a in implementer test-writer git-publisher committer review-replier code-reviewer; do
+  deny_write $a "$issuef"; deny $a 'tdd-issue file bug'; deny $a 'tdd-issue list'
+done
+
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

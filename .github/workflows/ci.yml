@@ -38,6 +38,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/run-log.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-report.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-review.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/tdd-issue.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/reviewer-guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-gh.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-merge.test.sh ${{ matrix.shell }}

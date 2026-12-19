@@ -83,7 +83,7 @@ if [ "$resume" = 1 ]; then
       "test-reviewer": 3, "implementer": 4, "verifier": 5, "code-reviewer": 6, "architecture-guard": 6,
       "security-reviewer": 6, "comment-cleaner": 6, "refactorer": 7, "doc-writer": 8, "committer": 9,
       "merge-guard": 10, "version-manager": 10, "git-publisher": 12,
-      "review-reader": 1, "review-replier": 12}[.] // "?";
+      "review-reader": 1, "review-replier": 12, "issue-filer": 12}[.] // "?";
     [to_entries[] | .value + {seq: .key}] as $ev
     | [$ev[] | select(.event == "start" or .event == "stop")] | group_by(.agent_id)
     | map({role: .[0].role, id: .[0].agent_id, first: (map(.seq) | min), stop: (map(select(.event == "stop")) | last)})

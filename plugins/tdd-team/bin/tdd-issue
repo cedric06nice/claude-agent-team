@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# tdd-issue — how the tdd-team records problems it finds but does not fix in this run, with your own gh,
+# so they can be picked up later (by you, a later run, or another agent).
+#
+#   tdd-issue list               the open found items as JSON: issues labelled tdd-team:found, and on a
+#                                public repository the draft and triage security advisories when your
+#                                gh may read them
+#   tdd-issue file KIND [SEV]    file <git dir>/tdd-team/issue.md (first line "# <title>", then the body)
+#                                KIND: bug | debt | test | docs | question | security
+#                                SEV (security only): low | medium | high | critical
+#                                security on a public repository → a draft private security advisory,
+#                                never a public issue; on a private or internal one → an issue labelled
+#                                security. The same item twice is not filed again; an item closed as not
+#                                planned is not re-filed. The file is removed once filed.
+#
+# Each filed item carries a hidden block <!-- tdd-team:found v1 {...} --> with its kind, a fingerprint of
+# kind and title, and the files named on its "Where:" line, so `list` and other tools can read it back.
+# Exit 0 done (filed, or already there), 1 refused or failed, 2 usage. Written for bash 3.2.
+# shellcheck disable=SC2016  # jq programs in single quotes
+set -uo pipefail
+export LC_ALL=C
+
+usage="usage: tdd-issue list | file bug|debt|test|docs|question | file security low|medium|high|critical"
+die() { echo "tdd-issue: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+
+case "${1:-}:$#" in
+  list:1) ;;
+  file:2) case "$2" in bug|debt|test|docs|question) ;; *) bad ;; esac ;;
+  file:3) [ "$2" = security ] || bad
+          case "$3" in low|medium|high|critical) ;; *) bad ;; esac ;;
+  *) bad ;;
+esac
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+# gh prints hints on stderr even when it succeeds: keep its stderr for failures only
+gh() {
+  local err rc
+  err=$(mktemp "${TMPDIR:-/tmp}/tdd-issue.XXXXXX") || die "cannot create a temporary file"
+  command gh "$@" 2>"$err"; rc=$?
+  [ "$rc" -eq 0 ] || cat "$err" >&2
+  rm -f "$err"
+  return "$rc"
+}
+# words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
+ai_ref() {
+  printf '%s' "$1" | grep -Eiq '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' && return 0
+  printf '%s' "$1" | grep -Eq '(^|[^[:alnum:]])AI([^[:alnum:]]|$)'
+}
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
+
+repo=$(gh repo view --json owner,name,visibility) || die "cannot read the repository"
+owner=$(jq -r '.owner.login // empty' <<<"$repo"); name=$(jq -r '.name // empty' <<<"$repo")
+vis=$(jq -r '.visibility // empty' <<<"$repo")
+[ -n "$owner" ] && [ -n "$name" ] || die "cannot read the repository owner and name"
+case "$vis" in PUBLIC|PRIVATE|INTERNAL) ;; *) die "cannot tell whether the repository is public" ;; esac
+
+marker_re='<!-- tdd-team:found v1 (?<j>[{].*?[}]) -->'
+
+# found issues in STATE (open | all), each with its hidden block read back
+issues() {
+  local j
+  j=$(gh issue list --label tdd-team:found --state "$1" --limit 500 --json number,title,url,body,state,stateReason) \
+    || die "cannot list the found issues"
+  jq -c --arg re "$marker_re" '[.[] | (.body // "" | (capture($re; "s").j | fromjson?) // {}) as $m
+    | {number, title, url, state, stateReason, kind: ($m.kind // null), fp: ($m.fp // null), files: ($m.files // [])}]' <<<"$j" \
+    || die "unexpected answer from GitHub"
+}
+# draft and triage advisories (public repositories; needs admin or security manager), or null
+advisories() {
+  local d t
+  [ "$vis" = PUBLIC ] || { echo null; return; }
+  d=$(gh api "repos/$owner/$name/security-advisories?state=draft&per_page=100") || { echo null; return; }
+  t=$(gh api "repos/$owner/$name/security-advisories?state=triage&per_page=100") || { echo null; return; }
+  jq -cn --argjson d "$d" --argjson t "$t" --arg re "$marker_re" '[($d + $t)[]
+    | (.description // "" | (capture($re; "s").j | fromjson?) // {}) as $m
+    | {ghsa_id, summary, url: .html_url, state, severity, kind: "security", fp: ($m.fp // null), files: ($m.files // [])}]' \
+    2>/dev/null || echo null
+}
+
+if [ "$1" = list ]; then
+  jq -n --argjson i "$(issues open)" --argjson a "$(advisories)" --arg v "$vis" \
+    '{visibility: $v, issues: [$i[] | del(.state, .stateReason)], advisories: $a}'
+  exit 0
+fi
+
+# --- file --------------------------------------------------------------------
+kind=$2 sev=${3:-}
+f="$gitdir/tdd-team/issue.md"
+[ -f "$f" ] && [ ! -L "$f" ] || die "no issue file: $f"
+text=$(cat "$f") || die "cannot read $f"
+title=$(printf '%s\n' "$text" | sed -n '1{s/^#[[:space:]]*//;s/[[:space:]]*$//;p;}')
+body=$(printf '%s\n' "$text" | sed '1d')
+[ -n "$title" ] || die "the first line must be the title: # <title>"
+[ "${#title}" -le 100 ] || die "the title is longer than 100 characters"
+[ -n "${body//[[:space:]]/}" ] || die "the body is empty"
+[ "${#body}" -le 20000 ] || die "the body is longer than 20000 characters"
+ai_ref "$title
+$body" && die "the issue mentions an AI tool: rephrase it"
+
+# the fingerprint: kind and title, case and spacing ignored
+norm=$(printf '%s %s' "$kind" "$title" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ')
+fp=$(printf '%s' "$norm" | git hash-object --stdin) || die "cannot fingerprint the issue"
+fp=${fp:0:12}
+# the files on the "Where:" line(s): path or path:line, comma or space separated
+files=$(printf '%s\n' "$body" | sed -n 's/^[*_[:space:]]*Where:[*_]*[[:space:]]*//p' \
+  | tr ',[:blank:]' '\n' | sed 's/`//g; s/:[0-9][0-9-]*$//' | grep -v '^$' | sort -u \
+  | jq -Rsc 'split("\n") | map(select(. != ""))')
+mark=$(jq -cn --arg k "$kind" --arg fp "$fp" --argjson fl "$files" '{kind: $k, fp: $fp, files: $fl}')
+full="$body
+
+<!-- tdd-team:found v1 $mark -->"
+
+if [ "$kind" = security ] && [ "$vis" = PUBLIC ]; then
+  # a public issue would disclose it: a draft advisory stays private to maintainers until published
+  a=$(advisories)
+  [ "$a" != null ] || die "cannot read the security advisories of $owner/$name (admin or security manager needed). Nothing was filed: tell the owner privately."
+  dup=$(jq -r --arg fp "$fp" '[.[] | select(.fp == $fp)][0].url // empty' <<<"$a")
+  if [ -n "$dup" ]; then rm -f "$f"; echo "already filed: $dup"; exit 0; fi
+  stack=""
+  [ -n "$top" ] && [ -f "$top/.claude/paths.json" ] && stack=$(jq -r '.stack // empty' "$top/.claude/paths.json" 2>/dev/null)
+  case "$stack" in typescript) eco=npm ;; flutter) eco=pub ;; swift) eco=swift ;; *) eco=other ;; esac
+  req=$(mktemp "${TMPDIR:-/tmp}/tdd-issue.XXXXXX") || die "cannot create a temporary file"
+  jq -n --arg s "$title" --arg d "$full" --arg sev "$sev" --arg e "$eco" --arg n "$name" \
+    '{summary: $s, description: $d, severity: $sev, vulnerabilities: [{package: {ecosystem: $e, name: $n}}]}' >"$req"
+  out=$(gh api -X POST "repos/$owner/$name/security-advisories" --input "$req"); rc=$?
+  rm -f "$req"
+  [ "$rc" -eq 0 ] || die "drafting the security advisory failed. Nothing was filed publicly: tell the owner privately."
+  url=$(jq -r '.html_url // empty' <<<"$out" 2>/dev/null)
+  rm -f "$f"
+  echo "drafted private security advisory${url:+: $url}"
+  exit 0
+fi
+
+all=$(issues all)
+dup=$(jq -r --arg fp "$fp" '[.[] | select(.fp == $fp and .state == "OPEN")][0].url // empty' <<<"$all")
+if [ -n "$dup" ]; then rm -f "$f"; echo "already filed: $dup"; exit 0; fi
+dropped=$(jq -r --arg fp "$fp" '[.[] | select(.fp == $fp and .stateReason == "NOT_PLANNED")][0].url // empty' <<<"$all")
+if [ -n "$dropped" ]; then rm -f "$f"; echo "closed as not planned, not filed again: $dropped"; exit 0; fi
+
+# labels: create them once; "already exists" is fine
+gh label create tdd-team:found --color BFD4F2 --description "Found by the tdd-team, not fixed in its run" >/dev/null 2>&1 || true
+gh label create "tdd-team:$kind" --color D4C5F9 --description "tdd-team found item: $kind" >/dev/null 2>&1 || true
+labels=(--label tdd-team:found --label "tdd-team:$kind")
+if [ "$kind" = security ]; then
+  gh label create security --color B60205 --description "Security problem" >/dev/null 2>&1 || true
+  labels[${#labels[@]}]=--label; labels[${#labels[@]}]=security
+fi
+bf=$(mktemp "${TMPDIR:-/tmp}/tdd-issue.XXXXXX") || die "cannot create a temporary file"
+printf '%s\n' "$full" >"$bf"
+title_out="$title"
+[ "$kind" = security ] && [ -n "$sev" ] && title_out="[$sev] $title"
+out=$(gh issue create --title "$title_out" --body-file "$bf" "${labels[@]}"); rc=$?
+rm -f "$bf"
+[ "$rc" -eq 0 ] || die "filing the issue failed"
+rm -f "$f"
+url=$(grep -Eo 'https://[^[:space:]]+' <<<"$out" | tail -1)
+echo "filed${url:+: $url}"
