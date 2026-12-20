@@ -410,7 +410,7 @@ if [ -d "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" ]; then ok; else ko
 sb 'sandbox swift: per-user temp and cache writable' "(.sandbox.filesystem.allowWrite | index(\"$tmp/vt/T\") and index(\"$tmp/vt/C\"))"
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
-sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 3 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
+sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 4 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
 
 # Swift: test runs keep DerivedData and result bundles under build/, which git must never stage
 fresh; mkdir -p "$proj/Shop.xcodeproj"
@@ -578,26 +578,80 @@ expect_same 'install mutation, typescript: brew never called' '' "$(log)"
 
 # Swift: the test destination pins the simulator's iOS version, and that runtime is installed
 xbin="$tmp/xbin"; mkdir -p "$xbin"
-printf '%s\n' '#!/bin/sh' '[ "$*" = "simctl list runtimes" ] || exit 1' \
-  'echo "== Runtimes =="' 'echo "iOS 26.0 (26.0 - 23A343) - com.apple.CoreSimulator.SimRuntime.iOS-26-0"' \
-  'echo "iOS 18.5 (18.5 - 22F77) - com.apple.CoreSimulator.SimRuntime.iOS-18-5"' >"$xbin/xcrun"
+cat >"$xbin/xcrun" <<'STUB'
+#!/bin/sh
+[ -n "${XCRUN_FAIL:-}" ] && { echo "CoreSimulatorService connection became invalid" >&2; exit 1; }
+case "$*" in
+  "simctl list runtimes")
+    echo "== Runtimes =="
+    echo "iOS 18.5 (18.5 - 22F77) - com.apple.CoreSimulator.SimRuntime.iOS-18-5"
+    echo "iOS 18.10 (18.10 - 22Z1) - com.apple.CoreSimulator.SimRuntime.iOS-18-10"
+    echo "iOS 26.0 (26.0 - 23A343) - com.apple.CoreSimulator.SimRuntime.iOS-26-0" ;;
+  "simctl list devices available -j")
+    cat <<'JSON'
+{"devices": {
+  "com.apple.CoreSimulator.SimRuntime.iOS-18-5": [{"name": "iPhone 16"}, {"name": "iPhone Duo"}],
+  "com.apple.CoreSimulator.SimRuntime.iOS-18-10": [{"name": "iPhone Duo"}],
+  "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [{"name": "iPhone 16"}],
+  "com.apple.CoreSimulator.SimRuntime.watchOS-26-0": [{"name": "iPhone 16"}]
+}}
+JSON
+    ;;
+  *) exit 1 ;;
+esac
+STUB
 chmod +x "$xbin/xcrun"
+xrun() { PATH="$xbin:$stub:$PATH" run "$@"; }
+dest_of() { jq -r '.commands.test' "$proj/.claude/paths.json" | grep -o "platform=iOS Simulator[^']*"; }
+
 fresh; mkdir -p "$proj/Shop.xcodeproj"
-PATH="$xbin:$stub:$PATH" run; expect_code 'simulator os: succeeds' 0 $?
-case "$(paths)" in *"name=iPhone 16,OS=26.0'"*) ok ;; *) ko 'simulator os: template pins OS' ;; esac
-if grep -qE 'pin the simulator|runtime is not installed' "$tmp/out"; then ko 'simulator os: installed pin, no warning'; else ok; fi
-sed -i.bak 's/,OS=26.0//' "$proj/.claude/paths.json"
-PATH="$xbin:$stub:$PATH" run
-expect_out 'simulator os: unpinned destination, says to pin it' "pin the simulator's iOS version"
-sed -i.bak "s/name=iPhone 16'/name=iPhone 16,OS=17.4'/" "$proj/.claude/paths.json"
-PATH="$xbin:$stub:$PATH" run; expect_code 'simulator os: missing runtime still succeeds' 0 $?
+xrun; expect_code 'simulator os: succeeds' 0 $?
+expect_same 'simulator os: pins the newest iOS for the device' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
+expect_out 'simulator os: says so' 'pinned the simulator in .claude/paths.json: platform=iOS Simulator,name=iPhone 16,OS=26.0'
+sb 'simulator os: simctl list runs outside the sandbox' '.sandbox.excludedCommands | index("xcrun simctl list *")'
+xrun
+if grep -qE 'pinned the simulator|runtime is not installed' "$tmp/out"; then ko 'simulator os: rerun, pinned and installed: quiet'; else ok; fi
+expect_same 'simulator os: rerun keeps one pin' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+XCRUN_FAIL=1 xrun; expect_code 'simulator os, sandboxed simctl: succeeds' 0 $?
+expect_out 'simulator os, sandboxed simctl: says how to pin' 'rerun init with --os VERSION'
+expect_same 'simulator os, sandboxed simctl: left unpinned' 'platform=iOS Simulator,name=iPhone 16' "$(dest_of)"
+XCRUN_FAIL=1 xrun --os 18.5; expect_code 'simulator os, --os: succeeds' 0 $?
+expect_same 'simulator os, --os: pins that version without simctl' 'platform=iOS Simulator,name=iPhone 16,OS=18.5' "$(dest_of)"
+xrun --os 26.0
+expect_same 'simulator os, --os on a pinned destination: kept' 'platform=iOS Simulator,name=iPhone 16,OS=18.5' "$(dest_of)"
+xrun --os '26.0;x'; expect_code 'simulator os, --os not a version: refused' 1 $?
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; mkdir -p "$proj/.claude"
+sed "s/name=iPhone 16'/name=iPhone Duo'/" "$tpl/swift/.claude/paths.json" | sed 's/MyApp/Shop/g' >"$proj/.claude/paths.json"
+xrun
+expect_same 'simulator os: versions compare as numbers (18.10 > 18.5)' 'platform=iOS Simulator,name=iPhone Duo,OS=18.10' "$(dest_of)"
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; mkdir -p "$proj/.claude"
+sed "s/name=iPhone 16'/name=iPhone 99'/" "$tpl/swift/.claude/paths.json" | sed 's/MyApp/Shop/g' >"$proj/.claude/paths.json"
+xrun
+expect_out 'simulator os: unknown device, says so' "no installed iOS simulator is named 'iPhone 99'"
+expect_same 'simulator os: unknown device, left unpinned' 'platform=iOS Simulator,name=iPhone 99' "$(dest_of)"
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; mkdir -p "$proj/.claude"
+sed "s/name=iPhone 16'/name=iPhone 16,OS=17.4'/" "$tpl/swift/.claude/paths.json" | sed 's/MyApp/Shop/g' >"$proj/.claude/paths.json"
+xrun; expect_code 'simulator os: missing runtime still succeeds' 0 $?
 expect_out 'simulator os: missing runtime, says so' 'the iOS 17.4 simulator runtime is not installed'
-sed -i.bak "s/OS=17.4'/OS=18.5'/" "$proj/.claude/paths.json"
-PATH="$xbin:$stub:$PATH" run
-if grep -qF 'runtime is not installed' "$tmp/out"; then ko 'simulator os: other installed runtime, no warning'; else ok; fi
-sed -i.bak "s/OS=18.5'/OS=18.5.1'/" "$proj/.claude/paths.json"
-PATH="$xbin:$stub:$PATH" run
+sed -i.bak "s/OS=17.4'/OS=18.5.1'/" "$proj/.claude/paths.json"
+xrun
 expect_out 'simulator os: no prefix match (18.5 is not 18.5.1)' 'the iOS 18.5.1 simulator runtime is not installed'
+
+# muter.conf.yml follows the pinned test destination
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+printf '%s\n' 'arguments:' '- test' '- -destination' '- platform=iOS Simulator,name=iPhone 15' '- -scheme' >"$proj/muter.conf.yml"
+xrun
+expect_same 'simulator os: muter destination set to the test one' '- platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(sed -n 4p "$proj/muter.conf.yml")"
+expect_out 'simulator os: muter, says so' "set muter.conf.yml's destination"
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+printf '%s\n' 'arguments:' "- 'platform=iOS Simulator,name=iPhone 15'" >"$proj/muter.conf.yml"
+XCRUN_FAIL=1 xrun
+expect_same 'simulator os: muter untouched while the test destination is unpinned' "- 'platform=iOS Simulator,name=iPhone 15'" "$(sed -n 2p "$proj/muter.conf.yml")"
 
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
