@@ -11,6 +11,8 @@
 #   tdd-init --release branch   back to the 🔖 release commit on each branch (the default)
 #   tdd-init --install-mutation Swift: install muter with Homebrew when it is missing, then run muter init
 #                               when the repo has no muter.conf.yml (only run on the user's yes)
+#   tdd-init --os VERSION       Swift: the iOS version to pin in an unpinned test destination (default: the
+#                               newest installed for its device; needed when simctl cannot run in the sandbox)
 #   tdd-init --check-sandbox    write nothing, print nothing on success: exit 4 and list the sandbox entries
 #                               this version of init would add that no settings file has yet (the
 #                               SessionStart nudge runs it so settings made by an older plugin get noticed)
@@ -26,9 +28,9 @@ export LC_ALL=C
 
 die() { echo "tdd-init: $*" >&2; exit 1; }
 say() { echo "tdd-init: $*"; }
-usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--check-sandbox]"
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--check-sandbox]"
 
-stack="" force=0 release="" check_sb=0 install_mut=0
+stack="" force=0 release="" check_sb=0 install_mut=0 pin_os=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack)
@@ -42,6 +44,11 @@ while [ $# -gt 0 ]; do
     --force) force=1 ;;
     --check-sandbox) check_sb=1 ;;
     --install-mutation) install_mut=1 ;;
+    --os)
+      [ $# -ge 2 ] || die "$usage"
+      [[ $2 =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || die "--os takes an iOS version such as 26.0. $usage"
+      pin_os=$2
+      shift ;;
     *) die "$usage" ;;
   esac
   shift
@@ -96,7 +103,8 @@ sandbox_want() {
       # paths.json commands. xccov and SwiftPM write the per-user dirs. xcresulttool, which the test
       # agents run to read failures, leaves an empty folder per run in Xcode's TestReport cache, found
       # through the user's Library/Caches (not TMPDIR): that one folder, made now so the sandbox need not.
-      excl='["xcodebuild test *", "xcodebuild build *", "muter run *"]'
+      # simctl list talks to CoreSimulatorService, which the sandbox blocks; it only reads.
+      excl='["xcodebuild test *", "xcodebuild build *", "muter run *", "xcrun simctl list *"]'
       writes='["~/Library/Caches/com.apple.dt.Xcode/TestReport"]'
       [ "$check_sb" = 1 ] || mkdir -p "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" 2>/dev/null || true
       for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
@@ -269,25 +277,6 @@ if [ "$stack" = swift ] && ! git check-ignore -q build/DerivedData 2>/dev/null; 
   say "added /build/ to $exclude: test runs keep DerivedData and result bundles there (add it to .gitignore to share)"
 fi
 
-# --- Swift simulator ------------------------------------------------------------------
-# snapshot references and coverage depend on the exact simulator: the test destination names the
-# device and the iOS version, and that runtime must be installed (a reference recorded on one iOS
-# version fails on another with pixel diffs)
-if [ "$stack" = swift ]; then
-  dest=$(jq -r '.commands.test // ""' "$cfg" 2>/dev/null | grep -o "platform=iOS Simulator[^'\"]*" | head -n 1)
-  if [ -n "$dest" ]; then
-    case ",$dest," in
-      *,OS=*)
-        os=${dest#*OS=}; os=${os%%,*}
-        if command -v xcrun >/dev/null 2>&1 && runtimes=$(xcrun simctl list runtimes 2>/dev/null); then
-          awk -v v="iOS $os (" 'index($0, v) == 1 { f = 1 } END { exit !f }' <<<"$runtimes" \
-            || say "the iOS $os simulator runtime is not installed: install it (xcodebuild -downloadPlatform iOS) or set OS= in $cfg to one that xcrun simctl list runtimes shows"
-        fi ;;
-      *) say "pin the simulator's iOS version: add ,OS=<version> to the test destination in $cfg (xcrun simctl list devices available shows the installed ones)" ;;
-    esac
-  fi
-fi
-
 # --- mutation testing ----------------------------------------------------------------
 # paths.json → commands.mutation runs on the branch's changed source files (verifier). Init writes the
 # tool's config where the template needs one and says how to add the tool. It installs nothing, except
@@ -338,6 +327,65 @@ case "$stack" in
     fi ;;
 esac
 [ "$install_mut" = 1 ] && [ "$stack" != swift ] && say "--install-mutation installs muter for Swift only: add the $stack mutation tool yourself"
+
+# --- Swift simulator ------------------------------------------------------------------
+# snapshot references and coverage depend on the exact simulator, so the test destination names the
+# device and its iOS version (a reference recorded on one iOS version fails on another with pixel
+# diffs). An unpinned destination gets the newest installed iOS for its device, or --os VERSION; muter's
+# destination is set to the same one, so mutants run where the tests do.
+lit_sub() {   # lit_sub FILE OLD NEW : replace OLD with NEW where a quote or the line's end follows it (literal)
+  local out
+  out=$(awk -v o="$2" -v n="$3" '{
+      line = $0; res = ""
+      while ((i = index(line, o)) > 0) {
+        q = substr(line, i + length(o), 1)
+        if (q == "\"" || q == "'\''" || q == "") { res = res substr(line, 1, i - 1) n; line = substr(line, i + length(o)) }
+        else { res = res substr(line, 1, i - 1 + length(o)); line = substr(line, i + length(o)) }
+      }
+      print res line
+    }' "$1") || return 1
+  printf '%s\n' "$out" >"$1"
+}
+if [ "$stack" = swift ]; then
+  dest=$(jq -r '.commands.test // ""' "$cfg" 2>/dev/null | grep -o "platform=iOS Simulator[^'\"]*" | head -n 1)
+  if [ -n "$dest" ]; then
+    case ",$dest," in
+      *,OS=*)
+        os=${dest#*OS=}; os=${os%%,*}
+        if command -v xcrun >/dev/null 2>&1 && runtimes=$(xcrun simctl list runtimes 2>/dev/null); then
+          awk -v v="iOS $os (" 'index($0, v) == 1 { f = 1 } END { exit !f }' <<<"$runtimes" \
+            || say "the iOS $os simulator runtime is not installed: install it (xcodebuild -downloadPlatform iOS) or set OS= in $cfg to one that xcrun simctl list runtimes shows"
+        fi ;;
+      *)
+        dev=${dest#*name=}; dev=${dev%%,*}
+        os=$pin_os
+        if [ -z "$os" ]; then
+          if command -v xcrun >/dev/null 2>&1 && sims=$(xcrun simctl list devices available -j 2>/dev/null); then
+            os=$(jq -r --arg n "$dev" '.devices | to_entries[]
+                | select(.key | test("SimRuntime[.]iOS-[0-9]")) | select(any(.value[]; .name == $n))
+                | .key | sub(".*SimRuntime[.]iOS-"; "") | gsub("-"; ".")' <<<"$sims" 2>/dev/null \
+              | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+            [ -n "$os" ] || say "no installed iOS simulator is named '$dev': change the device in $cfg, or rerun init with --os VERSION"
+          else
+            say "could not list the simulators (inside the Bash sandbox simctl cannot reach CoreSimulatorService): run ! xcrun simctl list devices available, then rerun init with --os VERSION"
+          fi
+        fi
+        if [ -n "$os" ]; then
+          lit_sub "$cfg" "$dest" "$dest,OS=$os" || die "cannot write $cfg"
+          dest="$dest,OS=$os"
+          say "pinned the simulator in $cfg: $dest"
+        fi ;;
+    esac
+    # muter builds and tests on its own destination: make it the test command's
+    if [ -f muter.conf.yml ] && [ ! -L muter.conf.yml ] && grep -q "platform=iOS Simulator" muter.conf.yml; then
+      mdest=$(grep -o "platform=iOS Simulator[^'\"]*" muter.conf.yml | head -n 1)
+      if [ "$mdest" != "$dest" ] && case ",$dest," in *,OS=*) true ;; *) false ;; esac; then
+        lit_sub muter.conf.yml "$mdest" "$dest" || die "cannot write muter.conf.yml"
+        say "set muter.conf.yml's destination to the test command's: $dest"
+      fi
+    fi
+  fi
+fi
 
 
 # --- CLAUDE.md ---------------------------------------------------------------------
