@@ -576,5 +576,28 @@ extra=$bbin mrun --install-mutation; expect_code 'install mutation, typescript: 
 expect_out 'install mutation, typescript: Swift only' 'installs muter for Swift only'
 expect_same 'install mutation, typescript: brew never called' '' "$(log)"
 
+# Swift: the test destination pins the simulator's iOS version, and that runtime is installed
+xbin="$tmp/xbin"; mkdir -p "$xbin"
+printf '%s\n' '#!/bin/sh' '[ "$*" = "simctl list runtimes" ] || exit 1' \
+  'echo "== Runtimes =="' 'echo "iOS 26.0 (26.0 - 23A343) - com.apple.CoreSimulator.SimRuntime.iOS-26-0"' \
+  'echo "iOS 18.5 (18.5 - 22F77) - com.apple.CoreSimulator.SimRuntime.iOS-18-5"' >"$xbin/xcrun"
+chmod +x "$xbin/xcrun"
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+PATH="$xbin:$stub:$PATH" run; expect_code 'simulator os: succeeds' 0 $?
+case "$(paths)" in *"name=iPhone 16,OS=26.0'"*) ok ;; *) ko 'simulator os: template pins OS' ;; esac
+if grep -qE 'pin the simulator|runtime is not installed' "$tmp/out"; then ko 'simulator os: installed pin, no warning'; else ok; fi
+sed -i.bak 's/,OS=26.0//' "$proj/.claude/paths.json"
+PATH="$xbin:$stub:$PATH" run
+expect_out 'simulator os: unpinned destination, says to pin it' "pin the simulator's iOS version"
+sed -i.bak "s/name=iPhone 16'/name=iPhone 16,OS=17.4'/" "$proj/.claude/paths.json"
+PATH="$xbin:$stub:$PATH" run; expect_code 'simulator os: missing runtime still succeeds' 0 $?
+expect_out 'simulator os: missing runtime, says so' 'the iOS 17.4 simulator runtime is not installed'
+sed -i.bak "s/OS=17.4'/OS=18.5'/" "$proj/.claude/paths.json"
+PATH="$xbin:$stub:$PATH" run
+if grep -qF 'runtime is not installed' "$tmp/out"; then ko 'simulator os: other installed runtime, no warning'; else ok; fi
+sed -i.bak "s/OS=18.5'/OS=18.5.1'/" "$proj/.claude/paths.json"
+PATH="$xbin:$stub:$PATH" run
+expect_out 'simulator os: no prefix match (18.5 is not 18.5.1)' 'the iOS 18.5.1 simulator runtime is not installed'
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
