@@ -9,6 +9,8 @@
 #                               .github/workflows/tdd-release.yml and tdd-pr-title.yml, and prints the
 #                               GitHub settings to make by hand (init never changes them)
 #   tdd-init --release branch   back to the 🔖 release commit on each branch (the default)
+#   tdd-init --install-mutation Swift: install muter with Homebrew when it is missing, then run muter init
+#                               when the repo has no muter.conf.yml (only run on the user's yes)
 #   tdd-init --check-sandbox    write nothing, print nothing on success: exit 4 and list the sandbox entries
 #                               this version of init would add that no settings file has yet (the
 #                               SessionStart nudge runs it so settings made by an older plugin get noticed)
@@ -24,9 +26,9 @@ export LC_ALL=C
 
 die() { echo "tdd-init: $*" >&2; exit 1; }
 say() { echo "tdd-init: $*"; }
-usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--check-sandbox]"
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--check-sandbox]"
 
-stack="" force=0 release="" check_sb=0
+stack="" force=0 release="" check_sb=0 install_mut=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack)
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
       shift ;;
     --force) force=1 ;;
     --check-sandbox) check_sb=1 ;;
+    --install-mutation) install_mut=1 ;;
     *) die "$usage" ;;
   esac
   shift
@@ -267,8 +270,9 @@ if [ "$stack" = swift ] && ! git check-ignore -q build/DerivedData 2>/dev/null; 
 fi
 
 # --- mutation testing ----------------------------------------------------------------
-# paths.json → commands.mutation runs on the branch's changed source files (verifier). Init only
-# writes the tool's config where the template needs one and says how to add the tool: never installs.
+# paths.json → commands.mutation runs on the branch's changed source files (verifier). Init writes the
+# tool's config where the template needs one and says how to add the tool. It installs nothing, except
+# muter with --install-mutation, which the init skill passes only after the user's yes.
 case "$stack" in
   typescript)
     # Stryker's command runner on bun test; "tsconfigFile": "" skips its tsconfig rewrite, which
@@ -289,9 +293,33 @@ case "$stack" in
     grep -qE '^[[:space:]]+mutation_test:' pubspec.yaml 2>/dev/null \
       || say "mutation testing: add the tool with: dart pub add dev:mutation_test" ;;
   swift)
-    command -v muter >/dev/null 2>&1 \
-      || say "mutation testing: install muter (brew install muter-mutation-testing/formulae/muter), then run muter init once" ;;
+    muter_brew=muter-mutation-testing/formulae/muter
+    if ! command -v muter >/dev/null 2>&1; then
+      if [ "$install_mut" = 1 ]; then
+        command -v brew >/dev/null 2>&1 \
+          || die "cannot install muter: Homebrew not found (https://brew.sh), install it first"
+        say "installing muter: brew install $muter_brew"
+        # inside the Bash sandbox brew can neither download nor write its prefix
+        brew install "$muter_brew" \
+          || die "brew install $muter_brew failed; if this session runs in the Bash sandbox, run that command yourself (! brew install $muter_brew), then rerun init"
+        command -v muter >/dev/null 2>&1 || die "brew installed muter but it is not on PATH"
+        say "installed muter $(muter --version 2>/dev/null | head -n 1)"
+      else
+        say "mutation testing: install muter (brew install $muter_brew), then run muter init once; or rerun init with --install-mutation to do both"
+      fi
+    fi
+    if command -v muter >/dev/null 2>&1 && [ ! -e muter.conf.yml ] && [ ! -e muter.conf.json ]; then
+      if [ "$install_mut" = 1 ]; then
+        muter init >/dev/null || die "muter init failed; run it yourself in $root"
+        [ -f muter.conf.yml ] || die "muter init wrote no muter.conf.yml"
+        say "wrote muter.conf.yml (muter init): check its build and test arguments match paths.json's test command, add SWIFT_TREAT_WARNINGS_AS_ERRORS=NO to them, and commit it"
+      else
+        say "mutation testing: muter has no muter.conf.yml here: run muter init once, or rerun init with --install-mutation"
+      fi
+    fi ;;
 esac
+[ "$install_mut" = 1 ] && [ "$stack" != swift ] && say "--install-mutation installs muter for Swift only: add the $stack mutation tool yourself"
+
 
 # --- CLAUDE.md ---------------------------------------------------------------------
 case "$stack" in
