@@ -20,6 +20,8 @@ Run, using the commands from `paths.json`:
 - `mutation_min` in `paths.json` is the gate: a score below it is a failure. Without `mutation_min` the run is report-only: survivors never make you fail.
 - The tool missing or not configured is not a failure: say `MUTATION: not run (<first error line>)` and go on.
 
+Snapshot tests only compare: never switch record mode on or add anything to the test command that would. A reference mismatch is a failure like any other: give the test name and the path of the diff image the tool wrote.
+
 Read the coverage figure. It must be ≥ `coverage_min` from `paths.json`. Never suggest lowering the threshold, skipping tests or disabling rules.
 
 STATUS `done` only if everything passes. Otherwise `failed`, and NEXT_INPUT lists each failure with file, test name and the shortest useful error excerpt, grouped by layer so the orchestrator can route it.

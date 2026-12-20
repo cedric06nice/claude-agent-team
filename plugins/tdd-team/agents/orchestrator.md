@@ -18,6 +18,7 @@ Run independent agents **in parallel** (several Agent calls in one turn). Pass e
 2. **RED** — `test-writer` × 3 in parallel (domain, data, presentation), each with its layer's contracts and ACs.
 3. **Test review** — `test-reviewer`. Gaps → back to the relevant `test-writer`(s), then review again. Max 2 rounds, then ask the user.
 4. **GREEN** — `implementer` × 3 in parallel, one per layer, only once tests are approved.
+   **4b. References** — only when the layers wrote snapshot (reference image) tests: once GREEN is done, the presentation `test-writer` records the references, then `test-reviewer` opens and approves each image. Wrong images → back to `test-writer` to re-record. Max 2 rounds, then ask the user. The verifier never records.
 5. **Verify** — `verifier`. Failures → the implementer of the failing layer (or test-writer if the verifier shows a test bug), then verify again. Max 3 rounds, then ask the user.
    **5b. Mutation** — when the verifier reports surviving mutants and `paths.json` sets `mutation_min` and the score is below it: send the survivors to the `test-writer` of their layer, who adds tests that fail on each mutant and pass on the real code, then `test-reviewer`, then verify again. Same 3-round limit. Without `mutation_min` survivors never loop: list them in step 11.
 6. **Review** — `code-reviewer` ‖ `architecture-guard` ‖ `security-reviewer` ‖ `comment-cleaner` in parallel, all read-only.
