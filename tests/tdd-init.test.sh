@@ -502,10 +502,79 @@ expect_absent 'mutation flutter: no stryker config' "$proj/stryker.config.json"
 fresh; touch "$proj/pubspec.yaml"; printf '%s\n' 'dev_dependencies:' '  mutation_test: ^1.0.0' >"$proj/pubspec.yaml"
 run; if grep -qF 'dart pub add dev:mutation_test' "$tmp/out"; then ko 'mutation flutter: tool present, no hint'; else ok; fi
 
-fresh; mkdir -p "$proj/Shop.xcodeproj"
-PATH="$nostub:$PATH" run; expect_out 'mutation swift: says how to add the tool' 'muter'
+# PATH without any real brew or muter (a Mac running these tests may have both), plus stubs
+sys="$tmp/sys"; mkdir -p "$sys"
+old_ifs=$IFS; IFS=:
+for d in $PATH; do
+  for f in "$d"/*; do
+    b=${f##*/}
+    case "$b" in brew|muter) continue ;; esac
+    [ -x "$f" ] && [ ! -e "$sys/$b" ] && ln -s "$f" "$sys/$b"
+  done
+done
+IFS=$old_ifs
+mbin="$tmp/mbin"; mkdir -p "$mbin"   # where the stub brew "installs" muter
+bbin="$tmp/bbin"; mkdir -p "$bbin"
+cat >"$tmp/muter-stub" <<'STUB'
+#!/bin/sh
+echo "muter $*" >>"$MUTER_LOG"
+case "$1" in
+  --version) echo 16.0.0 ;;
+  init) printf 'executable: /usr/bin/xcodebuild\n' >muter.conf.yml ;;
+esac
+STUB
+cat >"$bbin/brew" <<STUB
+#!/bin/sh
+echo "brew \$*" >>"\$MUTER_LOG"
+[ "\${BREW_FAIL:-0}" = 1 ] && exit 1
+cp "$tmp/muter-stub" "$mbin/muter" && chmod +x "$mbin/muter"
+STUB
+chmod +x "$bbin/brew" "$tmp/muter-stub"
+export MUTER_LOG="$tmp/muter.log"
+mrun() { : >"$MUTER_LOG"; PATH="${extra:+$extra:}$mbin:$nostub:$sys" run "$@"; }
+log() { cat "$MUTER_LOG"; }
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; rm -f "$mbin/muter"
+mrun; expect_out 'mutation swift: says how to add the tool' 'brew install muter-mutation-testing/formulae/muter'
+expect_out 'mutation swift: offers --install-mutation' '--install-mutation'
 sb 'mutation swift: muter runs outside the sandbox (it calls xcodebuild test)' '.sandbox.excludedCommands | index("muter run *")'
 if jq -e '.commands.mutation | startswith("muter run")' "$proj/.claude/paths.json" >/dev/null 2>&1; then ok; else ko 'mutation swift: paths.json has the mutation command'; fi
+
+expect_absent 'mutation swift: no flag, nothing installed' "$mbin/muter"
+expect_same 'mutation swift: no flag, brew never called' '' "$(log)"
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; rm -f "$mbin/muter"
+mrun --install-mutation; expect_code 'install muter, no Homebrew: refused' 1 $?
+expect_out 'install muter, no Homebrew: says so' 'Homebrew not found'
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; rm -f "$mbin/muter"
+BREW_FAIL=1 extra=$bbin mrun --install-mutation; expect_code 'install muter, brew fails: refused' 1 $?
+expect_out 'install muter, brew fails: says to run it outside the sandbox' '! brew install muter-mutation-testing/formulae/muter'
+expect_absent 'install muter, brew fails: no muter.conf.yml' "$proj/muter.conf.yml"
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"; rm -f "$mbin/muter"
+extra=$bbin mrun --install-mutation; expect_code 'install muter: succeeds' 0 $?
+expect_has 'install muter: brew installs the formula' "$(log)" 'brew install muter-mutation-testing/formulae/muter'
+expect_has 'install muter: then runs muter init' "$(log)" 'muter init'
+expect_files 'install muter: muter.conf.yml written' "$proj/muter.conf.yml"
+expect_out 'install muter: says it installed' 'installed muter 16.0.0'
+expect_out 'install muter: asks to check the config' 'SWIFT_TREAT_WARNINGS_AS_ERRORS=NO'
+if grep -qF 'run muter init once' "$tmp/out"; then ko 'install muter: no leftover hint'; else ok; fi
+
+echo 'executable: mine' >"$proj/muter.conf.yml"
+extra=$bbin mrun --install-mutation; expect_code 'install muter, rerun: succeeds' 0 $?
+expect_same 'install muter, rerun: brew and muter init not called again' '' "$(log)"
+expect_same 'install muter, rerun: own muter.conf.yml kept' 'executable: mine' "$(cat "$proj/muter.conf.yml")"
+
+fresh; mkdir -p "$proj/Shop.xcodeproj"   # muter installed, no config, no flag
+mrun; expect_out 'muter, no config: says to run muter init' 'run muter init once'
+expect_absent 'muter, no config, no flag: nothing written' "$proj/muter.conf.yml"
+if grep -qF 'brew install' "$tmp/out"; then ko 'muter present: no install hint'; else ok; fi
+
+fresh; echo '{}' >"$proj/package.json"
+extra=$bbin mrun --install-mutation; expect_code 'install mutation, typescript: succeeds' 0 $?
+expect_out 'install mutation, typescript: Swift only' 'installs muter for Swift only'
+expect_same 'install mutation, typescript: brew never called' '' "$(log)"
 
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

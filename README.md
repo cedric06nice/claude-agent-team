@@ -137,7 +137,7 @@ Then finish what it asks for, in the same session:
 
 - Check `.claude/paths.json`: `src` and `test` folders exist, every command runs, `coverage_min` ≥ 75. Swift: replace every `MyApp` (scheme from `xcodebuild -list`, simulator from `xcrun simctl list devices available`). A SwiftPM package needs `--disable-sandbox` after `swift build` / `swift test`.
 - Fill in **Stack** and **Release notes** in `CLAUDE.md`.
-- Install the mutation tool it prints yourself: `bun add -d @stryker-mutator/core` (TypeScript), `dart pub add dev:mutation_test` (Flutter), `brew install muter-mutation-testing/formulae/muter` (Swift). Leave `mutation_min` unset until a few runs show real scores.
+- Install the mutation tool it prints yourself: `bun add -d @stryker-mutator/core` (TypeScript), `dart pub add dev:mutation_test` (Flutter), `brew install muter-mutation-testing/formulae/muter` (Swift; init offers to run it and `muter init` for you, with `--install-mutation`, after your yes). Leave `mutation_min` unset until a few runs show real scores.
 - Restart `claude` once: the sandbox is on from the next session (`/sandbox` shows it).
 
 Don't commit yet if you chose `ci`: steps 6 and 7 come first, then step 8 merges it all.
@@ -440,7 +440,7 @@ Problems the run sees but does not fix are recorded instead of lost or fixed out
 
 ## Mutation testing
 
-`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init never installs the tool: it prints the command (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`).
+`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
 
 ## Run report
 
@@ -483,7 +483,7 @@ The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Se
 tests/guard.test.sh            # 690+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
-tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci, sandbox block, mutation config and hints
+tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci, sandbox block, mutation config, hints and the muter install
 tests/tdd-release.test.sh      # version, build and files per stack, --pending-tag, --check-title
 tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
 tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, with the sandbox off, or with stale sandbox entries
