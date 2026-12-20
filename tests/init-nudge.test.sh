@@ -85,7 +85,7 @@ expect_stale() {   # expect_stale NAME CODE TEXT
 # shellcheck disable=SC2088  # the literal ~ spelling, as init writes it
 tr_cache='~/Library/Caches/com.apple.dt.Xcode/TestReport'
 git init -q "$tmp/old"; mkdir -p "$tmp/old/.claude"; echo '{"stack": "swift"}' >"$tmp/old/.claude/paths.json"
-echo '{"sandbox": {"enabled": true, "network": {"allowedDomains": ["github.com", "api.github.com"]}, "excludedCommands": ["xcodebuild test *", "xcodebuild build *", "muter run *", "xcrun simctl list *"]}}' >"$tmp/old/.claude/settings.local.json"
+echo '{"sandbox": {"enabled": true, "network": {"allowedDomains": ["github.com", "api.github.com"]}, "excludedCommands": ["xcodebuild test *", "xcodebuild build *", "muter run *", "xcrun simctl list *", "xcrun simctl ui *", "xcrun simctl boot *"]}}' >"$tmp/old/.claude/settings.local.json"
 before=$(snapshot "$tmp/old"); hb=$(snapshot "$HOME")
 run "$tmp/old"; expect_stale 'stale swift sandbox: names the missing TestReport folder' $? "$tr_cache"
 if [ "$before" = "$(snapshot "$tmp/old")" ] && [ "$hb" = "$(snapshot "$HOME")" ]; then ok; else ko 'stale check: wrote something (repo or home)'; fi

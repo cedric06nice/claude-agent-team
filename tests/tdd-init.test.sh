@@ -410,7 +410,7 @@ if [ -d "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" ]; then ok; else ko
 sb 'sandbox swift: per-user temp and cache writable' "(.sandbox.filesystem.allowWrite | index(\"$tmp/vt/T\") and index(\"$tmp/vt/C\"))"
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 PATH="$nostub:$PATH" run; expect_code 'sandbox swift, no getconf dirs: succeeds' 0 $?
-sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 4 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
+sb 'sandbox swift, no getconf dirs: still excluded, no empty paths' '(.sandbox.excludedCommands | length) == 6 and all((.sandbox.filesystem.allowWrite // [])[]; length > 0)'
 
 # Swift: test runs keep DerivedData and result bundles under build/, which git must never stage
 fresh; mkdir -p "$proj/Shop.xcodeproj"
@@ -609,6 +609,8 @@ xrun; expect_code 'simulator os: succeeds' 0 $?
 expect_same 'simulator os: pins the newest iOS for the device' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
 expect_out 'simulator os: says so' 'pinned the simulator in .claude/paths.json: platform=iOS Simulator,name=iPhone 16,OS=26.0'
 sb 'simulator os: simctl list runs outside the sandbox' '.sandbox.excludedCommands | index("xcrun simctl list *")'
+sb 'appearance: simctl ui runs outside the sandbox' '.sandbox.excludedCommands | index("xcrun simctl ui *")'
+sb 'appearance: simctl boot runs outside the sandbox' '.sandbox.excludedCommands | index("xcrun simctl boot *")'
 xrun
 if grep -qE 'pinned the simulator|runtime is not installed' "$tmp/out"; then ko 'simulator os: rerun, pinned and installed: quiet'; else ok; fi
 expect_same 'simulator os: rerun keeps one pin' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"

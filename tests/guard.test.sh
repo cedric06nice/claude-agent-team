@@ -745,7 +745,28 @@ deny  $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundlePath build/out/
 deny  $sr "xcodebuild test -project ../Other.xcodeproj -scheme SwiftQuest $dest"
 deny  $sr "xcodebuild test -project $proj/SwiftQuest.xcodeproj -scheme SwiftQuest $dest"
 deny  $sr "xcodebuild test -workspace SwiftQuest.xcodeproj -scheme SwiftQuest $dest"
-# simctl: listing only
+# simctl: list, appearance of one simulator, boot by UDID; nothing else
+u=0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0
+allow $sr "xcrun simctl ui $u appearance"
+allow $sr "xcrun simctl ui $u appearance dark"
+allow $sr "xcrun simctl ui $u appearance light"
+allow $sr 'xcrun simctl ui booted appearance dark'
+allow $sr "xcrun simctl boot $u"
+allow $sr "xcrun simctl boot 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+deny  $sr "xcrun simctl ui $u appearance auto"
+deny  $sr "xcrun simctl ui $u appearance dark light"
+deny  $sr "xcrun simctl ui $u content_size extra-large"
+deny  $sr "xcrun simctl ui $u increase_contrast enabled"
+deny  $sr "xcrun simctl ui 'iPhone Duo' appearance dark"
+deny  $sr "xcrun simctl ui all appearance dark"
+deny  $sr "xcrun simctl ui $u"
+deny  $sr "xcrun simctl ui ${u}0 appearance dark"
+deny  $sr "xcrun simctl ui $u appearance dark; rm -rf src"
+deny  $sr 'xcrun simctl boot booted'
+deny  $sr "xcrun simctl boot $u --arch=x86_64"
+deny  $sr "xcrun simctl shutdown $u"
+deny  $sr "xcrun simctl spawn $u launchctl list"
+deny  $sr "xcrun simctl status_bar $u override --time 9:41"
 deny  $sr 'xcrun simctl boot "iPhone Duo"'
 deny  $sr 'xcrun simctl erase all'
 deny  $sr 'xcrun simctl list devices extra'
@@ -770,6 +791,7 @@ deny  $sr 'open -a Simulator'
 for a in verifier test-writer implementer orchestrator; do
   deny $a "xcodebuild test -scheme SwiftQuest $dest -only-testing:SwiftQuestUITests -resultBundlePath build/x.xcresult"
   deny $a 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/a'
+  deny $a 'xcrun simctl ui booted appearance dark'
 done
 
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"

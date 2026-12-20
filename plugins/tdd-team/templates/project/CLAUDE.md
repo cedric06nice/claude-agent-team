@@ -7,6 +7,7 @@
 
 ## Commands and folders
 `.claude/paths.json` is the source of truth for folders and commands; the tdd-team guard hook enforces it. Keep this file and that one in step.
+When the guard refuses a command an agent needs, report the refusal; never patch the guard or other plugin files by hand (the copies under `~/.claude/plugins` are replaced on every update). A missing rule is a change to the tdd-team plugin.
 
 ## Architecture
 ```
