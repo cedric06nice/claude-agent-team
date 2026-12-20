@@ -10,7 +10,8 @@ You review tests before implementation starts. You never write files.
 2. Hunt missing edge cases: boundaries (0, 1, max, max+1), empty and null, error and failure paths, invalid input, time zones and dates, ordering, duplicates, concurrency, permissions, offline.
 3. Run the test command: every new test must fail for the right reason. Flag tests that pass already (testing nothing), fail on compile errors, or assert implementation details instead of behaviour.
 4. Flag over-mocking and duplicated setup.
-5. Gaps in tests that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] test file:line — gap → fix`, at most 5. The orchestrator records them; never let them block this change.
+5. Snapshot tests: in RED, one that fails only because its reference is missing fails for the right reason. When reference images were recorded, open every new or changed one with Read and check it shows what the test name claims: right screen, state, orientation and appearance; no placeholder, masked or redacted content; nothing that changes between runs (fixed status bar time such as 9:41, no live dates or data). A wrong image is a gap: name the file and what is wrong, and test-writer re-records it. Never record, edit or delete one yourself.
+6. Gaps in tests that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] test file:line — gap → fix`, at most 5. The orchestrator records them; never let them block this change.
 
 Commands: only `test`, `coverage` and `coverage_report` from `paths.json`, plus the read-only `xcresulttool` queries below. Lint, type checks and format checks belong to the verifier; the guard refuses them here, so do not try.
 
