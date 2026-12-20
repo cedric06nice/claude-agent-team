@@ -692,5 +692,85 @@ for a in implementer refactorer committer version-manager git-publisher code-rev
   deny $a "$xr summary --path build/Test.xcresult"
 done
 
+# --- simulator-runner: one targeted xcodebuild test, results from the bundle -------------------
+sr=simulator-runner
+dest="-destination 'platform=iOS Simulator,name=iPhone Duo'"
+mkdir -p "$proj/SwiftQuest.xcodeproj" "$proj/build/old.xcresult"
+ln -s "$tmp" "$proj/build/out"
+allow $sr "xcodebuild test -scheme SwiftQuest $dest -only-testing:SwiftQuestUITests/DuoPoseUITests/testLessonsInEveryPose -derivedDataPath build/dd-unit -resultBundlePath build/duo-dark-6.xcresult"
+allow tdd-team:$sr "xcodebuild test -scheme SwiftQuest $dest -quiet"
+allow $sr "xcodebuild test -project SwiftQuest.xcodeproj -scheme SwiftQuest $dest -testPlan Dark -only-testing SwiftQuestUITests -skip-testing:SwiftQuestUITests/Slow -derivedDataPath build/DerivedData -resultBundlePath build/runs/r1.xcresult -enableCodeCoverage NO -test-iterations 3 -retry-tests-on-failure -collect-test-diagnostics on-failure -parallel-testing-enabled NO"
+allow $sr "xcodebuild test -scheme SwiftQuest -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.2' -destination 'platform=iOS Simulator,name=iPad Air' -only-test-configuration 'Dark Mode' -testLanguage fr -testRegion FR"
+allow $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundlePath $proj/build/abs.xcresult"
+allow $sr 'xcrun simctl list devices available'
+allow $sr 'xcrun simctl list devices available -j'
+allow $sr 'xcrun simctl list runtimes'
+allow $sr "$xr summary --path build/Test.xcresult"
+allow $sr "$xr test-details --test-id 'DuoPoseUITests/testLessonsInEveryPose()' --path build/Test.xcresult"
+allow $sr 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/duo-attachments'
+allow $sr "xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/a --only-failures --test-id 'DuoPoseUITests/testLessonsInEveryPose()'"
+allow $sr 'ls -t build'
+allow $sr "find build -name '*.png'"
+# no build settings, config files, toolchains, archives or other actions
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest OTHER_SWIFT_FLAGS=-DX"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest CC=/tmp/evil"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -xcconfig evil.xcconfig"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -toolchain evil"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -archivePath build/a.xcarchive"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundleVersion 3"
+deny  $sr "xcodebuild build -scheme SwiftQuest $dest"
+deny  $sr "xcodebuild test-without-building -scheme SwiftQuest $dest"
+deny  $sr "xcodebuild -scheme SwiftQuest test $dest"
+deny  $sr 'xcodebuild -list'
+deny  $sr "xcodebuild test $dest"
+deny  $sr "xcodebuild test -scheme A -scheme B $dest"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -quiet | tail"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest; rm -rf src"
+deny  $sr "xcodebuild test -scheme '\$(id)' $dest"
+deny  $sr "xcodebuild test -scheme SwiftQuest -destination 'platform=iOS,name=Phone'"
+deny  $sr "xcodebuild test -scheme SwiftQuest -destination 'platform=macOS'"
+deny  $sr "xcodebuild test -scheme SwiftQuest -destination"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -only-testing:'A B'"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -enableCodeCoverage maybe"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -test-iterations 0"
+# output only under build/, new bundles, inside the project
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -derivedDataPath DerivedData"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -derivedDataPath build/../dd"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -derivedDataPath /tmp/build/dd"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -derivedDataPath build/out/dd"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundlePath build/r"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundlePath r.xcresult"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundlePath build/old.xcresult"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest -resultBundlePath build/out/r.xcresult"
+deny  $sr "xcodebuild test -project ../Other.xcodeproj -scheme SwiftQuest $dest"
+deny  $sr "xcodebuild test -project $proj/SwiftQuest.xcodeproj -scheme SwiftQuest $dest"
+deny  $sr "xcodebuild test -workspace SwiftQuest.xcodeproj -scheme SwiftQuest $dest"
+# simctl: listing only
+deny  $sr 'xcrun simctl boot "iPhone Duo"'
+deny  $sr 'xcrun simctl erase all'
+deny  $sr 'xcrun simctl list devices extra'
+deny  $sr 'xcrun simctl'
+# xcresulttool export: attachments only, into build/, never into a bundle
+deny  $sr 'xcrun xcresulttool export attachments --path build/Test.xcresult'
+deny  $sr 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path out'
+deny  $sr 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/out/x'
+deny  $sr 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/Test.xcresult/x'
+deny  $sr 'xcrun xcresulttool export attachments --path build/escape.xcresult --output-path build/a'
+deny  $sr 'xcrun xcresulttool export diagnostics --path build/Test.xcresult --output-path build/a'
+deny  $sr 'xcrun xcresulttool export object --legacy --path build/Test.xcresult --output-path build/a --id x --type file'
+deny  $sr 'xcrun xcresulttool merge build/Test.xcresult build/old.xcresult --output-path build/m.xcresult'
+# no writes, no git, nothing else
+deny_write $sr "$proj/src/a.ts"
+deny_write $sr "$proj/build/notes.md"
+deny  $sr 'git status'
+deny  $sr 'swift test'
+deny  $sr 'rm -rf build'
+deny  $sr 'open -a Simulator'
+# other roles keep their narrower rules
+for a in verifier test-writer implementer orchestrator; do
+  deny $a "xcodebuild test -scheme SwiftQuest $dest -only-testing:SwiftQuestUITests -resultBundlePath build/x.xcresult"
+  deny $a 'xcrun xcresulttool export attachments --path build/Test.xcresult --output-path build/a'
+done
+
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
