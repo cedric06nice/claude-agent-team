@@ -614,8 +614,10 @@ if grep -qE 'pinned the simulator|runtime is not installed' "$tmp/out"; then ko 
 expect_same 'simulator os: rerun keeps one pin' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
 
 fresh; mkdir -p "$proj/Shop.xcodeproj"
-XCRUN_FAIL=1 xrun; expect_code 'simulator os, sandboxed simctl: succeeds' 0 $?
-expect_out 'simulator os, sandboxed simctl: says how to pin' 'rerun init with --os VERSION'
+XCRUN_FAIL=1 xrun --stack swift; expect_code 'simulator os, sandboxed simctl: exit 5' 5 $?
+expect_out 'simulator os, sandboxed simctl: says why' 'blocked listing the simulators'
+expect_out 'simulator os, sandboxed simctl: the exact rerun to type after !' "! $tmp/plugin/bin/tdd-init --stack swift"
+expect_out 'simulator os, sandboxed simctl: or --os' 'rerun init with --os VERSION'
 expect_same 'simulator os, sandboxed simctl: left unpinned' 'platform=iOS Simulator,name=iPhone 16' "$(dest_of)"
 XCRUN_FAIL=1 xrun --os 18.5; expect_code 'simulator os, --os: succeeds' 0 $?
 expect_same 'simulator os, --os: pins that version without simctl' 'platform=iOS Simulator,name=iPhone 16,OS=18.5' "$(dest_of)"
@@ -641,6 +643,18 @@ expect_out 'simulator os: missing runtime, says so' 'the iOS 17.4 simulator runt
 sed -i.bak "s/OS=17.4'/OS=18.5.1'/" "$proj/.claude/paths.json"
 xrun
 expect_out 'simulator os: no prefix match (18.5 is not 18.5.1)' 'the iOS 18.5.1 simulator runtime is not installed'
+
+# the Bash sandbox refuses writes to Claude Code's settings files: init finishes the rest, then exit 5
+fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude/settings.local.json"
+xrun; expect_code 'settings blocked: exit 5' 5 $?
+expect_out 'settings blocked: says so' 'the Bash sandbox blocked writing .claude/settings.local.json'
+expect_out 'settings blocked: the exact rerun' "! $tmp/plugin/bin/tdd-init"
+expect_out 'settings blocked: the terminal form cds to the repository' "cd $proj && $tmp/plugin/bin/tdd-init"
+expect_files 'settings blocked: paths.json still written' "$proj/.claude/paths.json"
+expect_same 'settings blocked: simulator still pinned' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
+fresh; mkdir -p "$proj/Shop.xcodeproj"
+xrun; expect_code 'settings writable: exit 0' 0 $?
+if grep -qF 'finish outside the sandbox' "$tmp/out"; then ko 'settings writable: no rerun line'; else ok; fi
 
 # muter.conf.yml follows the pinned test destination
 fresh; mkdir -p "$proj/Shop.xcodeproj"

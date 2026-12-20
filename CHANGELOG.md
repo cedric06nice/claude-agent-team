@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.22.1] - 2026-12-20
+
+### Fixed
+
+- **init:** Print the one command to finish outside the sandbox
+
 ## [1.22.0] - 2026-12-20
 
 ### Added

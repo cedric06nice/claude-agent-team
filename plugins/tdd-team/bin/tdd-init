@@ -21,13 +21,18 @@
 # kept out of git). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
 # "changelog" when the repo already keeps a CHANGELOG.md listed under notes), and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
-# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 sandbox settings incomplete (--check-sandbox).
+# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 sandbox settings incomplete (--check-sandbox),
+# 5 done except what the Bash sandbox blocked (its own settings file, the simulator list): rerun init outside it.
 # Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
 export LC_ALL=C
 
 die() { echo "tdd-init: $*" >&2; exit 1; }
 say() { echo "tdd-init: $*"; }
+# the exact rerun, for the user to type after ! (Claude Code runs those outside the Bash sandbox)
+rerun="! $(printf '%q' "$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")")"
+for a in "$@"; do rerun="$rerun $(printf '%q' "$a")"; done
+outside=""   # what the sandbox kept init from doing; set → exit 5 with the rerun line
 usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--check-sandbox]"
 
 stack="" force=0 release="" check_sb=0 install_mut=0 pin_os=""
@@ -241,8 +246,11 @@ local_cfg=.claude/settings.local.json
 [ -L "$local_cfg" ] && die "refusing to write through a symlink: $local_cfg"
 if [ ! -f "$local_cfg" ]; then
   mkdir -p .claude || die "cannot create .claude"
-  printf '%s\n' "$want_sb" >"$local_cfg" || die "cannot write $local_cfg"
-  say "wrote the Bash sandbox settings to $local_cfg"
+  if printf '%s\n' "$want_sb" 2>/dev/null >"$local_cfg"; then
+    say "wrote the Bash sandbox settings to $local_cfg"
+  else
+    outside="$outside $local_cfg"
+  fi
 elif ! jq -e 'type == "object"' "$local_cfg" >/dev/null 2>&1; then
   say "$local_cfg is not valid JSON, left as it is: fix it and rerun init, or add this yourself: $(jq -c . <<<"$want_sb")"
 else
@@ -255,8 +263,11 @@ else
   if [ "$(jq -S . "$local_cfg")" = "$(jq -S . <<<"$merged")" ]; then
     say "$local_cfg unchanged"
   else
-    printf '%s\n' "$merged" >"$local_cfg" || die "cannot write $local_cfg"
-    say "updated the sandbox in $local_cfg"
+    if printf '%s\n' "$merged" 2>/dev/null >"$local_cfg"; then
+      say "updated the sandbox in $local_cfg"
+    else
+      outside="$outside $local_cfg"
+    fi
   fi
 fi
 if [ -f "$local_cfg" ] && ! git check-ignore -q "$local_cfg" 2>/dev/null; then
@@ -360,14 +371,16 @@ if [ "$stack" = swift ]; then
         dev=${dest#*name=}; dev=${dev%%,*}
         os=$pin_os
         if [ -z "$os" ]; then
-          if command -v xcrun >/dev/null 2>&1 && sims=$(xcrun simctl list devices available -j 2>/dev/null); then
+          if ! command -v xcrun >/dev/null 2>&1; then
+            say "xcrun not found, so the test destination is not pinned: rerun init on the Mac, or with --os VERSION"
+          elif sims=$(xcrun simctl list devices available -j 2>/dev/null); then
             os=$(jq -r --arg n "$dev" '.devices | to_entries[]
                 | select(.key | test("SimRuntime[.]iOS-[0-9]")) | select(any(.value[]; .name == $n))
                 | .key | sub(".*SimRuntime[.]iOS-"; "") | gsub("-"; ".")' <<<"$sims" 2>/dev/null \
               | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
             [ -n "$os" ] || say "no installed iOS simulator is named '$dev': change the device in $cfg, or rerun init with --os VERSION"
           else
-            say "could not list the simulators (inside the Bash sandbox simctl cannot reach CoreSimulatorService): run ! xcrun simctl list devices available, then rerun init with --os VERSION"
+            outside="$outside simulator-list"
           fi
         fi
         if [ -n "$os" ]; then
@@ -521,3 +534,15 @@ else
 fi
 
 say "next: check $cfg (folders, commands, coverage_min) and fill in CLAUDE.md's Stack and Release notes"
+if [ -n "$outside" ]; then
+  # a sandboxed command can write neither Claude Code's settings files nor reach CoreSimulatorService;
+  # the same init, typed by the user after !, runs outside the sandbox and finishes both
+  case "$outside" in *"$local_cfg"*) say "the Bash sandbox blocked writing $local_cfg (Claude Code protects its settings files)" ;; esac
+  case "$outside" in *simulator-list*) say "the Bash sandbox blocked listing the simulators (simctl cannot reach CoreSimulatorService), so the test destination is not pinned" ;; esac
+  say "finish outside the sandbox: type this at the prompt of this same Claude Code session (it runs in this repository), then restart the session:"
+  echo "  $rerun"
+  say "or in a terminal:"
+  echo "  cd $(printf '%q' "$root") && ${rerun#! }"
+  say "(or, for the simulator only: rerun init with --os VERSION)"
+  exit 5
+fi
