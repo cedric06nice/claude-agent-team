@@ -110,7 +110,9 @@ sandbox_want() {
       # through the user's Library/Caches (not TMPDIR): that one folder, made now so the sandbox need not.
       # simctl talks to CoreSimulatorService, which the sandbox blocks: list only reads, and the guard
       # keeps ui to one simulator's dark/light appearance and boot to a UDID (simulator-runner only).
-      excl='["xcodebuild test *", "xcodebuild build *", "muter run *", "xcrun simctl list *", "xcrun simctl ui *", "xcrun simctl boot *"]'
+      # swiftlint fails inside the sandbox (SourceKit and its cache), so lint could never exit 0 there;
+      # the guard still keeps agents to the paths.json lint command.
+      excl='["xcodebuild test *", "xcodebuild build *", "muter run *", "xcrun simctl list *", "xcrun simctl ui *", "xcrun simctl boot *", "swiftlint *"]'
       writes='["~/Library/Caches/com.apple.dt.Xcode/TestReport"]'
       [ "$check_sb" = 1 ] || mkdir -p "$HOME/Library/Caches/com.apple.dt.Xcode/TestReport" 2>/dev/null || true
       for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
