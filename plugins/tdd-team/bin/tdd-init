@@ -269,6 +269,25 @@ if [ "$stack" = swift ] && ! git check-ignore -q build/DerivedData 2>/dev/null; 
   say "added /build/ to $exclude: test runs keep DerivedData and result bundles there (add it to .gitignore to share)"
 fi
 
+# --- Swift simulator ------------------------------------------------------------------
+# snapshot references and coverage depend on the exact simulator: the test destination names the
+# device and the iOS version, and that runtime must be installed (a reference recorded on one iOS
+# version fails on another with pixel diffs)
+if [ "$stack" = swift ]; then
+  dest=$(jq -r '.commands.test // ""' "$cfg" 2>/dev/null | grep -o "platform=iOS Simulator[^'\"]*" | head -n 1)
+  if [ -n "$dest" ]; then
+    case ",$dest," in
+      *,OS=*)
+        os=${dest#*OS=}; os=${os%%,*}
+        if command -v xcrun >/dev/null 2>&1 && runtimes=$(xcrun simctl list runtimes 2>/dev/null); then
+          awk -v v="iOS $os (" 'index($0, v) == 1 { f = 1 } END { exit !f }' <<<"$runtimes" \
+            || say "the iOS $os simulator runtime is not installed: install it (xcodebuild -downloadPlatform iOS) or set OS= in $cfg to one that xcrun simctl list runtimes shows"
+        fi ;;
+      *) say "pin the simulator's iOS version: add ,OS=<version> to the test destination in $cfg (xcrun simctl list devices available shows the installed ones)" ;;
+    esac
+  fi
+fi
+
 # --- mutation testing ----------------------------------------------------------------
 # paths.json → commands.mutation runs on the branch's changed source files (verifier). Init writes the
 # tool's config where the template needs one and says how to add the tool. It installs nothing, except
