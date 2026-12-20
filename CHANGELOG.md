@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [1.21.0] - 2026-12-20
+
+### Added
+
+- **init:** Pin the simulator's iOS version for Swift
+
 ## [1.20.0] - 2026-12-20
 
 ### Added
