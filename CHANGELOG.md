@@ -7,7 +7,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Added
 
-- **init:** Pin the simulator's iOS version for Swift
+- **agents:** Run targeted simulator tests in a background agent
 
 ## [1.19.0] - 2026-12-20
 
