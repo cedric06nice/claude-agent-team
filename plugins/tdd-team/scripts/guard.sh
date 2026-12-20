@@ -28,7 +28,8 @@ role=${agent##*:}
 case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
-  committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer) ;;
+  committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
+  simulator-runner) ;;
   *) exit 0 ;;
 esac
 
@@ -515,7 +516,7 @@ search_ls() {
 }
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
@@ -564,10 +565,126 @@ xcresult_read() {
   inside "$p" || deny "xcresulttool: bundle must stay inside the project: $p"
   allow
 }
+# a path for a run's output: a new or existing name under build/ in the project, no . or .. segments
+build_path() {   # build_path VALUE SUFFIX-GLOB
+  local rel=${1%/}
+  [[ $rel == /* ]] && rel=${rel#"$root/"}
+  # shellcheck disable=SC2053
+  [[ $rel == build/?* ]] && [[ $rel == $2 ]] && [[ /$rel/ != */../* && /$rel/ != */./* ]] && inside "$1"
+}
+# simulator-runner may also copy a bundle's attachments (UI test screenshots) into build/
+xcresult_export() {
+  [ "${#W[@]}" -ge 4 ] && [ "${W[2]}" = export ] && [ "${W[3]}" = attachments ] \
+    || deny "only 'xcrun xcresulttool export attachments --path build/<name>.xcresult --output-path build/<dir> [--test-id <id>] [--only-failures]'"
+  local k=4 a v p="" o="" id="" only=0
+  while [ "$k" -lt "${#W[@]}" ]; do
+    a=${W[$k]}; k=$((k + 1)); v=""
+    case "$a" in
+      --only-failures) [ $only = 0 ] || deny "xcresulttool: --only-failures given twice"; only=1; continue ;;
+      --path|--output-path|--test-id)
+        [ "$k" -lt "${#W[@]}" ] || deny "xcresulttool: $a needs a value"
+        v=${W[$k]}; k=$((k + 1)) ;;
+      *) deny "xcresulttool export: not allowed: $a" ;;
+    esac
+    [ -n "$v" ] && [[ $v != -* ]] || deny "xcresulttool: $a needs a value that does not start with -"
+    case "$a" in
+      --path) [ -z "$p" ] || deny "xcresulttool: one --path only"; p=$v ;;
+      --output-path) [ -z "$o" ] || deny "xcresulttool: one --output-path only"; o=$v ;;
+      --test-id) [ -z "$id" ] || deny "xcresulttool: one --test-id only"; id=$v ;;
+    esac
+  done
+  [ -n "$p" ] && [ -n "$o" ] || deny "xcresulttool export attachments needs --path and --output-path"
+  build_path "$p" 'build/?*.xcresult' || deny "xcresulttool reads only bundles under build/: $p"
+  build_path "$o" 'build/?*' || deny "xcresulttool writes attachments only under build/: $o"
+  [[ ${o%/} == *.xcresult || ${o%/} == *.xcresult/* ]] && deny "xcresulttool: --output-path may not be a result bundle: $o"
+  allow
+}
 case "$role" in
   test-writer|test-reviewer|verifier)
     [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ] && xcresult_read ;;
+  simulator-runner)
+    if [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ]; then
+      [ "${W[2]:-}" = export ] && xcresult_export
+      xcresult_read
+    fi ;;
 esac
+
+# --- simulator runs ------------------------------------------------------------------
+# simulator-runner runs one targeted xcodebuild test (a test, a class, a plan, a simulator) for the
+# person or the orchestrator and reports from the bundle. xcodebuild test runs outside the sandbox
+# (excludedCommands), so every option is on an allowlist: no build settings (KEY=VALUE), no
+# -xcconfig, -toolchain or -archivePath; output only under build/.
+# patterns with spaces live in variables: bash 3.2 and 5 read them the same way
+SIM_RE='^platform=(iOS|watchOS|tvOS|visionOS) Simulator,'
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9 _.+-]*$'
+xcodebuild_test() {
+  local k=2 a v n=0
+  [ "${W[1]:-}" = test ] || deny "only 'xcodebuild test …' (build with /tdd-team:fix-build)"
+  while [ "$k" -lt "${#W[@]}" ]; do
+    a=${W[$k]}; k=$((k + 1))
+    case "$a" in
+      -quiet|-retry-tests-on-failure|-run-tests-until-failure) continue ;;
+      -only-testing:?*|-skip-testing:?*)
+        v=${a#*:}
+        [[ $v =~ ^[A-Za-z0-9_./-]+$ ]] || deny "xcodebuild: test identifier must be Target[/Class[/method]]: $v"
+        continue ;;
+      -scheme|-project|-workspace|-destination|-testPlan|-only-testing|-skip-testing|\
+      -only-test-configuration|-skip-test-configuration|-derivedDataPath|-resultBundlePath|\
+      -enableCodeCoverage|-configuration|-sdk|-test-iterations|-parallel-testing-enabled|\
+      -parallel-testing-worker-count|-maximum-concurrent-test-simulator-destinations|\
+      -test-timeouts-enabled|-default-test-execution-time-allowance|-maximum-test-execution-time-allowance|\
+      -collect-test-diagnostics|-testLanguage|-testRegion|-destination-timeout)
+        [ "$k" -lt "${#W[@]}" ] || deny "xcodebuild: $a needs a value"
+        v=${W[$k]}; k=$((k + 1))
+        [ -n "$v" ] && [[ $v != -* ]] || deny "xcodebuild: $a needs a value that does not start with -" ;;
+      *) deny "xcodebuild option not allowed for $role: $a (build settings, -xcconfig, -toolchain and archives are refused)" ;;
+    esac
+    case "$a" in
+      -project)
+        { [[ $v == *.xcodeproj ]] && [[ $v != /* ]] && [[ /$v/ != */../* ]] && inside "$v"; } \
+          || deny "xcodebuild: -project must be a .xcodeproj inside the project: $v" ;;
+      -workspace)
+        { [[ $v == *.xcworkspace ]] && [[ $v != /* ]] && [[ /$v/ != */../* ]] && inside "$v"; } \
+          || deny "xcodebuild: -workspace must be a .xcworkspace inside the project: $v" ;;
+      -destination)
+        [[ $v =~ $SIM_RE ]] && [[ $v != *$'\n'* ]] \
+          || deny "xcodebuild: -destination must be a simulator: 'platform=iOS Simulator,name=<device>' (got $v)" ;;
+      -only-testing|-skip-testing)
+        [[ $v =~ ^[A-Za-z0-9_./-]+$ ]] || deny "xcodebuild: test identifier must be Target[/Class[/method]]: $v" ;;
+      -derivedDataPath)
+        build_path "$v" 'build/?*' || deny "xcodebuild: -derivedDataPath must be under build/: $v" ;;
+      -resultBundlePath)
+        build_path "$v" 'build/?*.xcresult' || deny "xcodebuild: -resultBundlePath must be build/<name>.xcresult: $v"
+        [ -e "$root/${v#"$root/"}" ] && deny "xcodebuild: $v already exists; pick a new bundle name" ;;
+      -enableCodeCoverage|-parallel-testing-enabled|-test-timeouts-enabled)
+        case "$v" in YES|NO) ;; *) deny "xcodebuild: $a takes YES or NO" ;; esac ;;
+      -collect-test-diagnostics)
+        case "$v" in on-failure|never) ;; *) deny "xcodebuild: $a takes on-failure or never" ;; esac ;;
+      -test-iterations|-parallel-testing-worker-count|-maximum-concurrent-test-simulator-destinations|\
+      -default-test-execution-time-allowance|-maximum-test-execution-time-allowance|-destination-timeout)
+        [[ $v =~ ^[1-9][0-9]{0,4}$ ]] || deny "xcodebuild: $a takes a number" ;;
+      *)
+        [[ $v =~ $NAME_RE ]] || deny "xcodebuild: $a takes a plain name: $v" ;;
+    esac
+    case "$a" in -scheme) n=$((n + 1)) ;; esac
+  done
+  [ "$n" -eq 1 ] || deny "xcodebuild test needs exactly one -scheme"
+  allow
+}
+if [ "$role" = simulator-runner ]; then
+  [ "${W[0]}" = xcodebuild ] && xcodebuild_test
+  # which simulators exist: read-only
+  if [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = simctl ]; then
+    [ "${W[2]:-}" = list ] || deny "only 'xcrun simctl list [devices|runtimes|devicetypes] [available] [-j]'"
+    k=3; while [ "$k" -lt "${#W[@]}" ]; do
+      case "${W[$k]}" in devices|runtimes|devicetypes|available|-j|--json) ;;
+        *) deny "only 'xcrun simctl list [devices|runtimes|devicetypes] [available] [-j]'" ;; esac
+      k=$((k + 1))
+    done
+    allow
+  fi
+  deny "simulator-runner runs only 'xcodebuild test …', 'xcrun simctl list …', xcresulttool reads/exports and find/grep/ls: $c"
+fi
 
 # --- per-role commands ---------------------------------------------------------
 case "$role" in

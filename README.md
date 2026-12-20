@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace (`cedric06nice-tools`) with two plugins:
 
-- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 20 least-privilege agents.
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 21 least-privilege agents.
 - **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). Details: [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 The setup guide below goes from a bare Mac to a repository where the tdd-team opens PRs, CI cuts releases, and reviewer-team reviews (and optionally merges) every night. Steps 1 to 3 are needed once per Mac; steps 4 to 9 once per repository. Every command is meant to be copied as is, after setting the variables in step 4.
@@ -381,7 +381,7 @@ claude-agent-team/
 │   └── pr-title/                        composite action behind tdd-pr-title.yml (squash-title tier)
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json
-│   ├── agents/                          orchestrator + 20 agents
+│   ├── agents/                          orchestrator + 21 agents
 │   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
 │   ├── bin/tdd-issue                    files found problems as issues, or private security advisories on public repos
 │   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
@@ -438,6 +438,14 @@ claude-agent-team/
 
 Problems the run sees but does not fix are recorded instead of lost or fixed out of scope: reviewers report problems that predate the change as `[found]`, and the orchestrator adds `should` findings it dropped, mutants that survive without a `mutation_min` gate, questions you postponed and loop limits you stopped at. At approval it lists them; after your yes `issue-filer` files each through `bin/tdd-issue`: a GitHub issue labelled `tdd-team:found` and `tdd-team:<kind>` (`bug`, `debt`, `test`, `docs`, `question`), with a hidden `<!-- tdd-team:found v1 {...} -->` block (kind, fingerprint, files) that tools can read back. The same item is never filed twice, and one closed as *not planned* is not filed again. A security problem is fixed on the branch when it is in the change's own lines; one that predates it becomes a **draft private security advisory** when the repository is public (it needs an admin or security-manager gh login, and is never downgraded to a public issue: a refusal stops and tells you), or an issue labelled `security` when the repository is private. The PR body links the filed issues and never names an advisory. At the start of each run the analyst runs `tdd-issue list` and the orchestrator asks whether related found items should be fixed on the same branch (`Closes #31`).
 
+## Simulator runs
+
+`simulator-runner` runs one targeted `xcodebuild test` on a simulator so you don't have to type it on the Mac: a single test or class, a named simulator, a test plan, a result bundle you want to keep. Ask in any session where the plugin is on, including the plain `claude` session you reach through Remote Control from your phone: "run `SwiftQuestUITests/DuoPoseUITests/testLessonsInEveryPose` on iPhone Duo, bundle duo-dark-6". It checks the simulator exists (`xcrun simctl list devices available`), runs once with `-resultBundlePath build/<name>.xcresult` (a new name each run), reads the failures from the bundle, exports the failing tests' screenshots into `build/<name>-attachments/` and looks at them, then reports a verdict line, each failure with its message, `file:line` and what the screenshot shows, the bundle path and the exact command. It runs in the background, so the session stays free while the simulator works, and it never edits anything. The orchestrator uses it too, instead of handing you a command.
+
+Two settings decide whether it can finish without you at the keyboard:
+- `xcodebuild test` runs outside the sandbox (xctest needs a pseudo-terminal), so Claude Code asks before each run; through Remote Control the prompt reaches your phone. To skip it, add `"permissions": {"allow": ["Bash(xcodebuild test *)"]}` to the project's `.claude/settings.local.json`. That rule also lets the main session run any `xcodebuild test` without asking; inside tdd-team agents the guard still holds them to the allowlist below.
+- A Bash call stops after 10 minutes by default. For longer UI suites raise it with `"env": {"BASH_MAX_TIMEOUT_MS": "3600000"}` in the same file.
+
 ## Mutation testing
 
 `paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
@@ -466,6 +474,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test |
 | issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `tdd-issue list`, `tdd-issue file <kind> [<severity>]` |
+| simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, the xcresulttool reads plus `export attachments` into `build/` |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `tdd-issue list` for the analyst, test for test-reviewer, and for the verifier test, coverage, lint, format_check and mutation) |
 
