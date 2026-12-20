@@ -60,7 +60,12 @@ jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
 
 # --- helpers -----------------------------------------------------------------
 globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' "$cfg"; }
-cfgcmd() { jq -r --arg k "$1" '.commands[$k] // empty' "$cfg"; }
+cfgcmd() {   # cfgcmd KEY, or test_suites:NAME for one extra test suite; strings only
+  case "$1" in
+    test_suites:*) jq -r --arg n "${1#test_suites:}" '.commands.test_suites | objects | .[$n] // empty | strings' "$cfg" ;;
+    *) jq -r --arg k "$1" '.commands[$k] // empty' "$cfg" ;;
+  esac
+}
 # release "ci": CI writes the version and release notes after the merge, so no agent does
 ci_release() { [ "$(jq -r '.release // "branch"' "$cfg")" = ci ]; }
 in_git() { git -C "$root" "$@" 2>/dev/null; }
@@ -274,6 +279,42 @@ is_cmd() {
   done
   W=("${mine[@]}")
   return 1
+}
+
+# optional extra test suites: paths.json → commands.test_suites, a map from a name ([a-z0-9_-]+) to a
+# command. Every role that may run test may run any suite, with the same prefix rule as is_cmd. Coverage
+# still comes only from commands.test. A malformed map or entry is skipped, never trusted, and named in
+# the refusal so the user can fix paths.json.
+SUITE_NOTE=""
+suite_names() {
+  jq -r '.commands.test_suites // {} | if type == "object" then to_entries[]
+    | select((.key | test("^[a-z0-9_-]+$")) and (.value | type == "string") and (.value | length > 0)) | .key
+    else empty end' "$cfg"
+}
+suite_bad() {   # one line naming what is wrong with commands.test_suites, or nothing
+  jq -r '.commands.test_suites // {} | if type != "object" then "commands.test_suites is not an object"
+    else [to_entries[] | select(((.key | test("^[a-z0-9_-]+$")) and (.value | type == "string") and (.value | length > 0)) | not)
+      | .key | tojson] | if length > 0 then "test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string): " + join(", ") else empty end
+    end' "$cfg"
+}
+is_suite() {
+  local n v bad ok=1
+  local -a names mine
+  mine=("${W[@]}")
+  names=()
+  while IFS= read -r n; do [ -n "$n" ] && names[${#names[@]}]=$n; done < <(suite_names)
+  bad=$(suite_bad)
+  for n in ${names[@]+"${names[@]}"}; do
+    v=$(cfgcmd "test_suites:$n")
+    if ! split "$v"; then
+      bad="${bad:+$bad; }test_suites.$n ignored: $SPLIT_ERR"; W=("${mine[@]}"); continue
+    fi
+    W=("${mine[@]}")
+    is_cmd "test_suites:$n" && { ok=0; break; }
+  done
+  W=("${mine[@]}")
+  [ -n "$bad" ] && SUITE_NOTE=" ($bad)"
+  return $ok
 }
 
 # the exact project command from paths.json, no extra words (read-only checks such as format_check,
@@ -750,17 +791,21 @@ case "$role" in
 
   test-writer)
     is_cmd test coverage coverage_report && allow
+    is_suite && allow
     is_exact format_check && allow ;;
 
   test-reviewer)
-    is_cmd test coverage coverage_report && allow ;;
+    is_cmd test coverage coverage_report && allow
+    is_suite && allow ;;
 
   implementer|refactorer)
     is_cmd test coverage coverage_report lint format deps_add && allow
+    is_suite && allow
     is_exact format_check && allow ;;
 
   verifier)
     is_cmd test coverage coverage_report lint mutation && allow
+    is_suite && allow
     is_exact format_check && allow ;;
 
   committer|version-manager|merge-guard)
@@ -851,7 +896,8 @@ case "$role" in
           esac
         fi ;;
     esac
-    is_cmd test coverage coverage_report && allow ;;
+    is_cmd test coverage coverage_report && allow
+    is_suite && allow ;;
 
   review-reader)
     # the reviewer-team review of one PR, read through the plugin's own tool
@@ -932,4 +978,4 @@ case "$role" in
       [ "$(npos)" -eq 0 ] || deny "gh repo view of this repository only"; allow; fi ;;
 esac
 
-deny "command not allowed for $role: $c"
+deny "command not allowed for $role: $c$SUITE_NOTE"

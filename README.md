@@ -127,7 +127,7 @@ It runs `bin/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it neve
 
 | File | What | Committed |
 |---|---|---|
-| `.claude/paths.json` | the stack's folders and commands (test, coverage, lint, format, mutation, …), `coverage_min`, `release` | yes |
+| `.claude/paths.json` | the stack's folders and commands (test, extra test suites, coverage, lint, format, mutation, …), `coverage_min`, `release` | yes |
 | `CLAUDE.md` | template sections merged in; existing sections are never rewritten | yes |
 | `.claude/settings.local.json` | the Bash sandbox for this repository (per machine) | no (git-ignored) |
 | `.github/workflows/tdd-release.yml`, `tdd-pr-title.yml` | with `ci` only: the release PR and the PR title check | yes |
@@ -136,6 +136,14 @@ It runs `bin/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it neve
 Then finish what it asks for, in the same session:
 
 - Check `.claude/paths.json`: `src` and `test` folders exist, every command runs, `coverage_min` ≥ 75. Swift: replace every `MyApp` (scheme from `xcodebuild -list`, simulator from `xcrun simctl list devices available`). A SwiftPM package needs `--disable-sandbox` after `swift build` / `swift test`.
+- Extra test runners (optional): `commands.test_suites` maps a suite name (`[a-z0-9_-]+`) to a command, for tests the main `test` command does not run, such as shell tests next to `xcodebuild`:
+  ```json
+  "commands": {
+    "test": "xcodebuild test -scheme MyApp …",
+    "test_suites": { "shell": "zsh -f tools/screenshots/tests/run.zsh" }
+  }
+  ```
+  Every agent that may run `test` may run any suite (plain arguments may follow, nothing the shell would interpret). test-writer, implementer and refactorer run the suite that covers what they are changing instead of the full `test`; the verifier runs `test` plus every suite, reports each as `SUITE <name>: passed|failed`, and a failing suite fails the gate. Coverage still comes only from `test`. Suites run inside the Bash sandbox like `test`, so pick a command that works there. Keep the suite's test files under the `test` globs (test-writer writes only there) and the code it tests under `src`. A malformed name or command is ignored, and the guard names it when it refuses the call.
 - Fill in **Stack** and **Release notes** in `CLAUDE.md`.
 - Install the mutation tool it prints yourself: `bun add -d @stryker-mutator/core` (TypeScript), `dart pub add dev:mutation_test` (Flutter), `brew install muter-mutation-testing/formulae/muter` (Swift; init offers to run it and `muter init` for you, with `--install-mutation`, after your yes). Leave `mutation_min` unset until a few runs show real scores.
 - Restart `claude` once: the sandbox is on from the next session (`/sandbox` shows it).
@@ -467,16 +475,16 @@ Two modes, set by `release` in `.claude/paths.json`:
 
 | Agent | May write | May run |
 |---|---|---|
-| test-writer | `test` globs | git read, test, coverage, format_check |
-| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, coverage, lint, format, format_check, deps_add |
+| test-writer | `test` globs | git read, test, test_suites, coverage, format_check |
+| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_suites, coverage, lint, format, format_check, deps_add |
 | doc-writer | `docs` globs | — |
-| version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, coverage, `tdd-changelog [--check]`, `tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
-| committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, coverage |
-| merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test |
+| version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `tdd-changelog [--check]`, `tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
+| committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, test_suites, coverage |
+| merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test, test_suites |
 | issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `tdd-issue list`, `tdd-issue file <kind> [<severity>]` |
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/` |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `tdd-issue list` for the analyst, test for test-reviewer, and for the verifier test, coverage, lint, format_check and mutation) |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `tdd-issue list` for the analyst, test and test_suites for test-reviewer, and for the verifier test, test_suites, coverage, lint, format_check and mutation) |
 
 Every agent that has Bash may also search: on native macOS and Linux builds Claude Code gives such an agent no Glob or Grep tool (it searches with `find` and `grep`, run as embedded bfs and ugrep), so the guard allows read-only `find`, `grep` and `ls` inside the project. `find` takes only tests such as `-name`, `-path`, `-type` and `-maxdepth` (never `-exec`, `-ok`, `-delete`, `-fprint`, `-L`); `grep` takes the usual read flags but not `-R`, `-f` or `-z`; any path, and any symlink on the way to it, must stay in the project. Agents without Bash (architect, the four reviewers, doc-writer, the orchestrator) keep the Glob and Grep tools and get no shell.
 

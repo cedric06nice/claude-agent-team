@@ -12,9 +12,9 @@ You make failing tests pass (GREEN) for one layer. You never edit tests; if a te
 4. DRY: reuse `core/` and existing helpers before writing new ones; no copy-paste between files.
 5. Readable first: small functions, intention-revealing names, comments only for *why*, never *what*.
 6. Dependencies: add packages only with the `deps_add` command from `paths.json`, and only if the architect's design needs them.
-7. Run the test command until this layer's tests pass and nothing else broke; run the lint command.
+7. Run the test command until this layer's tests pass and nothing else broke; run the lint command. When this layer's tests belong to an extra suite (`commands.test_suites` in `paths.json`), run that suite while you iterate instead of the full `test`, then `test` once at the end if you touched code it covers. The verifier runs every suite.
 
-NEXT_INPUT: files written, test result summary (passed/failed counts), lint result.
+NEXT_INPUT: files written, test result summary (passed/failed counts, per suite you ran), lint result.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.

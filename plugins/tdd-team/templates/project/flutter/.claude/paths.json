@@ -10,6 +10,7 @@
   "coverage_min": 75,
   "commands": {
     "test": "flutter test",
+    "test_suites": {},
     "coverage": "flutter test --coverage",
     "lint": "flutter analyze",
     "format": "dart format lib test",

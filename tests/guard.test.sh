@@ -794,5 +794,65 @@ for a in verifier test-writer implementer orchestrator; do
   deny $a 'xcrun simctl ui booted appearance dark'
 done
 
+# --- extra test suites: paths.json → commands.test_suites ---------------------------------------
+cp "$proj/.claude/paths.json" "$tmp/paths.suites.json"
+suites() { jq --argjson s "$1" '.commands.test_suites = $s' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"; }
+says() {   # says AGENT CMD TEXT : the guard refuses CMD and its message contains TEXT
+  local out
+  out=$(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" 2>&1 >/dev/null <<<"$(jq -cn --arg a "$1" --arg c "$2" --arg d "$proj" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}')")
+  case "$out" in
+    *"$3"*) pass=$((pass + 1)) ;;
+    *) fail=$((fail + 1)); printf 'FAIL  message lacks "%s"  [%s] %s: %s\n' "$3" "$1" "$2" "$out" ;;
+  esac
+}
+suites '{"shell": "zsh -f tools/screenshots/tests/run.zsh", "e2e_ui-2": "bun run e2e"}'
+for r in test-writer test-reviewer implementer refactorer verifier committer version-manager merge-guard; do
+  allow $r 'zsh -f tools/screenshots/tests/run.zsh'
+  allow $r 'zsh -f tools/screenshots/tests/run.zsh tools/screenshots/tests/frame.test.zsh'
+  allow $r 'bun run e2e'
+  allow $r 'bun test'                                   # the main suite is unchanged
+  deny  $r 'zsh -f tools/screenshots/tests/other.zsh'  # not a configured suite
+  deny  $r 'zsh -f tools/screenshots/tests'
+  deny  $r 'zsh tools/screenshots/tests/run.zsh'        # words must match from the start
+  deny  $r 'zsh -f tools/screenshots/tests/run.zsh; rm -rf src'
+  deny  $r 'zsh -f tools/screenshots/tests/run.zsh && rm -rf src'
+  deny  $r 'zsh -f tools/screenshots/tests/run.zsh | tee x'
+  deny  $r 'zsh -f tools/screenshots/tests/run.zsh > out.txt'
+  deny  $r 'shell'                                      # the suite name is not a command
+done
+for r in requirements-analyst architect branch-preparer code-reviewer architecture-guard security-reviewer \
+  comment-cleaner doc-writer git-publisher review-reader review-replier issue-filer orchestrator simulator-runner; do
+  deny $r 'zsh -f tools/screenshots/tests/run.zsh'
+  deny $r 'bun run e2e'
+done
+# malformed entries are ignored and named in the refusal; the valid ones still work
+suites '{"ok": "bun run e2e", "Bad Name": "zsh x.zsh", "../x": "zsh y.zsh", "num": 3, "empty": "", "chain": "zsh a.zsh && rm -rf src", "sub": "zsh $(whoami).zsh"}'
+allow verifier 'bun run e2e'
+deny  verifier 'zsh x.zsh'
+deny  verifier 'zsh y.zsh'
+deny  verifier 'zsh a.zsh'
+deny  verifier '3'
+says  verifier 'zsh x.zsh' '"Bad Name"'
+says  verifier 'zsh x.zsh' '"../x"'
+says  verifier 'zsh x.zsh' '"num"'
+says  verifier 'zsh x.zsh' '"empty"'
+says  verifier 'zsh a.zsh' 'test_suites.chain ignored'
+says  verifier 'zsh a.zsh' 'test_suites.sub ignored'
+# not an object, empty or missing: nothing extra is allowed, nothing crashes
+for s in '"zsh run.zsh"' '["zsh run.zsh"]' 'null' '{}' '3'; do
+  suites "$s"
+  allow verifier 'bun test'
+  deny  verifier 'zsh run.zsh'
+done
+suites '"zsh run.zsh"'
+says  verifier 'zsh run.zsh' 'commands.test_suites is not an object'
+jq 'del(.commands.test_suites)' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+allow test-writer 'bun test'
+deny  test-writer 'zsh -f tools/screenshots/tests/run.zsh'
+jq '.commands = {"test_suites": {"shell": "zsh run.zsh"}}' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+allow test-writer 'zsh run.zsh'                     # a suite without a main test command still works
+deny  test-writer 'bun test'
+cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
+
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

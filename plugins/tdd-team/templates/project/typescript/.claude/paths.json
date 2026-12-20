@@ -10,6 +10,7 @@
   "coverage_min": 75,
   "commands": {
     "test": "bun test",
+    "test_suites": {},
     "coverage": "bun test --coverage",
     "lint": "bunx tsc --noEmit",
     "format": "bunx biome format --write src test",
