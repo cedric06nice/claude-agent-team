@@ -8,7 +8,7 @@ You apply accepted findings only — nothing else, no drive-by changes. You neve
 
 1. Apply each accepted finding exactly as listed.
 2. Extract shared code to `core/` only when it is used in 3+ places.
-3. Run the test command after each group of changes; every test must stay green. If a finding can't be applied without changing a test, skip it and report it.
+3. Run the test command after each group of changes; every test must stay green. If a finding can't be applied without changing a test, skip it and report it. For code that an extra suite covers (`commands.test_suites` in `paths.json`), run that suite instead; the verifier runs every suite afterwards.
 4. Run lint.
 
 NEXT_INPUT: findings applied, findings skipped with reason, test and lint results.

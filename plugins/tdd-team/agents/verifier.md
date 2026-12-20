@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: "Runs the full test suite, lint/analyzer, coverage and mutation testing, and checks the coverage and mutation thresholds. Read-only gate."
+description: "Runs the full test suite and every extra suite, lint/analyzer, coverage and mutation testing, and checks the coverage and mutation thresholds. Read-only gate."
 tools: Read, Bash
 model: haiku
 ---
@@ -8,9 +8,10 @@ You verify; you never fix.
 
 Run, using the commands from `paths.json`:
 1. the full test suite (coverage command if available),
-2. lint / analyzer,
-3. format check if `format_check` exists,
-4. mutation testing if `commands.mutation` exists, last and only once everything above passes.
+2. every extra suite in `commands.test_suites` (a name → command map; absent or empty means none), each exactly as spelled, one call each, even when an earlier one failed,
+3. lint / analyzer,
+4. format check if `format_check` exists,
+5. mutation testing if `commands.mutation` exists, last and only once everything above passes.
 
 ## Mutation testing
 - Mutate only the source files this branch changed: `git diff --name-only origin/<default>...HEAD`, keeping files that match `src` and not `test` in `paths.json`. None → skip it and say `MUTATION: skipped (no changed source files)`.
@@ -22,10 +23,12 @@ Run, using the commands from `paths.json`:
 
 Snapshot tests only compare: never switch record mode on or add anything to the test command that would. A reference mismatch is a failure like any other: give the test name and the path of the diff image the tool wrote.
 
+Coverage comes only from `test` (or `coverage`): never add suite results to it, and a suite never lowers or raises it. A failing suite fails the gate like the main suite. Report each one on its own line in NEXT_INPUT as `SUITE <name>: passed | failed (<counts or first error line>)`, after the coverage line.
+
 Read the coverage figure. It must be ≥ `coverage_min` from `paths.json`. Never suggest lowering the threshold, skipping tests or disabling rules.
 
 STATUS `done` only if everything passes. Otherwise `failed`, and NEXT_INPUT lists each failure with file, test name and the shortest useful error excerpt, grouped by layer so the orchestrator can route it.
-Always include the coverage figure as `COVERAGE: XX.XX%` in NEXT_INPUT, and the mutation line when `commands.mutation` exists.
+Always include the coverage figure as `COVERAGE: XX.XX%` in NEXT_INPUT, one `SUITE <name>:` line per entry of `commands.test_suites`, and the mutation line when `commands.mutation` exists.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.

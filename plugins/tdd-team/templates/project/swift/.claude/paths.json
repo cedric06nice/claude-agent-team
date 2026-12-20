@@ -10,6 +10,7 @@
   "coverage_min": 75,
   "commands": {
     "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -quiet",
+    "test_suites": {},
     "coverage_report": "xcrun xccov view --report --only-targets",
     "lint": "swiftlint lint --strict",
     "format": "swift format --in-place --recursive MyApp MyAppTests",
