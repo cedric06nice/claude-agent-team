@@ -617,6 +617,7 @@ esac
 # patterns with spaces live in variables: bash 3.2 and 5 read them the same way
 SIM_RE='^platform=(iOS|watchOS|tvOS|visionOS) Simulator,'
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9 _.+-]*$'
+SIM_UDID_RE='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
 xcodebuild_test() {
   local k=2 a v n=0
   [ "${W[1]:-}" = test ] || deny "only 'xcodebuild test …' (build with /tdd-team:fix-build)"
@@ -673,9 +674,23 @@ xcodebuild_test() {
 }
 if [ "$role" = simulator-runner ]; then
   [ "${W[0]}" = xcodebuild ] && xcodebuild_test
-  # which simulators exist: read-only
   if [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = simctl ]; then
-    [ "${W[2]:-}" = list ] || deny "only 'xcrun simctl list [devices|runtimes|devicetypes] [available] [-j]'"
+    # light or dark mode for a run: read or set one simulator's appearance, and boot it by UDID so it
+    # can be set before xcodebuild starts. Nothing that erases, deletes or changes other settings.
+    if [ "${W[2]:-}" = ui ]; then
+      [ "${#W[@]}" -ge 5 ] && [ "${#W[@]}" -le 6 ] && [ "${W[4]}" = appearance ] \
+        || deny "only 'xcrun simctl ui <udid|booted> appearance [dark|light]'"
+      [[ ${W[3]} =~ $SIM_UDID_RE || ${W[3]} = booted ]] || deny "simctl ui: a UDID or 'booted', not $(printf %q "${W[3]}")"
+      [ "${#W[@]}" -eq 5 ] && allow
+      case "${W[5]}" in dark|light) allow ;; esac
+      deny "simctl ui: appearance dark|light only"
+    fi
+    if [ "${W[2]:-}" = boot ]; then
+      [ "${#W[@]}" -eq 4 ] && [[ ${W[3]} =~ $SIM_UDID_RE ]] || deny "only 'xcrun simctl boot <udid>' (the UDID from simctl list)"
+      allow
+    fi
+    # which simulators exist: read-only
+    [ "${W[2]:-}" = list ] || deny "only 'xcrun simctl list …', 'xcrun simctl ui <udid|booted> appearance [dark|light]' or 'xcrun simctl boot <udid>'"
     k=3; while [ "$k" -lt "${#W[@]}" ]; do
       case "${W[$k]}" in devices|runtimes|devicetypes|available|-j|--json) ;;
         *) deny "only 'xcrun simctl list [devices|runtimes|devicetypes] [available] [-j]'" ;; esac
@@ -683,7 +698,7 @@ if [ "$role" = simulator-runner ]; then
     done
     allow
   fi
-  deny "simulator-runner runs only 'xcodebuild test …', 'xcrun simctl list …', xcresulttool reads/exports and find/grep/ls: $c"
+  deny "simulator-runner runs only 'xcodebuild test …', 'xcrun simctl list|ui|boot …', xcresulttool reads/exports and find/grep/ls: $c"
 fi
 
 # --- per-role commands ---------------------------------------------------------
