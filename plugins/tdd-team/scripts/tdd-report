@@ -141,12 +141,15 @@ report=$(jq -r --arg b "$branch" --argjson usage "$usage" '
     [$runs | group_by(.role)[] | {role: .[0].role, first: (map(.first) | min), runs: .}] | sort_by(.first) as $roles
   | if ($ev | length) == 0 then "# Run report: \($b)\n\nNo events logged for this branch yet."
     else
-      ([$runs[] | select(.time == null)] | length) as $notime
+      # a verifier run after a failed or blocked one is a retry; the rest are the planned runs
+      ([$runs[] | select(.role == "verifier")] as $v
+       | [range(1; $v | length) | select($v[. - 1].status | IN("failed", "blocked"))] | length) as $retries
+      | ([$runs[] | select(.time == null)] | length) as $notime
       | ([$runs[] | select(.use == null)] | length) as $notok
       | [ "# Run report: \($b)", "",
           "- Agents: \($runs | length) runs over \(($ev | map(.t) | max) - ($ev | map(.t) | min) | dur)",
           "- Tokens: \(total(.in) | num) in, \(total(.cached) | num) cached, \(total(.out) | num) out",
-          "- Loops: test-review \(count("test-reviewer")), verify \(count("verifier")), refactor \(count("refactorer"))",
+          "- Loops: test-review \(count("test-reviewer")), verify \(count("verifier")) (\(count("verifier") - $retries) planned, \($retries) \(if $retries == 1 then "retry" else "retries" end)), refactor \(count("refactorer"))",
           "- Guard refusals: \($refusals | length)", "",
           "| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Status |",
           "|---|---|---|---|---|---|---|---|",

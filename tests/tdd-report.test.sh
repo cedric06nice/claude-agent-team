@@ -104,7 +104,7 @@ expect_same 'full run: whole report' '# Run report: feat/9-filter
 
 - Agents: 7 runs over 21m 40s
 - Tokens: 4.1k in, 3.5k cached, 1.1k out
-- Loops: test-review 1, verify 3, refactor 1
+- Loops: test-review 1, verify 3 (2 planned, 1 retry), refactor 1
 - Guard refusals: 3
 
 | Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Status |
@@ -148,6 +148,15 @@ st s 4000 implementer big2 feat/10-big
 sp s 4010 implementer big2 feat/10-big 'done'
 msg h1 claude-sonnet-5-5 1 0 0 1 >"$tx/big2.jsonl"
 rep; if grep -qF '| implementer | 2 | claude-opus-5-5, claude-sonnet-5-5 |' "$tmp/out"; then ok; else ko "two models listed ($(cat "$tmp/out"))"; fi
+
+# verify loops: planned runs (after GREEN, refactor, merge-guard, Full verify) are not retries;
+# a run after a failed or blocked verifier run is
+st s 5000 verifier pv1 feat/10-big; sp s 5010 verifier pv1 feat/10-big 'done'
+st s 5100 verifier pv2 feat/10-big; sp s 5110 verifier pv2 feat/10-big 'blocked'
+st s 5200 verifier pv3 feat/10-big; sp s 5210 verifier pv3 feat/10-big 'failed'
+st s 5300 verifier pv4 feat/10-big; sp s 5310 verifier pv4 feat/10-big 'done'
+st s 5400 verifier pv5 feat/10-big; sp s 5410 verifier pv5 feat/10-big 'done'
+rep; if grep -qF -- '- Loops: test-review 0, verify 5 (3 planned, 2 retries), refactor 0' "$tmp/out"; then ok; else ko "verify loops: retries split from planned runs ($(grep Loops "$tmp/out"))"; fi
 
 # --- resume: where a stopped run stands ---------------------------------------------
 git -C "$proj" switch -q -c feat/11-resume
