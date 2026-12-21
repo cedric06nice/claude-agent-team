@@ -28,7 +28,9 @@ case "${1:-}:$#" in
   *) bad ;;
 esac
 command -v jq >/dev/null 2>&1 || die "jq is required"
-here=$(cd "$(dirname "$0")" && pwd -P)
+self=$0   # follow links (install-commands puts symlinks on the user's PATH) to the real script
+while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
 work="$gitdir/reviewer-team"
 

@@ -9,6 +9,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
 guard="$repo/plugins/tdd-team/scripts/guard.sh"
+T="$repo/plugins/tdd-team/scripts"   # the plugin scripts, called by full path
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/guard-test.XXXXXX")
@@ -344,19 +345,19 @@ deny_write  $v src/a.ts
 deny $v 'git reset --hard HEAD~1'
 deny $v 'git commit --amend -m x'
 deny $v 'git commit -m "release 1.2.0"'
-allow $v 'tdd-changelog'
-allow $v 'tdd-changelog --check'
-deny  $v 'tdd-changelog --backfill'
-deny  $v 'tdd-changelog --file x.md'
-deny  $v 'tdd-changelog --check --file x.md'
-deny  $v 'tdd-changelog x'
-deny  committer 'tdd-changelog'
-allow $v 'tdd-release --dry-run'
-deny  $v 'tdd-release'
-deny  $v 'tdd-release --pending-tag'
-deny  $v 'tdd-release --dry-run --check-title x'
-deny  committer 'tdd-release --dry-run'
-deny  doc-writer 'tdd-changelog'
+allow $v "$T/tdd-changelog"
+allow $v "$T/tdd-changelog --check"
+deny  $v "$T/tdd-changelog --backfill"
+deny  $v "$T/tdd-changelog --file x.md"
+deny  $v "$T/tdd-changelog --check --file x.md"
+deny  $v "$T/tdd-changelog x"
+deny  committer "$T/tdd-changelog"
+allow $v "$T/tdd-release --dry-run"
+deny  $v "$T/tdd-release"
+deny  $v "$T/tdd-release --pending-tag"
+deny  $v "$T/tdd-release --dry-run --check-title x"
+deny  committer "$T/tdd-release --dry-run"
+deny  doc-writer "$T/tdd-changelog"
 allow $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # exactly 72 characters, 76 bytes
 deny  $m 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"'   # 73 characters
 
@@ -367,16 +368,16 @@ deny_write  $v package.json
 deny_write  $v CHANGELOG.md
 deny  $v 'git add package.json CHANGELOG.md'
 deny  $v 'git commit -m "🔖 chore(release): 1.2.0 (build 5) (coverage: 85.00%)"'
-deny  $v 'tdd-changelog'
-allow $v 'tdd-changelog --check'
-allow $v 'tdd-release --dry-run'
+deny  $v "$T/tdd-changelog"
+allow $v "$T/tdd-changelog --check"
+allow $v "$T/tdd-release --dry-run"
 allow $v 'git describe --tags --abbrev=0'
 allow $v 'bun test'
 allow committer 'git add -A'
 allow committer 'git commit -m "✨ feat: add filter (coverage: 85.00%)"'
 jq '. + {release: "branch"}' "$tmp/paths.branch.json" >"$proj/.claude/paths.json"
 allow_write $v package.json
-allow $v 'tdd-changelog'
+allow $v "$T/tdd-changelog"
 cp "$tmp/paths.branch.json" "$proj/.claude/paths.json"
 
 # --- merge-guard (branch not pushed yet, HEAD is a 🔖 commit) --------------------
@@ -556,25 +557,25 @@ for a in review-reader review-replier; do
   deny  $a 'gh pr merge 12 --squash'
   deny  $a 'gh api graphql -f query=x'
   deny  $a 'gh pr comment 12 --body x'
-  deny  $a 'tdd-review read 12 13'
-  deny  $a 'tdd-review resolve PRRT_a'
-  deny  $a 'tdd-release --dry-run'
+  deny  $a "$T/tdd-review read 12 13"
+  deny  $a "$T/tdd-review resolve PRRT_a"
+  deny  $a "$T/tdd-release --dry-run"
   deny_write $a "$proj/src/a.ts"
   deny_write $a "$body"
 done
-allow review-reader 'tdd-review read 12'
-deny  review-reader 'tdd-review read 0'
-deny  review-reader 'tdd-review read x'
-deny  review-reader 'tdd-review read 12; rm -rf src'
-deny  review-reader 'tdd-review reply 12 R1-1'
+allow review-reader "$T/tdd-review read 12"
+deny  review-reader "$T/tdd-review read 0"
+deny  review-reader "$T/tdd-review read x"
+deny  review-reader "$T/tdd-review read 12; rm -rf src"
+deny  review-reader "$T/tdd-review reply 12 R1-1"
 deny_write review-reader "$reply"
-allow review-replier 'tdd-review reply 12 R1-1'
-allow review-replier 'tdd-review reply 3 R12-104'
-deny  review-replier 'tdd-review reply 12 r1-1'
-deny  review-replier 'tdd-review reply 12 R1'
-deny  review-replier 'tdd-review reply 12 R1-1 extra'
-deny  review-replier 'tdd-review reply 12'
-deny  review-replier 'tdd-review read 12'
+allow review-replier "$T/tdd-review reply 12 R1-1"
+allow review-replier "$T/tdd-review reply 3 R12-104"
+deny  review-replier "$T/tdd-review reply 12 r1-1"
+deny  review-replier "$T/tdd-review reply 12 R1"
+deny  review-replier "$T/tdd-review reply 12 R1-1 extra"
+deny  review-replier "$T/tdd-review reply 12"
+deny  review-replier "$T/tdd-review read 12"
 allow_write review-replier "$reply"
 check allow review-replier Edit "$reply"
 deny_write review-replier "$gitdir/tdd-team/reply.md.bak"
@@ -583,34 +584,34 @@ deny_write review-replier "$proj/reply.md"
 mkdir -p "$gitdir/tdd-team" && ln -s "$proj/src/a.ts" "$gitdir/tdd-team/reply.md"
 deny_write review-replier "$reply"
 rm -f "$gitdir/tdd-team/reply.md"
-for a in implementer test-writer git-publisher committer; do deny_write $a "$reply"; deny $a 'tdd-review reply 12 R1-1'; deny $a 'tdd-review read 12'; done
+for a in implementer test-writer git-publisher committer; do deny_write $a "$reply"; deny $a "$T/tdd-review reply 12 R1-1"; deny $a "$T/tdd-review read 12"; done
 
 # --- issue-filer (found items) and the analyst's read of them -------------------------
 issuef="$gitdir/tdd-team/issue.md"
 f=issue-filer
-allow $f 'tdd-issue list'
-allow $f 'tdd-issue file bug'
-allow $f 'tdd-issue file debt'
-allow $f 'tdd-issue file test'
-allow $f 'tdd-issue file docs'
-allow $f 'tdd-issue file question'
-allow $f 'tdd-issue file security low'
-allow $f 'tdd-issue file security critical'
+allow $f "$T/tdd-issue list"
+allow $f "$T/tdd-issue file bug"
+allow $f "$T/tdd-issue file debt"
+allow $f "$T/tdd-issue file test"
+allow $f "$T/tdd-issue file docs"
+allow $f "$T/tdd-issue file question"
+allow $f "$T/tdd-issue file security low"
+allow $f "$T/tdd-issue file security critical"
 allow $f 'git status'
 allow $f 'git rev-parse --absolute-git-dir'
 allow $f "grep -rn 'token' src"
-deny  $f 'tdd-issue file security'
-deny  $f 'tdd-issue file security urgent'
-deny  $f 'tdd-issue file bug high'
-deny  $f 'tdd-issue file feature'
-deny  $f 'tdd-issue list --all'
-deny  $f 'tdd-issue file bug; rm -rf src'
+deny  $f "$T/tdd-issue file security"
+deny  $f "$T/tdd-issue file security urgent"
+deny  $f "$T/tdd-issue file bug high"
+deny  $f "$T/tdd-issue file feature"
+deny  $f "$T/tdd-issue list --all"
+deny  $f "$T/tdd-issue file bug; rm -rf src"
 deny  $f 'gh issue create --title x --body y'
 deny  $f 'gh api -X POST repos/o/r/security-advisories'
 deny  $f 'gh issue close 3'
 deny  $f 'git push -u origin feat/1-thing'
 deny  $f 'git commit -m x'
-deny  $f 'tdd-review reply 12 R1-1'
+deny  $f "$T/tdd-review reply 12 R1-1"
 allow_write $f "$issuef"
 check allow $f Edit "$issuef"
 deny_write $f "$gitdir/tdd-team/issue.md.bak"
@@ -622,11 +623,11 @@ deny_write $f "$reply"
 mkdir -p "$gitdir/tdd-team" && ln -s "$proj/src/a.ts" "$issuef"
 deny_write $f "$issuef"
 rm -f "$issuef"
-allow requirements-analyst 'tdd-issue list'
-deny  requirements-analyst 'tdd-issue file bug'
-deny  requirements-analyst 'tdd-issue file security high'
+allow requirements-analyst "$T/tdd-issue list"
+deny  requirements-analyst "$T/tdd-issue file bug"
+deny  requirements-analyst "$T/tdd-issue file security high"
 for a in implementer test-writer git-publisher committer review-replier code-reviewer; do
-  deny_write $a "$issuef"; deny $a 'tdd-issue file bug'; deny $a 'tdd-issue list'
+  deny_write $a "$issuef"; deny $a "$T/tdd-issue file bug"; deny $a "$T/tdd-issue list"
 done
 
 # --- Xcode result bundles: read-only test-results queries on bundles under build/ ------------
@@ -853,6 +854,28 @@ jq '.commands = {"test_suites": {"shell": "zsh run.zsh"}}' "$tmp/paths.suites.js
 allow test-writer 'zsh run.zsh'                     # a suite without a main test command still works
 deny  test-writer 'bun test'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
+
+# --- plugin scripts: by full path only, from this plugin's own scripts folder ----------------------
+v=version-manager
+deny  $v 'tdd-changelog'                                   # bare name: never relies on PATH
+deny  $v 'tdd-release --dry-run'
+deny  requirements-analyst 'tdd-issue list'
+deny  review-reader 'tdd-review read 12'
+allow $v "\"$T/tdd-release\" --dry-run"                  # quoted path, as the prompts write it
+allow $v "$T/../scripts/tdd-release --dry-run"            # resolves to the same folder
+mkdir -p "$tmp/elsewhere/scripts" && cp "$T/tdd-release" "$tmp/elsewhere/scripts/"
+deny  $v "$tmp/elsewhere/scripts/tdd-release --dry-run"   # a copy outside the plugin
+deny  $v "./scripts/tdd-release --dry-run"
+deny  $v "$T/tdd-release.sh --dry-run"
+# a plugin installed under a path with spaces: the quoted full path is one word
+sp="$tmp/plug in/tdd-team"; mkdir -p "$sp" && cp -R "$repo/plugins/tdd-team/scripts" "$sp/"
+spguard() {   # spguard AGENT CMD → exit code of the copied guard
+  local p; p=$(jq -cn --arg a "$1" --arg c "$2" --arg d "$proj" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}')
+  (cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$sp/scripts/guard.sh" <<<"$p" 2>/dev/null)
+}
+if spguard $v "\"$sp/scripts/tdd-release\" --dry-run"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL  quoted path with a space is allowed"; fi
+spguard $v "\"$T/tdd-release\" --dry-run"; rc=$?
+if [ "$rc" -eq 2 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL  another install's scripts are refused"; fi
 
 echo "guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

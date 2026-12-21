@@ -85,7 +85,7 @@ printf '%s\n' "$line" 2>/dev/null >>"$dir/events.jsonl" || exit 0
 
 # after each stop: the run report (shown at approval) and the resume summary (read by a resumed run)
 if [ "$kind" = stop ] && [ -n "$branch" ]; then
-  report="$(cd "$(dirname "$0")" && pwd -P)/../bin/tdd-report"
+  report="$(cd "$(dirname "$0")" && pwd -P)/tdd-report"
   for name in report resume; do
     out="$gitdir/tdd-team/$name.md"
     flag=""; [ "$name" = resume ] && flag=--resume

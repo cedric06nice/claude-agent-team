@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for plugins/reviewer-team/bin/review-loop, against stub claude, gh and launchctl that record
+# Tests for plugins/reviewer-team/scripts/review-loop, against stub claude, gh and launchctl that record
 # every call.
 # Usage: tests/review-loop.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # shellcheck disable=SC2016  # jq programs in single quotes
@@ -7,7 +7,7 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-bin="$repo/plugins/reviewer-team/bin/review-loop"
+bin="$repo/plugins/reviewer-team/scripts/review-loop"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-loop-test.XXXXXX")

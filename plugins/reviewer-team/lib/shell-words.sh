@@ -1,5 +1,5 @@
 # reviewer-team shell words — split a command the way the shell would, refusing anything beyond
-# plain word splitting. Sourced by scripts/guard.sh (to vet a command) and bin/review-run (to run a
+# plain word splitting. Sourced by scripts/guard.sh (to vet a command) and scripts/review-run (to run a
 # paths.json command without eval). The split function is a copy of tdd-team's guard; tests/
 # reviewer-guard.test.sh fails if the two drift apart. Written for bash 3.2 (macOS /bin/bash).
 # shellcheck shell=bash

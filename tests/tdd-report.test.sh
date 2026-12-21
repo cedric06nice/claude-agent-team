@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for plugins/tdd-team/bin/tdd-report (the run report built from .git/tdd-team/runs).
+# Tests for plugins/tdd-team/scripts/tdd-report (the run report built from .git/tdd-team/runs).
 # Usage: tests/tdd-report.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # Builds run logs and subagent transcripts by hand, then compares the whole report.
 # shellcheck disable=SC2016  # $names inside single quotes are jq variables
@@ -7,7 +7,7 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-report="$repo/plugins/tdd-team/bin/tdd-report"
+report="$repo/plugins/tdd-team/scripts/tdd-report"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tdd-report-test.XXXXXX")

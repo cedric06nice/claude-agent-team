@@ -30,11 +30,11 @@ No agent runs `git`, `gh` or a project command itself. `scripts/guard.sh` lets e
 | Role | May run | May write |
 |---|---|---|
 | review-lead, the four auditors | nothing | nothing |
-| pr-scout | `review-gh prs`, `pr N`, `threads N`, `review-merge mode` | nothing |
-| workspace-preparer | `review-workspace prepare N SHA`, `remove N`, `list` | nothing |
-| validator | `review-run N <gate> [files]` | nothing |
-| pr-commenter | `review-gh review N`, `resolve PRRT_…`, `verdict N STATE TEXT`, `label N add\|remove LABEL`, `pr N`, `threads N` | `<git dir>/reviewer-team/pr-N/review.json` |
-| merger | `review-merge N` | nothing |
+| pr-scout | `scripts/review-gh prs`, `pr N`, `threads N`, `scripts/review-merge mode` | nothing |
+| workspace-preparer | `scripts/review-workspace prepare N SHA`, `remove N`, `list` | nothing |
+| validator | `scripts/review-run N <gate> [files]` | nothing |
+| pr-commenter | `scripts/review-gh review N`, `resolve PRRT_…`, `verdict N STATE TEXT`, `label N add\|remove LABEL`, `pr N`, `threads N` | `<git dir>/reviewer-team/pr-N/review.json` |
+| merger | `scripts/review-merge N` | nothing |
 
 The commands keep their own rails: `review-gh` posts only COMMENT reviews pinned to the validated sha, refuses when the PR moved, moves comments on lines outside the diff into the body, resolves only threads reviewer-team opened, and refuses text that mentions an AI tool. `review-run` takes the commands from `.claude/paths.json` on origin's default branch (a PR cannot change what validates it) and runs them without a shell. Nothing can approve or request changes, and only `review-merge` can merge (below).
 
@@ -52,7 +52,7 @@ Off by default: a clean PR gets `ready-to-merge` and you merge it. To let review
    ```
    `merge` is `auto` or `ready` (the default). `protected` adds paths that always come to you.
 
-`review-merge N` then merges with `gh pr merge N --squash --delete-branch --match-head-commit <validated sha>`, and only when every rail holds, all read from GitHub at merge time:
+`scripts/review-merge N` then merges with `gh pr merge N --squash --delete-branch --match-head-commit <validated sha>`, and only when every rail holds, all read from GitHub at merge time:
 
 - `"merge": "auto"` and `"release": "ci"` on the default branch, never from the PR, so a PR cannot opt itself in;
 - an active ruleset with the pull request, required status checks (including `reviewer-team/verdict`), no force-push and no deletion rules;
@@ -67,16 +67,17 @@ The lead still asks you first: "Post these reviews and merge #12?", except in a 
 
 ## Scheduled loop
 
-`review-loop` runs reviewer-team on its own from launchd on your Mac, over the local clones you name:
+`review-loop` runs reviewer-team on its own from launchd on your Mac, over the local clones you name. `REV` is the plugin's installed folder:
 
 ```sh
-review-loop install --at 02:00 ~/Developer/my-app ~/Developer/other-app   # add --at again for more runs a day
-review-loop status
-review-loop run --dry-run ~/Developer/my-app                             # what a pass would start
-review-loop uninstall
+REV=$(claude plugin list --json | jq -r '.[] | select(.id | startswith("reviewer-team@")) | .installPath')
+"$REV/scripts/review-loop" install --at 02:00 ~/src/my-app ~/src/other-app   # add --at again for more runs a day
+"$REV/scripts/review-loop" status
+"$REV/scripts/review-loop" run --dry-run ~/src/my-app                                   # what a pass would start
+"$REV/scripts/review-loop" uninstall
 ```
 
-`review-loop` is on the PATH inside Claude Code sessions; from a terminal, call it from the plugin's `bin` folder. Install copies the script to `~/Library/Application Support/reviewer-team/`, so run `install` again after a plugin update. The output goes to `~/Library/Logs/reviewer-team/loop.log`, and each repository gets `<git dir>/reviewer-team/loop/report.md` plus every session's full output next to it. The Mac must be awake: launchd runs a missed time when it wakes.
+Call it by path as above, or link it onto your PATH once with `"$REV/scripts/install-commands"`. Install copies the script to `~/Library/Application Support/reviewer-team/`, so run `install` again after a plugin update. The output goes to `~/Library/Logs/reviewer-team/loop.log`, and each repository gets `<git dir>/reviewer-team/loop/report.md` plus every session's full output next to it. The Mac must be awake: launchd runs a missed time when it wakes.
 
 Each pass, per repository, at most 3 rounds:
 
@@ -96,9 +97,27 @@ Opt in per repository in `.claude/reviewer.json` on the default branch, through 
 | `loop` | `review` (default), `address` | `address` lets the loop push fixes and replies to PR branches |
 | `loop_merge` | `off` (default), `auto` | with `"merge": "auto"`, lets the loop merge with nobody at the keyboard |
 
-Without `"loop_merge": "auto"`, `review-merge mode` says `ready` and `review-merge N` refuses whenever `REVIEWER_TEAM_LOOP` is set (the loop sets it), so a clean PR waits for you. With it, every rail in Merging still holds, the 3-a-day cap included, and the merge is logged with `"by": "loop"`. `touch <git dir>/reviewer-team/STOP` skips the repository entirely. Sessions run with `--permission-mode acceptEdits` (`REVIEW_LOOP_PERMISSION_MODE` to change it): a tool that would ask for permission is refused, and the report shows it.
+Without `"loop_merge": "auto"`, `scripts/review-merge mode` says `ready` and `scripts/review-merge N` refuses whenever `REVIEWER_TEAM_LOOP` is set (the loop sets it), so a clean PR waits for you. With it, every rail in Merging still holds, the 3-a-day cap included, and the merge is logged with `"by": "loop"`. `touch <git dir>/reviewer-team/STOP` skips the repository entirely. Sessions run with `--permission-mode acceptEdits` (`REVIEW_LOOP_PERMISSION_MODE` to change it): a tool that would ask for permission is refused, and the report shows it.
 
 ## Known limits
 
 - Swift: `xcodebuild test` cannot run inside the Bash sandbox, and the sandbox exclusions `/tdd-team:init` writes cover only the bare `xcodebuild` commands, so the validator reports the Swift gates as failed. Use CI's result for Swift PRs until this is solved.
 - Reviews and statuses are posted with your own gh, so GitHub never counts them as approvals: do not require approving reviews on a branch that reviewer-team should mark ready.
+
+## What it runs and what it reaches
+
+Every script is plain bash (written for bash 3.2) in `scripts/`, readable as committed. Agents and hooks call them by full path, `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>"`; nothing is put on `PATH`.
+
+| Script | Run by | What it does | Network | Writes |
+| --- | --- | --- | --- | --- |
+| `guard.sh` | PreToolUse hook | allows or refuses each agent's command or file write | none | the run log in `<git dir>/reviewer-team/` |
+| `run-log.sh` | SubagentStart/Stop hooks | logs each agent run, rewrites the run report | none | `<git dir>/reviewer-team/` |
+| `review-gh` | pr-scout, pr-commenter | the only GitHub calls: PRs, threads, COMMENT reviews, commit status, labels | GitHub API | `<git dir>/reviewer-team/pr-N/` |
+| `review-workspace` | workspace-preparer | fetches a PR and checks it out in a worktree at its head sha | github.com (git fetch) | `<git dir>/reviewer-team/pr-N/` |
+| `review-run` | validator | runs one gate command from `.claude/paths.json` on the default branch in that worktree; the release checks call tdd-team's `tdd-release` by path | whatever the project's own command reaches (inside the sandbox) | the worktree |
+| `review-merge` | merger, you | squash-merges a validated PR, only where the repository opted in | GitHub API | `<git dir>/reviewer-team/merges.jsonl` |
+| `review-report` | run-log.sh, you | builds the run report | none | `<git dir>/reviewer-team/` |
+| `review-loop` | you, then launchd | **background job, opt-in:** `install` writes a launchd agent that starts headless `claude` sessions on a schedule; `uninstall` removes it | GitHub (through `claude`, `gh`, `git`) | `~/Library/LaunchAgents/<label>.plist`, `~/Library/Application Support/reviewer-team/`, `~/Library/Logs/reviewer-team/`, `<git dir>/reviewer-team/loop/` |
+| `install-commands` | you, optional | links the commands into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
+
+Nothing downloads or installs code. **Hosts:** `plugin.json` declares `github.com` and `api.github.com`; the declaration is informational and neither allows nor blocks anything. **GitHub Enterprise:** the manifest cannot name a host that varies per user, so it keeps github.com; log `gh` in to your host and set `GH_HOST` (every call goes through `gh` and `git`, which follow it), and add the host to the sandbox's `allowedDomains`.

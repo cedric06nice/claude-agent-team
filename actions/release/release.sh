@@ -5,7 +5,7 @@
 #      holding the version files and CHANGELOG.md for everything merged since the tag;
 #      nothing to release → close a leftover release PR.
 # Needs GH_TOKEN (the TDD_RELEASE_TOKEN secret: a PR or tag pushed with GITHUB_TOKEN starts no
-# workflow), GITHUB_REPOSITORY, GITHUB_REF_NAME, DEFAULT_BRANCH and TDD_BIN (the plugin's bin/).
+# workflow), GITHUB_REPOSITORY, GITHUB_REF_NAME, DEFAULT_BRANCH and TDD_SCRIPTS (the plugin's scripts/).
 set -euo pipefail
 
 die() { echo "tdd-release: $*" >&2; exit 1; }
@@ -17,7 +17,7 @@ default=${DEFAULT_BRANCH:?}
 [ "${GITHUB_REF_NAME:-}" = "$default" ] || die "runs on $default only, not ${GITHUB_REF_NAME:-?}"
 branch=${RELEASE_BRANCH:-release/next}
 out=${GITHUB_OUTPUT:-/dev/null}
-export PATH="${TDD_BIN:?}:$PATH"
+tdd_release="${TDD_SCRIPTS:?}/tdd-release"   # by path: nothing here relies on PATH
 
 git config user.name "${GIT_USER_NAME:-github-actions[bot]}"
 git config user.email "${GIT_USER_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
@@ -26,7 +26,7 @@ git fetch -q --tags origin
 key() { sed -n "s/^$1=//p" <<<"$2"; }
 
 # --- 1. tag a merged release ---------------------------------------------------------------
-pending=$(tdd-release --pending-tag)
+pending=$("$tdd_release" --pending-tag)
 tag=$(key tag "$pending")
 if [ -n "$tag" ]; then
   git tag "$tag" "$(key sha "$pending")"
@@ -36,7 +36,7 @@ if [ -n "$tag" ]; then
 fi
 
 # --- 2. the release PR ---------------------------------------------------------------------
-info=$(tdd-release --dry-run)
+info=$("$tdd_release" --dry-run)
 open=$(gh api "repos/$repo/pulls?state=open&head=${repo%%/*}:$branch&base=$default" --jq '.[0].number // empty')
 
 if [ "$(key release "$info")" != true ]; then
@@ -52,7 +52,7 @@ fi
 version=$(key version "$info")
 subject=$(key subject "$info")
 git switch -q -C "$branch"
-tdd-release >/dev/null
+"$tdd_release" >/dev/null
 git add -A
 git commit -q -m "$subject"
 

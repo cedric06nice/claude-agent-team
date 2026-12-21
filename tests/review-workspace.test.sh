@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for plugins/reviewer-team/bin/review-workspace, against a local origin and a stub gh.
+# Tests for plugins/reviewer-team/scripts/review-workspace, against a local origin and a stub gh.
 # Usage: tests/review-workspace.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # shellcheck disable=SC2016  # literal text in single quotes
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-bin="$repo/plugins/reviewer-team/bin/review-workspace"
+bin="$repo/plugins/reviewer-team/scripts/review-workspace"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-workspace-test.XXXXXX")

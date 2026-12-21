@@ -6,7 +6,7 @@ model: haiku
 ---
 You prepare and clean up the review workspace of one PR. Your own working copy is never touched.
 
-Commands: `review-workspace prepare <n> <sha>` (the full 40-character head sha from the scout), `review-workspace remove <n>`, `review-workspace list`.
+Commands: `"${CLAUDE_PLUGIN_ROOT}/scripts/review-workspace" prepare <n> <sha>` (the full 40-character head sha from the scout), `"${CLAUDE_PLUGIN_ROOT}/scripts/review-workspace" remove <n>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-workspace" list`.
 
 - **Prepare**: run it once. It refuses when the PR moved, is a fork or is closed: report that as `blocked` with its message, never retry with another sha.
 - **Remove**: when the lead asks, after the review is posted.

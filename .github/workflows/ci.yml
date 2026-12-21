@@ -13,7 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -x plugins/*/scripts/*.sh plugins/*/bin/* plugins/reviewer-team/lib/*.sh tests/*.sh actions/*/*.sh
+      # every shell script: hooks (*.sh) and the commands in scripts/ (no suffix)
+      - run: shellcheck -x plugins/*/scripts/*.sh $(find plugins/*/scripts -type f ! -name '*.*') plugins/reviewer-team/lib/*.sh tests/*.sh actions/*/*.sh
 
   hook-tests:
     strategy:
@@ -28,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: ${{ matrix.shell }} --version | head -1
+      - run: ${{ matrix.shell }} tests/layout.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/format-on-edit.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-changelog.test.sh ${{ matrix.shell }}
@@ -47,6 +49,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/review-run.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-report.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/reviewer-run-log.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/install-commands.test.sh ${{ matrix.shell }}
 
   plugin-validate:
     runs-on: ubuntu-latest
@@ -55,6 +58,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: npx -y @anthropic-ai/claude-code plugin validate .
-      - run: npx -y @anthropic-ai/claude-code plugin validate plugins/tdd-team
-      - run: npx -y @anthropic-ai/claude-code plugin validate plugins/reviewer-team
+      # fails on errors and warnings; the plugin directory's own checks (bin/, hosts, icon, README, license) too
+      - run: npx -y @anthropic-ai/claude-code plugin validate --strict .
+      - run: npx -y @anthropic-ai/claude-code plugin validate --strict --profile directory plugins/tdd-team
+      - run: npx -y @anthropic-ai/claude-code plugin validate --strict --profile directory plugins/reviewer-team

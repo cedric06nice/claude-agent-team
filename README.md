@@ -52,16 +52,36 @@ The same from inside a `claude` session:
 /reload-plugins
 ```
 
-Both plugins always carry the same version. Set two variables to their installed folders; the later steps use them. Replace `1.13.1` with the version `claude plugin list` shows (older versions stay in the cache for 14 days, so don't use a glob):
+Both plugins always carry the same version. Set two variables to their installed folders; the later steps use them. `claude plugin list --json` knows where each one is installed, so nothing here depends on the cache layout or a version number:
 
 ```sh
-V=1.13.1
-TDD="$HOME/.claude/plugins/cache/cedric06nice-tools/tdd-team/$V"
-REV="$HOME/.claude/plugins/cache/cedric06nice-tools/reviewer-team/$V"
-ls "$TDD/bin" "$REV/bin"   # tdd-init, tdd-release, … and review-loop, review-merge, …
+TDD=$(claude plugin list --json | jq -r '.[] | select(.id | startswith("tdd-team@")) | .installPath')
+REV=$(claude plugin list --json | jq -r '.[] | select(.id | startswith("reviewer-team@")) | .installPath')
+ls "$TDD/scripts" "$REV/scripts"   # tdd-init, tdd-release, … and review-loop, review-merge, …
 ```
 
-Inside a Claude Code session the plugins' `bin/` folders are on the Bash tool's `PATH`, so agents call `tdd-release`, `review-loop` etc. by name. In your own terminal use `"$TDD/bin/…"` and `"$REV/bin/…"`.
+Agents, hooks and skills call every plugin script by its full path, `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>"`; nothing relies on `PATH`. In your own terminal use `"$TDD/scripts/…"` and `"$REV/scripts/…"`, or link the commands you type yourself into a folder on your `PATH` (optional):
+
+```sh
+"$TDD/scripts/install-commands"                 # links tdd-issue, tdd-report, … into ~/.local/bin
+"$REV/scripts/install-commands"                 # links review-loop, review-merge, …
+"$REV/scripts/install-commands" --dir ~/bin     # any folder inside your home folder; --dry-run shows what it would do
+"$TDD/scripts/install-commands" --uninstall     # removes only the links it made
+```
+
+It never writes outside your home folder, prints each link it makes, and leaves an existing file of the same name alone. The links point at the installed version: run it again after a plugin update.
+
+### Upgrading from 1.x (`bin/` → `scripts/`)
+
+2.0.0 moves every plugin command from `bin/` to `scripts/`, because claude.ai and the desktop app refuse a plugin with a `bin/` folder ("2 plugins failed validation"). Commands are no longer on the Bash `PATH` inside sessions; agents call them by path, so nothing changes for a pipeline run. Two things outside sessions need one step each:
+
+- **The nightly loop.** launchd runs a copy that `scripts/review-loop install` made, so it keeps working, but frozen at the old version. Regenerate it from the new version with the same repositories and times (`status` lists them):
+  ```sh
+  "$REV/scripts/review-loop" status
+  "$REV/scripts/review-loop" install --at 02:00 ~/path/to/repo …   # the times and folders status printed
+  ```
+  A cron line or script of your own that calls `…/bin/review-loop` or any other `…/bin/<name>` must point at `…/scripts/<name>` instead.
+- **Your shell.** If you called `tdd-report`, `review-merge` etc. by name, run `install-commands` above, or use `"$TDD/scripts/<name>"`.
 
 ## 3. Global CLAUDE.md, settings and alias
 
@@ -86,7 +106,7 @@ echo "alias tdd='claude --agent tdd-team:orchestrator'" >> ~/.zshrc && source ~/
 Only if you will let reviewer-team merge or push on its own (step 9b/9c): the global rules say "never merge a PR" and "never push without my approval", and the agents obey them. Add this exception under **Hard rules** in `~/.claude/CLAUDE.md`, word for word or in your own words, but keep it this narrow:
 
 ```markdown
-- Exception, reviewer-team only: in a repository whose `.claude/reviewer.json` on the default branch says `"merge": "auto"`, `review-merge N` may merge that PR after my yes in the session, and in a scheduled run (`REVIEWER_TEAM_LOOP` set) without me only when it also says `"loop_merge": "auto"`. Where it says `"loop": "address"`, a scheduled `Address review on PR #N` run may push that PR's own branch and post its replies without asking. Never the default branch, never `--force`.
+- Exception, reviewer-team only: in a repository whose `.claude/reviewer.json` on the default branch says `"merge": "auto"`, `scripts/review-merge N` may merge that PR after my yes in the session, and in a scheduled run (`REVIEWER_TEAM_LOOP` set) without me only when it also says `"loop_merge": "auto"`. Where it says `"loop": "address"`, a scheduled `Address review on PR #N` run may push that PR's own branch and post its replies without asking. Never the default branch, never `--force`.
 ```
 
 ## 4. Prepare the repository
@@ -123,7 +143,7 @@ Then, in the session, one of:
 /tdd-team:init                     # releases from the feature branch instead (🔖 commit on every branch)
 ```
 
-It runs `bin/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it never overwrites without `--force`, and asks you first) and writes:
+It runs `scripts/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it never overwrites without `--force`, and asks you first) and writes:
 
 | File | What | Committed |
 |---|---|---|
@@ -155,7 +175,7 @@ Don't commit yet if you chose `ci`: steps 6 and 7 come first, then step 8 merges
 Only with `ci`. The release workflow pushes `release/next`, opens the release PR and pushes the tag. A PR or tag made with the default `GITHUB_TOKEN` starts no workflow, so it needs your own token.
 
 1. Open <https://github.com/settings/personal-access-tokens/new>.
-2. **Token name**: `tdd-release my-app`. **Expiration**: your choice (a year is fine; you get an email before it expires). **Resource owner**: you.
+2. **Token name**: `release token for my-app`. **Expiration**: your choice (a year is fine; you get an email before it expires). **Resource owner**: you.
 3. **Repository access**: *Only select repositories* → this repository only.
 4. **Permissions → Repository permissions**:
    - **Contents**: Read and write
@@ -298,7 +318,7 @@ Then commit `.claude/reviewer.json` on the default branch, through a PR (reviewe
 
 | Key | Values | Effect |
 |---|---|---|
-| `merge` | `ready` (default), `auto` | `auto`: after your yes in a review session, `review-merge N` squash-merges a clean PR |
+| `merge` | `ready` (default), `auto` | `auto`: after your yes in a review session, `scripts/review-merge N` squash-merges a clean PR |
 | `loop` | `review` (default), `address` | scheduled runs only: `address` lets the loop run the tdd-team on PRs with open findings and push their fixes and replies |
 | `loop_merge` | `off` (default), `auto` | scheduled runs only: with `"merge": "auto"`, lets the loop merge with nobody at the keyboard |
 | `protected` | list of paths | PRs touching them always come to you (on top of `.github/`, `.claude/`, `CODEOWNERS`, `guard.sh`) |
@@ -314,7 +334,7 @@ git push -u origin chore/reviewer-merge
 gh pr create --title "🔧 chore: let reviewer-team merge (coverage: $COV%)" --body "Opt in to reviewer-team merges"
 # merge it yourself (gh pr merge --squash --delete-branch), then check what reviewer-team sees:
 git switch "$DEF" && git pull
-"$REV/bin/review-merge" mode       # auto = merges allowed; ready = it only labels; otherwise the reason
+"$REV/scripts/review-merge" mode       # auto = merges allowed; ready = it only labels; otherwise the reason
 ```
 
 Every merge still needs all the rails in [the reviewer-team README](plugins/reviewer-team/README.md#merging): the validated head sha, a success verdict with nothing said after it, green checks, no `hold` or `needs-cedric`, no open thread, at most 400 changed lines and 3 merges a day, never `release/next`. Merges are logged in `.git/reviewer-team/merges.jsonl`. Add the global `CLAUDE.md` exception from step 3.
@@ -324,9 +344,9 @@ Every merge still needs all the rails in [the reviewer-team README](plugins/revi
 `review-loop` runs reviewer-team (and, with `"loop": "address"`, the tdd-team) from launchd on your Mac. Install it from a terminal where `claude`, `gh` and `jq` are on your `PATH`: install saves that `PATH` into the launchd job.
 
 ```sh
-"$REV/bin/review-loop" run --dry-run "$DIR"                  # what a pass would start; changes nothing
-"$REV/bin/review-loop" install --at 02:00 "$DIR"            # more repositories: list them all; more runs: another --at
-"$REV/bin/review-loop" status                               # schedule, repositories, loaded: yes, last log lines
+"$REV/scripts/review-loop" run --dry-run "$DIR"                  # what a pass would start; changes nothing
+"$REV/scripts/review-loop" install --at 02:00 "$DIR"            # more repositories: list them all; more runs: another --at
+"$REV/scripts/review-loop" status                               # schedule, repositories, loaded: yes, last log lines
 ```
 
 `install` replaces the previous job, so always list every repository and time in one command. It copies the script to `~/Library/Application Support/reviewer-team/`: run `install` again after every plugin update. The Mac must be awake (launchd runs a missed time when it wakes); keep the clone's working tree clean, or the address step is skipped.
@@ -348,7 +368,7 @@ Stop it:
 ```sh
 touch "$DIR/.git/reviewer-team/STOP"     # kill switch: the loop skips this repository and review-merge refuses every merge
 rm "$DIR/.git/reviewer-team/STOP"        # back on
-"$REV/bin/review-loop" uninstall         # remove the launchd job entirely
+"$REV/scripts/review-loop" uninstall         # remove the launchd job entirely
 gh pr edit 12 --add-label hold           # leave one PR alone (create the label once: gh label create hold)
 ```
 
@@ -362,7 +382,7 @@ cd "$DIR" && tdd                         # = claude --agent tdd-team:orchestrato
 - `Address review on PR #12`: works reviewer-team's corrections and questions, then after your yes pushes and replies.
 - `What's been found?` / `Work the next found item`: lists, or picks up, problems earlier runs recorded but did not fix.
 - `Resume issue #42`: continues a run whose session ended (or use `claude --resume`).
-- Run report of any branch: `"$TDD/bin/tdd-report" --branch feat/my-branch` (also at `.git/tdd-team/report.md`).
+- Run report of any branch: `"$TDD/scripts/tdd-report" --branch feat/my-branch` (also at `.git/tdd-team/report.md`).
 - `/tdd-team:fix-build`: manual build-fix loop in a plain session.
 
 ## 11. Update the plugins
@@ -372,7 +392,7 @@ claude plugin marketplace update cedric06nice-tools
 claude plugin update tdd-team@cedric06nice-tools
 claude plugin update reviewer-team@cedric06nice-tools
 claude plugin list                        # note the new version, then set V, TDD and REV again (step 2)
-"$REV/bin/review-loop" install --at 02:00 "$DIR"            # re-copy the loop script, same repos and times as before
+"$REV/scripts/review-loop" install --at 02:00 "$DIR"            # re-copy the loop script, same repos and times as before
 ```
 
 Then, in each repository using CI releases, move the workflows to the new version: rerun `/tdd-team:init ci` in a plain `claude` session (it keeps your files and asks before `--force`), or replace the `@vX.Y.Z` in `.github/workflows/tdd-*.yml` by hand, and merge that through a PR. Restart open sessions, or run `/reload-plugins`.
@@ -388,14 +408,16 @@ claude-agent-team/
 │   ├── release/                         composite action behind tdd-release.yml (release PR + tag)
 │   └── pr-title/                        composite action behind tdd-pr-title.yml (squash-title tier)
 ├── plugins/tdd-team/
-│   ├── .claude-plugin/plugin.json
+│   ├── .claude-plugin/plugin.json       manifest: version, network hosts, icon
+│   ├── .claude-plugin/icon.png          the directory listing icon
 │   ├── agents/                          orchestrator + 21 agents
-│   ├── bin/tdd-changelog                writes CHANGELOG.md from git history
-│   ├── bin/tdd-issue                    files found problems as issues, or private security advisories on public repos
-│   ├── bin/tdd-init                     writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
-│   ├── bin/tdd-release                  computes and writes the next release (CI; --dry-run for agents)
-│   ├── bin/tdd-report                   the run report: time, tokens, loops and refusals per role
-│   ├── bin/tdd-review                   reads a reviewer-team review and posts replies ("Address review on PR #N")
+│   ├── scripts/tdd-changelog            writes CHANGELOG.md from git history
+│   ├── scripts/tdd-issue                files found problems as issues, or private security advisories on public repos
+│   ├── scripts/tdd-init                 writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
+│   ├── scripts/tdd-release              computes and writes the next release (CI; --dry-run for agents)
+│   ├── scripts/tdd-report               the run report: time, tokens, loops and refusals per role
+│   ├── scripts/tdd-review               reads a reviewer-team review and posts replies ("Address review on PR #N")
+│   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   ├── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
@@ -414,14 +436,16 @@ claude-agent-team/
 │           ├── swift/.claude/paths.json
 │           └── typescript/.claude/paths.json
 ├── plugins/reviewer-team/
-│   ├── .claude-plugin/plugin.json
+│   ├── .claude-plugin/plugin.json       manifest: version, network hosts, icon
+│   ├── .claude-plugin/icon.png          the directory listing icon
 │   ├── agents/                          review-lead + 9 agents
-│   ├── bin/review-gh                    the only GitHub calls: PRs, threads, COMMENT review, status, labels
-│   ├── bin/review-workspace             a PR's worktree at its head sha, with diff, files, commits, threads
-│   ├── bin/review-run                   runs a paths.json gate (from the default branch) in that worktree
-│   ├── bin/review-merge                 squash-merges a validated PR, only where the repository opted in
-│   ├── bin/review-loop                  the scheduled run from launchd: review, address, opt-in merge
-│   ├── bin/review-report                the run report: verdicts, runs per role, refusals
+│   ├── scripts/review-gh                the only GitHub calls: PRs, threads, COMMENT review, status, labels
+│   ├── scripts/review-workspace         a PR's worktree at its head sha, with diff, files, commits, threads
+│   ├── scripts/review-run               runs a paths.json gate (from the default branch) in that worktree
+│   ├── scripts/review-merge             squash-merges a validated PR, only where the repository opted in
+│   ├── scripts/review-loop              the scheduled run from launchd: review, address, opt-in merge
+│   ├── scripts/review-report            the run report: verdicts, runs per role, refusals
+│   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; Subagent* → run-log.sh
 │   ├── lib/shell-words.sh               the guard's word splitter, shared with review-run
 │   ├── scripts/guard.sh                 per-agent commands and the one writable file
@@ -444,7 +468,7 @@ claude-agent-team/
 
 ## Found items
 
-Problems the run sees but does not fix are recorded instead of lost or fixed out of scope: reviewers report problems that predate the change as `[found]`, and the orchestrator adds `should` findings it dropped, mutants that survive without a `mutation_min` gate, questions you postponed and loop limits you stopped at. At approval it lists them; after your yes `issue-filer` files each through `bin/tdd-issue`: a GitHub issue labelled `tdd-team:found` and `tdd-team:<kind>` (`bug`, `debt`, `test`, `docs`, `question`), with a hidden `<!-- tdd-team:found v1 {...} -->` block (kind, fingerprint, files) that tools can read back. The same item is never filed twice, and one closed as *not planned* is not filed again. A security problem is fixed on the branch when it is in the change's own lines; one that predates it becomes a **draft private security advisory** when the repository is public (it needs an admin or security-manager gh login, and is never downgraded to a public issue: a refusal stops and tells you), or an issue labelled `security` when the repository is private. The PR body links the filed issues and never names an advisory. At the start of each run the analyst runs `tdd-issue list` and the orchestrator asks whether related found items should be fixed on the same branch (`Closes #31`).
+Problems the run sees but does not fix are recorded instead of lost or fixed out of scope: reviewers report problems that predate the change as `[found]`, and the orchestrator adds `should` findings it dropped, mutants that survive without a `mutation_min` gate, questions you postponed and loop limits you stopped at. At approval it lists them; after your yes `issue-filer` files each through `scripts/tdd-issue`: a GitHub issue labelled `tdd-team:found` and `tdd-team:<kind>` (`bug`, `debt`, `test`, `docs`, `question`), with a hidden `<!-- tdd-team:found v1 {...} -->` block (kind, fingerprint, files) that tools can read back. The same item is never filed twice, and one closed as *not planned* is not filed again. A security problem is fixed on the branch when it is in the change's own lines; one that predates it becomes a **draft private security advisory** when the repository is public (it needs an admin or security-manager gh login, and is never downgraded to a public issue: a refusal stops and tells you), or an issue labelled `security` when the repository is private. The PR body links the filed issues and never names an advisory. At the start of each run the analyst runs `scripts/tdd-issue list` and the orchestrator asks whether related found items should be fixed on the same branch (`Closes #31`).
 
 ## Simulator runs
 
@@ -456,18 +480,18 @@ Two settings decide whether it can finish without you at the keyboard:
 
 ## Mutation testing
 
-`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
+`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `scripts/tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
 
 ## Run report
 
-Every tdd-team agent run is logged by `scripts/run-log.sh` (SubagentStart and SubagentStop hooks) and every guard refusal by the guard itself, one JSON line each, in `<git-dir>/tdd-team/runs/<session>/events.jsonl`. Each line carries the role, agent id, branch, HEAD sha and time; a stop adds the agent's STATUS and transcript path, and its whole hand-back block is kept beside the log as `<agent-id>.handback`. After each agent stops, `bin/tdd-report` rewrites `<git-dir>/tdd-team/report.md` for the current branch: runs, model, time and tokens per role, loop counts (test-review, verify, refactor rounds) and refusals grouped by reason. The orchestrator shows it at the approval step. Run `tdd-report [--branch NAME]` yourself to see any branch's run, across sessions when a run was resumed. Beside it, `<git-dir>/tdd-team/resume.md` (`tdd-report --resume`) lists every agent run of the branch in order with its pipeline step, status, HEAD and saved hand-back, the loop rounds used and the files the agents touched. Tell a new orchestrator session `Resume issue #42`: it reads that file, has branch-preparer check (without changing anything) that the branch and HEAD are as the run left them and that only the files the agents reported are uncommitted, rebuilds its context from the hand-backs and goes on at the first step that did not finish, with loop limits counting the rounds already run. When the old session can still be continued, `claude --resume` is simpler. Nothing in it is committed, and no agent can write there. Hook and transcript formats are not a stable contract, so anything missing shows as `unknown`.
+Every tdd-team agent run is logged by `scripts/run-log.sh` (SubagentStart and SubagentStop hooks) and every guard refusal by the guard itself, one JSON line each, in `<git-dir>/tdd-team/runs/<session>/events.jsonl`. Each line carries the role, agent id, branch, HEAD sha and time; a stop adds the agent's STATUS and transcript path, and its whole hand-back block is kept beside the log as `<agent-id>.handback`. After each agent stops, `scripts/tdd-report` rewrites `<git-dir>/tdd-team/report.md` for the current branch: runs, model, time and tokens per role, loop counts (test-review, verify, refactor rounds) and refusals grouped by reason. The orchestrator shows it at the approval step. Run `scripts/tdd-report [--branch NAME]` yourself to see any branch's run, across sessions when a run was resumed. Beside it, `<git-dir>/tdd-team/resume.md` (`scripts/tdd-report --resume`) lists every agent run of the branch in order with its pipeline step, status, HEAD and saved hand-back, the loop rounds used and the files the agents touched. Tell a new orchestrator session `Resume issue #42`: it reads that file, has branch-preparer check (without changing anything) that the branch and HEAD are as the run left them and that only the files the agents reported are uncommitted, rebuilds its context from the hand-backs and goes on at the first step that did not finish, with loop limits counting the rounds already run. When the old session can still be continued, `claude --resume` is simpler. Nothing in it is committed, and no agent can write there. Hook and transcript formats are not a stable contract, so anything missing shows as `unknown`.
 
 ## Releases
 
 Two modes, set by `release` in `.claude/paths.json`:
 
 - **`branch`** (default): version-manager adds a 🔖 release commit (version, build, `CHANGELOG.md`) to every feature branch and rebuilds it at each sync; you tag `vX.Y.Z` after merging.
-- **`ci`** (`/tdd-team:init --release ci`): branches carry no 🔖 commit; version-manager only predicts the version with `tdd-release --dry-run`. After each merge the `tdd-release` workflow opens or rebuilds one release PR (`release/next`). Merging it releases: the workflow tags `vX.Y.Z`. Init writes the workflows and prints the GitHub settings (a fine-grained token as `TDD_RELEASE_TOKEN`, access to this repository's actions while it is private, branch protection); it never changes them itself. The workflows pin `actions/release` and `actions/pr-title` to the plugin's version tag.
+- **`ci`** (`/tdd-team:init --release ci`): branches carry no 🔖 commit; version-manager only predicts the version with `scripts/tdd-release --dry-run`. After each merge the `tdd-release` workflow opens or rebuilds one release PR (`release/next`). Merging it releases: the workflow tags `vX.Y.Z`. Init writes the workflows and prints the GitHub settings (a fine-grained token as `TDD_RELEASE_TOKEN`, access to this repository's actions while it is private, branch protection); it never changes them itself. The workflows pin `actions/release` and `actions/pr-title` to the plugin's version tag.
 
 ## Least privilege
 
@@ -478,13 +502,13 @@ Two modes, set by `release` in `.claude/paths.json`:
 | test-writer | `test` globs | git read, test, test_suites, coverage, format_check |
 | implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_suites, coverage, lint, format, format_check, deps_add |
 | doc-writer | `docs` globs | — |
-| version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `tdd-changelog [--check]`, `tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
+| version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `scripts/tdd-changelog [--check]`, `scripts/tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, test_suites, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test, test_suites |
-| issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `tdd-issue list`, `tdd-issue file <kind> [<severity>]` |
+| issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `scripts/tdd-issue list`, `scripts/tdd-issue file <kind> [<severity>]` |
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/` |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `tdd-issue list` for the analyst, test and test_suites for test-reviewer, and for the verifier test, test_suites, coverage, lint, format_check and mutation) |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test and test_suites for test-reviewer, and for the verifier test, test_suites, coverage, lint, format_check and mutation) |
 
 Every agent that has Bash may also search: on native macOS and Linux builds Claude Code gives such an agent no Glob or Grep tool (it searches with `find` and `grep`, run as embedded bfs and ugrep), so the guard allows read-only `find`, `grep` and `ls` inside the project. `find` takes only tests such as `-name`, `-path`, `-type` and `-maxdepth` (never `-exec`, `-ok`, `-delete`, `-fprint`, `-L`); `grep` takes the usual read flags but not `-R`, `-f` or `-z`; any path, and any symlink on the way to it, must stay in the project. Agents without Bash (architect, the four reviewers, doc-writer, the orchestrator) keep the Glob and Grep tools and get no shell.
 
@@ -492,7 +516,7 @@ On Swift, test-writer, test-reviewer and the verifier may also read why a test f
 
 Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. The main session and other agents are not affected.
 
-The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Seatbelt on macOS), which `/tdd-team:init` turns on in the project's `.claude/settings.local.json` (kept out of git: its paths are per machine): `enabled`, `failIfUnavailable`, `allowUnsandboxedCommands: false`, the stack's package hosts plus GitHub under `network.allowedDomains`, its package cache under `filesystem.allowWrite`, and `enableWeakerNetworkIsolation` so `gh` can verify GitHub's certificate. On Swift it also lists under `excludedCommands` the commands that cannot work inside Seatbelt: `xcodebuild test`/`build` and `muter run` (xctest needs a pseudo-terminal), `xcrun simctl list`/`ui`/`boot` (the simulator service is out of reach) and `swiftlint` (it fails there, so lint never exited 0); the guard still holds each agent to its own commands. When the repository's commits are signed through 1Password (`commit.gpgsign`, `gpg.format ssh`, `gpg.ssh.program` = `op-ssh-sign`), init also adds the 1Password agent socket, by its real path and nothing else, to `network.allowUnixSockets`, so committer can sign inside the sandbox; 1Password still asks you to approve signatures as it is set to. Other signers are not opened: init says so, and those commits have to be made outside the sandbox. The guard refuses any agent call that sets `dangerouslyDisableSandbox`, and the SessionStart hook warns when a repo with `paths.json` has the sandbox off, or has it on but lacks entries the installed init would add (settings written by an older plugin): it runs `tdd-init --check-sandbox`, which writes nothing, and names the missing entries so you know to rerun `/tdd-team:init`. Swift is the exception: `xcodebuild test` cannot run sandboxed (xctest needs a pseudo-terminal), so init excludes `xcodebuild test *` and `xcodebuild build *` and the guard's bare-command rule is the only control on them; it also allows writes to the per-user temp and cache folders (`getconf DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`) for xccov and SwiftPM, and to `~/Library/Caches/com.apple.dt.Xcode/TestReport`, where `xcresulttool` leaves an empty folder per read (it finds that cache through `~/Library`, not `TMPDIR`). Rerun init in an existing Swift repo to pick up a new entry: it merges into the settings already there. A SwiftPM package's own `swift build` / `swift test` need `--disable-sandbox` in `paths.json`, since SwiftPM's sandbox cannot nest. The sandbox is not a full security boundary either: sandboxed commands can still read most files, so add `sandbox.credentials` entries for anything sensitive.
+The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Seatbelt on macOS), which `/tdd-team:init` turns on in the project's `.claude/settings.local.json` (kept out of git: its paths are per machine): `enabled`, `failIfUnavailable`, `allowUnsandboxedCommands: false`, the stack's package hosts plus GitHub under `network.allowedDomains`, its package cache under `filesystem.allowWrite`, and `enableWeakerNetworkIsolation` so `gh` can verify GitHub's certificate. On Swift it also lists under `excludedCommands` the commands that cannot work inside Seatbelt: `xcodebuild test`/`build` and `muter run` (xctest needs a pseudo-terminal), `xcrun simctl list`/`ui`/`boot` (the simulator service is out of reach) and `swiftlint` (it fails there, so lint never exited 0); the guard still holds each agent to its own commands. When the repository's commits are signed through 1Password (`commit.gpgsign`, `gpg.format ssh`, `gpg.ssh.program` = `op-ssh-sign`), init also adds the 1Password agent socket, by its real path and nothing else, to `network.allowUnixSockets`, so committer can sign inside the sandbox; 1Password still asks you to approve signatures as it is set to. Other signers are not opened: init says so, and those commits have to be made outside the sandbox. The guard refuses any agent call that sets `dangerouslyDisableSandbox`, and the SessionStart hook warns when a repo with `paths.json` has the sandbox off, or has it on but lacks entries the installed init would add (settings written by an older plugin): it runs `scripts/tdd-init --check-sandbox`, which writes nothing, and names the missing entries so you know to rerun `/tdd-team:init`. Swift is the exception: `xcodebuild test` cannot run sandboxed (xctest needs a pseudo-terminal), so init excludes `xcodebuild test *` and `xcodebuild build *` and the guard's bare-command rule is the only control on them; it also allows writes to the per-user temp and cache folders (`getconf DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`) for xccov and SwiftPM, and to `~/Library/Caches/com.apple.dt.Xcode/TestReport`, where `xcresulttool` leaves an empty folder per read (it finds that cache through `~/Library`, not `TMPDIR`). Rerun init in an existing Swift repo to pick up a new entry: it merges into the settings already there. A SwiftPM package's own `swift build` / `swift test` need `--disable-sandbox` in `paths.json`, since SwiftPM's sandbox cannot nest. The sandbox is not a full security boundary either: sandboxed commands can still read most files, so add `sandbox.credentials` entries for anything sensitive.
 
 ## Tests
 
@@ -532,7 +556,7 @@ CI runs shellcheck, `claude plugin validate` and the suites on Linux (bash 5) an
 All plugins in the marketplace share one version: every release sets the same `vX.Y.Z` in `plugins/tdd-team/.claude-plugin/plugin.json` and `plugins/reviewer-team/.claude-plugin/plugin.json`, with its section in `CHANGELOG.md`, in one `🔖 chore(release): X.Y.Z (coverage: XX.XX%)` commit. The version follows the tiers: a breaking change → major, `feat` → minor, `fix` → patch, anything else (`docs`, `chore`, `test`, …) → no release. `tdd-changelog` computes the version from the latest tag and the highest tier since it:
 
 ```sh
-plugins/tdd-team/bin/tdd-changelog --file CHANGELOG.md    # writes the new section; read the version from it
+plugins/tdd-team/scripts/tdd-changelog --file CHANGELOG.md    # writes the new section; read the version from it
 # set that version in both plugin.json files, then:
 claude plugin validate .
 claude plugin validate plugins/tdd-team

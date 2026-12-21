@@ -7,3 +7,27 @@ Start it with `claude --agent orchestrator` and give it an issue number. Problem
 ## Install
 
 ```/plugin install tdd-team --marketplace cedric06nice/claude-agent-team```
+
+## What it runs and what it reaches
+
+Every script is plain bash (written for bash 3.2) in `scripts/`, readable as committed. Agents, hooks and skills call them by full path, `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>"`; nothing is put on `PATH` and nothing runs in the background.
+
+| Script | Run by | What it does | Network | Writes |
+| --- | --- | --- | --- | --- |
+| `guard.sh` | PreToolUse hook | allows or refuses each agent's file write or command, from `.claude/paths.json` | none | the run log in `<git dir>/tdd-team/` |
+| `protect-xcode-files.sh` | PreToolUse hook | refuses edits to Xcode project files | none | nothing |
+| `git-commit-reminder.py` | PreToolUse hook | reminds the commit format on `git commit` | none | nothing |
+| `format-on-edit.sh` | PostToolUse hook | runs the project's own formatter on the edited file | none | the edited file |
+| `init-nudge.sh` | SessionStart hook | suggests `/tdd-team:init`, warns when the sandbox is off or stale (`tdd-init --check-sandbox`, read-only) | none | nothing |
+| `run-log.sh` | SubagentStart/Stop hooks | logs each agent run, rewrites the run report | none | `<git dir>/tdd-team/` |
+| `tdd-init` | `/tdd-team:init` | writes `.claude/paths.json`, merges `CLAUDE.md`, the sandbox block in `.claude/settings.local.json`, `.git/info/exclude`, the release workflows with `--release ci` | only with `--install-mutation` (Swift, after your yes): `brew install` muter, which downloads from formulae.brew.sh, ghcr.io and github.com and installs it | the repository's `.claude/`, `CLAUDE.md`, `.github/workflows/`; `~/Library/Caches/com.apple.dt.Xcode/TestReport` (Swift) |
+| `tdd-issue` | issue-filer, analyst | lists and files found problems through `gh` | GitHub API | its own temp files |
+| `tdd-review` | review-reader, review-replier | reads a PR review and posts replies through `gh` | GitHub API | its own temp files |
+| `tdd-release` | version-manager (`--dry-run`), CI | computes the next version; outside `--dry-run` writes the version files | none | version files (CI only) |
+| `tdd-changelog` | version-manager | rewrites `CHANGELOG.md` from git history | none | `CHANGELOG.md` |
+| `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
+| `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
+
+Agents also run the project's own commands from `.claude/paths.json` (tests, lint, format, coverage, mutation) and `git`/`gh`, inside Claude Code's Bash sandbox; the guard limits each agent to its own.
+
+**Hosts.** `plugin.json` declares `github.com` and `api.github.com` (git and `gh`), plus `formulae.brew.sh` and `ghcr.io` for the optional muter install. The declaration is informational: it neither allows nor blocks anything. **GitHub Enterprise:** the manifest cannot name a host that varies per user, so it keeps github.com. Log `gh` in to your host (`gh auth login --hostname ghe.example.com`) and set `GH_HOST` when you run `/tdd-team:init`: init then adds that host to the sandbox's `allowedDomains`, and every script reaches GitHub only through `git` and `gh`, which follow your remote and `GH_HOST`.

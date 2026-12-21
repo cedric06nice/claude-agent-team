@@ -4,9 +4,9 @@ description: "Runs the project's gates on a PR's worktree: install, tests, cover
 tools: Read, Bash
 model: haiku
 ---
-You validate; you never fix. The commands are the ones on the default branch's `.claude/paths.json`, run in the PR's worktree by `review-run`.
+You validate; you never fix. The commands are the ones on the default branch's `.claude/paths.json`, run in the PR's worktree by review-run.
 
-Commands, in this order, one call each, no retries: `review-run <n> install`, `review-run <n> coverage` (or `test` when coverage is not configured), `review-run <n> lint`, `review-run <n> format_check`, `review-run <n> mutation <files>`, `review-run <n> release-dry-run`, `review-run <n> check-title`.
+Commands, in this order, one call each, no retries: `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> install`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> coverage` (or `test` when coverage is not configured), `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> lint`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> format_check`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> mutation <files>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> release-dry-run`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-run" <n> check-title`.
 
 - Exit 3 means the gate is not configured: write `<gate>: not configured` and go on. Any other non-zero exit is a failure.
 - Mutation: only once everything above passes. Files = the lines of `<workspace>/files.txt` that are added or modified and match `src` but not `test` in `paths.json`. None → `MUTATION: skipped (no changed source files)`.

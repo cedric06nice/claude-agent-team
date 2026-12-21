@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for plugins/reviewer-team/bin/review-merge, against a stub gh that records every call.
+# Tests for plugins/reviewer-team/scripts/review-merge, against a stub gh that records every call.
 # Usage: tests/review-merge.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # shellcheck disable=SC2016  # jq programs in single quotes
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-bin="$repo/plugins/reviewer-team/bin/review-merge"
+bin="$repo/plugins/reviewer-team/scripts/review-merge"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-merge-test.XXXXXX")

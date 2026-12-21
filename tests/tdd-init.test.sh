@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for plugins/tdd-team/bin/tdd-init.
+# Tests for plugins/tdd-team/scripts/tdd-init.
 # Usage: tests/tdd-init.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # The script runs from a copy of plugins/tdd-team alone, as installed: it must find its templates
 # inside the plugin, never in this repository.
@@ -19,7 +19,7 @@ export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
 mkdir -p "$HOME"
 
 cp -R "$repo/plugins/tdd-team" "$tmp/plugin"
-init="$tmp/plugin/bin/tdd-init"
+init="$tmp/plugin/scripts/tdd-init"
 tpl="$tmp/plugin/templates/project"
 
 pass=0 fail=0 n=0
@@ -365,8 +365,14 @@ expect_out 'sandbox: says so' 'settings.local.json'
 sb 'sandbox: on, no way out' '.sandbox.enabled == true and .sandbox.allowUnsandboxedCommands == false and .sandbox.failIfUnavailable == true'
 sb 'sandbox: gh can verify TLS' '.sandbox.enableWeakerNetworkIsolation == true'
 sb 'sandbox: typescript hosts' '.sandbox.network.allowedDomains | index("registry.npmjs.org") and index("github.com") and index("api.github.com")'
+sb 'sandbox: no enterprise host unless GH_HOST names one' '.sandbox.network.allowedDomains | map(select(. == "ghe.example.com")) | length == 0'
 sb 'sandbox: bun cache writable' '.sandbox.filesystem.allowWrite | index("~/.bun/install/cache")'
 sb 'sandbox: typescript lets Stryker bind its local port' '.sandbox.network.allowLocalBinding == true'
+fresh; echo '{}' >"$proj/package.json"
+GH_HOST=ghe.example.com run; expect_code 'sandbox: GitHub Enterprise host' 0 $?
+sb 'sandbox: GH_HOST adds the enterprise host' '.sandbox.network.allowedDomains | index("ghe.example.com") and index("github.com")'
+fresh; echo '{}' >"$proj/package.json"
+GH_HOST='bad host;x' run; sb 'sandbox: a malformed GH_HOST is ignored' '.sandbox.network.allowedDomains | map(select(test(" "))) | length == 0'
 sb 'sandbox: typescript excludes nothing' '.sandbox | has("excludedCommands") | not'
 sb 'sandbox: no user-only keys' '.sandbox.network | has("strictAllowlist") | not'
 if git -C "$proj" check-ignore -q .claude/settings.local.json; then ok; else ko 'sandbox: settings.local.json is ignored by git'; fi
@@ -619,7 +625,7 @@ expect_same 'simulator os: rerun keeps one pin' 'platform=iOS Simulator,name=iPh
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 XCRUN_FAIL=1 xrun --stack swift; expect_code 'simulator os, sandboxed simctl: exit 5' 5 $?
 expect_out 'simulator os, sandboxed simctl: says why' 'blocked listing the simulators'
-expect_out 'simulator os, sandboxed simctl: the exact rerun to type after !' "! $tmp/plugin/bin/tdd-init --stack swift"
+expect_out 'simulator os, sandboxed simctl: the exact rerun to type after !' "! $tmp/plugin/scripts/tdd-init --stack swift"
 expect_out 'simulator os, sandboxed simctl: or --os' 'rerun init with --os VERSION'
 expect_same 'simulator os, sandboxed simctl: left unpinned' 'platform=iOS Simulator,name=iPhone 16' "$(dest_of)"
 XCRUN_FAIL=1 xrun --os 18.5; expect_code 'simulator os, --os: succeeds' 0 $?
@@ -651,8 +657,8 @@ expect_out 'simulator os: no prefix match (18.5 is not 18.5.1)' 'the iOS 18.5.1 
 fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude/settings.local.json"
 xrun; expect_code 'settings blocked: exit 5' 5 $?
 expect_out 'settings blocked: says so' 'the Bash sandbox blocked writing .claude/settings.local.json'
-expect_out 'settings blocked: the exact rerun' "! $tmp/plugin/bin/tdd-init"
-expect_out 'settings blocked: the terminal form cds to the repository' "cd $proj && $tmp/plugin/bin/tdd-init"
+expect_out 'settings blocked: the exact rerun' "! $tmp/plugin/scripts/tdd-init"
+expect_out 'settings blocked: the terminal form cds to the repository' "cd $proj && $tmp/plugin/scripts/tdd-init"
 expect_files 'settings blocked: paths.json still written' "$proj/.claude/paths.json"
 expect_same 'settings blocked: simulator still pinned' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
 fresh; mkdir -p "$proj/Shop.xcodeproj"

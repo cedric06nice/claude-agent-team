@@ -11,7 +11,7 @@ Run this in a plain `claude` session, not under `claude --agent orchestrator` (`
 
 ## 1. Run the script
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/bin/tdd-init"
+"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-init"
 ```
 Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was given. Run it exactly like this, one plain command; it never overwrites `.claude/paths.json` or a workflow without `--force`.
 
@@ -30,7 +30,7 @@ Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was g
 - **"kept your .github/workflows/…"**: show me the diff with the template (`${CLAUDE_PLUGIN_ROOT}/templates/project/github/workflows/<file>`) and rerun with `--force` only on my yes.
 
 ## 3. Finish the files
-- `.claude/paths.json`: check that `src`, `test` and every command match this repository (folders that exist, the simulator name and its iOS version (`OS=` in the destination) from `xcrun simctl list devices available`, `coverage_min` ≥ 75). Remove `changelog` if the repo keeps no `CHANGELOG.md`. On a kept `paths.json`, init adds `"changelog": "CHANGELOG.md"` itself when `CHANGELOG.md` exists and is under `notes` (without it, releases leave the file as it is and `tdd-release` warns); relay any line asking to add it by hand. A hand-written `CHANGELOG.md` (headings other than `## [X.Y.Z] - date`) gets no key: `tdd-changelog` refuses to rewrite it rather than drop its sections. Relay init's line: `tdd-changelog --backfill --file CHANGELOG.md` rebuilds it once from the release tags, replacing the hand-written text (a tag with no feat or fix commit gets no section), so ask the user before running it.
+- `.claude/paths.json`: check that `src`, `test` and every command match this repository (folders that exist, the simulator name and its iOS version (`OS=` in the destination) from `xcrun simctl list devices available`, `coverage_min` ≥ 75). Remove `changelog` if the repo keeps no `CHANGELOG.md`. On a kept `paths.json`, init adds `"changelog": "CHANGELOG.md"` itself when `CHANGELOG.md` exists and is under `notes` (without it, releases leave the file as it is and tdd-release warns); relay any line asking to add it by hand. A hand-written `CHANGELOG.md` (headings other than `## [X.Y.Z] - date`) gets no key: tdd-changelog refuses to rewrite it rather than drop its sections. Relay init's line: `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog" --backfill --file CHANGELOG.md` rebuilds it once from the release tags, replacing the hand-written text (a tag with no feat or fix commit gets no section), so ask the user before running it.
 - `CLAUDE.md`: fill in **Stack** and **Release notes** from what the repository shows. Never rewrite sections that were already there.
 
 ## Rules

@@ -73,7 +73,7 @@ run() {   # run : a fresh checkout of origin/main, as actions/checkout makes it,
   : >"$tmp/gh.log"
   (cd "$tmp/ci" && PATH="$tmp/stub:$PATH" GH_LOG="$tmp/gh.log" GITHUB_OUTPUT="$tmp/gh_output" \
     GITHUB_REPOSITORY=o/r GITHUB_REF_NAME="${REF:-main}" DEFAULT_BRANCH=main \
-    GH_TOKEN="${TOKEN-secret}" TDD_BIN="$repo/plugins/tdd-team/bin" \
+    GH_TOKEN="${TOKEN-secret}" TDD_SCRIPTS="$repo/plugins/tdd-team/scripts" \
     "$shell" "$script" >"$tmp/out" 2>&1)
 }
 remote_subject() { git -C "$origin" log -1 --format=%s "$1" 2>/dev/null; }

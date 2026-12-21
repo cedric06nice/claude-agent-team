@@ -9,6 +9,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
 guard="$repo/plugins/reviewer-team/scripts/guard.sh"
+R="$repo/plugins/reviewer-team/scripts"   # the plugin scripts, called by full path
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/reviewer-guard-test.XXXXXX")
@@ -74,11 +75,11 @@ allow 'tdd-team:pr-scout'         'rm -rf /'          # another plugin's agent w
 allow 'reviewer-team:unknown'     'rm -rf /'          # no such role: not ours to judge
 deny  'reviewer-team:pr-scout'    'rm -rf /'
 deny  'pr-scout'                  'rm -rf /'          # bare name, as in a --agent main session
-allow 'reviewer-team:pr-scout'    'review-gh prs'
-allow 'pr-scout'                  'review-gh prs'
+allow 'reviewer-team:pr-scout'    "$R/review-gh prs"
+allow 'pr-scout'                  "$R/review-gh prs"
 check allow reviewer-team:pr-scout Read "$proj/src/a.ts"
 check allow reviewer-team:pr-scout Glob 'src/*'
-check deny  reviewer-team:pr-scout Bash 'review-gh prs' "$tmp"   # no git repository there
+check deny  reviewer-team:pr-scout Bash "$R/review-gh prs" "$tmp"   # no git repository there
 
 # --- the Bash sandbox ------------------------------------------------------------------
 sandbox() {   # sandbox allow|deny AGENT FLAG COMMAND
@@ -89,66 +90,66 @@ sandbox() {   # sandbox allow|deny AGENT FLAG COMMAND
   [ "$want" = allow ] && expect=0
   if [ "$code" -eq "$expect" ]; then ok; else ko "sandbox=$flag [$agent] $c: got $code"; fi
 }
-sandbox deny  reviewer-team:validator true    'review-run 12 test'
-sandbox deny  reviewer-team:validator '"yes"' 'review-run 12 test'
-sandbox allow reviewer-team:validator false   'review-run 12 test'
-sandbox allow reviewer-team:validator null    'review-run 12 test'
+sandbox deny  reviewer-team:validator true    "$R/review-run 12 test"
+sandbox deny  reviewer-team:validator '"yes"' "$R/review-run 12 test"
+sandbox allow reviewer-team:validator false   "$R/review-run 12 test"
+sandbox allow reviewer-team:validator null    "$R/review-run 12 test"
 
 # --- shell syntax: anything the shell would interpret is refused ----------------------
 s=reviewer-team:pr-scout
-for c in 'review-gh prs; rm -rf x' 'review-gh prs && rm x' 'review-gh prs | head' 'review-gh prs > out' \
-         'review-gh pr $(id)' 'review-gh pr `id`' 'review-gh pr $N' 'review-gh pr *' 'review-gh pr "a\b"' \
-         'FOO=1 review-gh prs' 'review-gh prs &' '(review-gh prs)' "review-gh prs"$'\n'"rm x" '' '   ' \
-         "review-gh pr 'unterminated"; do
+for c in "$R/review-gh prs; rm -rf x" "$R/review-gh prs && rm x" "$R/review-gh prs | head" "$R/review-gh prs > out" \
+         'review-gh pr $(id)' 'review-gh pr `id`' 'review-gh pr $N' "$R/review-gh pr *" 'review-gh pr "a\b"' \
+         'FOO=1 review-gh prs' "$R/review-gh prs &" '(review-gh prs)' "$R/review-gh prs"$'\n'"rm x" '' '   ' \
+         "$R/review-gh pr 'unterminated"; do
   deny $s "$c"
 done
 
 # --- roles with no commands at all ---------------------------------------------------
 for r in review-lead correctness-auditor test-auditor security-auditor conventions-auditor; do
-  deny "reviewer-team:$r" 'review-gh prs'
+  deny "reviewer-team:$r" "$R/review-gh prs"
   deny "reviewer-team:$r" 'git status'
   deny_write "reviewer-team:$r" "$gitdir/reviewer-team/pr-12/review.json"
 done
 
 # --- pr-scout: reads GitHub through review-gh only -------------------------------------
-allow $s 'review-gh pr 12'
-allow $s 'review-gh threads 12'
-allow $s 'review-merge mode'
-for c in 'review-gh' 'review-gh prs 12' 'review-gh pr' 'review-gh pr 12 13' 'review-gh pr -12' 'review-gh pr 1x' \
-         'review-gh pr 0x1' 'review-gh threads' 'review-gh review 12' 'review-gh verdict 12 success ok' \
-         'review-gh label 12 add ready-to-merge' 'review-gh resolve PRRT_abc' 'review-gh bogus' \
-         'gh pr list' 'gh api repos/o/r/pulls' 'git status' 'git log' 'review-workspace list' 'review-run 12 test' \
-         'cat .git/config' 'ls' 'find . -name x' '/usr/local/bin/review-gh prs' './review-gh prs' 'bash -c "review-gh prs"' \
-         'env review-gh prs' 'review-merge 12' 'review-merge mode 12' 'review-merge'; do
+allow $s "$R/review-gh pr 12"
+allow $s "$R/review-gh threads 12"
+allow $s "$R/review-merge mode"
+for c in "$R/review-gh" "$R/review-gh prs 12" "$R/review-gh pr" "$R/review-gh pr 12 13" "$R/review-gh pr -12" "$R/review-gh pr 1x" \
+         "$R/review-gh pr 0x1" "$R/review-gh threads" "$R/review-gh review 12" "$R/review-gh verdict 12 success ok" \
+         "$R/review-gh label 12 add ready-to-merge" "$R/review-gh resolve PRRT_abc" "$R/review-gh bogus" \
+         'gh pr list' 'gh api repos/o/r/pulls' 'git status' 'git log' "$R/review-workspace list" "$R/review-run 12 test" \
+         'cat .git/config' 'ls' 'find . -name x' '/usr/local/bin/review-gh prs' './review-gh prs' 'bash -c "$R/review-gh prs"' \
+         'env review-gh prs' "$R/review-merge 12" "$R/review-merge mode 12" "$R/review-merge"; do
   deny $s "$c"
 done
 deny_write $s "$gitdir/reviewer-team/pr-12/review.json"
 
 # --- workspace-preparer ------------------------------------------------------------------
 w=reviewer-team:workspace-preparer
-allow $w "review-workspace prepare 12 $sha"
-allow $w 'review-workspace remove 12'
-allow $w 'review-workspace list'
-for c in 'review-workspace' "review-workspace prepare 12" "review-workspace prepare 12 0123456" \
-         "review-workspace prepare 12 ${sha}0" "review-workspace prepare 12 ${sha%?}g" "review-workspace prepare x $sha" \
-         "review-workspace prepare 12 $sha extra" 'review-workspace remove' 'review-workspace remove 12 13' \
-         'review-workspace remove ../12' 'review-workspace list 12' 'review-workspace bogus 12' \
-         'git fetch origin pull/12/head' 'git worktree add x' 'review-gh prs' 'review-run 12 test' 'rm -rf .git/reviewer-team'; do
+allow $w "$R/review-workspace prepare 12 $sha"
+allow $w "$R/review-workspace remove 12"
+allow $w "$R/review-workspace list"
+for c in "$R/review-workspace" "$R/review-workspace prepare 12" "$R/review-workspace prepare 12 0123456" \
+         "$R/review-workspace prepare 12 ${sha}0" "$R/review-workspace prepare 12 ${sha%?}g" "$R/review-workspace prepare x $sha" \
+         "$R/review-workspace prepare 12 $sha extra" "$R/review-workspace remove" "$R/review-workspace remove 12 13" \
+         "$R/review-workspace remove ../12" "$R/review-workspace list 12" "$R/review-workspace bogus 12" \
+         'git fetch origin pull/12/head' 'git worktree add x' "$R/review-gh prs" "$R/review-run 12 test" 'rm -rf .git/reviewer-team'; do
   deny $w "$c"
 done
 deny_write $w "$gitdir/reviewer-team/pr-12/review.json"
 
 # --- validator: the project's gates through review-run --------------------------------------
 v=reviewer-team:validator
-for k in install test coverage lint format_check release-dry-run check-title mutation; do allow $v "review-run 12 $k"; done
-allow $v 'review-run 12 mutation src/a.ts src/menu/b.ts'
-allow $v 'review-run 12 mutation src/a.ts,src/b.ts'
-for c in 'review-run' 'review-run 12' 'review-run x test' 'review-run 12 deps_add' 'review-run 12 format' \
-         'review-run 12 test --watch' 'review-run 12 lint --fix' 'review-run 12 coverage src/a.ts' \
-         'review-run 12 mutation /etc/passwd' 'review-run 12 mutation ../x.ts' 'review-run 12 mutation src/../../x' \
-         'review-run 12 mutation --since' 'review-run 12 mutation -r' 'review-run 12 bogus' \
+for k in install test coverage lint format_check release-dry-run check-title mutation; do allow $v "$R/review-run 12 $k"; done
+allow $v "$R/review-run 12 mutation src/a.ts src/menu/b.ts"
+allow $v "$R/review-run 12 mutation src/a.ts,src/b.ts"
+for c in "$R/review-run" "$R/review-run 12" "$R/review-run x test" "$R/review-run 12 deps_add" "$R/review-run 12 format" \
+         "$R/review-run 12 test --watch" "$R/review-run 12 lint --fix" "$R/review-run 12 coverage src/a.ts" \
+         "$R/review-run 12 mutation /etc/passwd" "$R/review-run 12 mutation ../x.ts" "$R/review-run 12 mutation src/../../x" \
+         "$R/review-run 12 mutation --since" "$R/review-run 12 mutation -r" "$R/review-run 12 bogus" \
          'bun test' 'bunx tsc --noEmit' 'cd .git/reviewer-team/pr-12/wt && bun test' 'tdd-release --dry-run' \
-         'review-gh prs' 'review-workspace list'; do
+         "$R/review-gh prs" "$R/review-workspace list"; do
   deny $v "$c"
 done
 deny_write $v "$gitdir/reviewer-team/pr-12/review.json"
@@ -156,21 +157,21 @@ deny_write $v "$proj/src/a.ts"
 
 # --- pr-commenter: the only writer, to GitHub and to its review file ------------------------
 p=reviewer-team:pr-commenter
-allow $p 'review-gh review 12'
-allow $p 'review-gh pr 12'
-allow $p 'review-gh threads 12'
-allow $p 'review-gh resolve PRRT_kwDOabc-12_x'
-for st in success failure pending; do allow $p "review-gh verdict 12 $st 'Validated: 3 corrections open'"; done
+allow $p "$R/review-gh review 12"
+allow $p "$R/review-gh pr 12"
+allow $p "$R/review-gh threads 12"
+allow $p "$R/review-gh resolve PRRT_kwDOabc-12_x"
+for st in success failure pending; do allow $p "$R/review-gh verdict 12 $st 'Validated: 3 corrections open'"; done
 for l in ready-to-merge needs-cedric reviewer:changes reviewer:questions; do
-  allow $p "review-gh label 12 add $l"
-  allow $p "review-gh label 12 remove $l"
+  allow $p "$R/review-gh label 12 add $l"
+  allow $p "$R/review-gh label 12 remove $l"
 done
-for c in 'review-gh review' 'review-gh review 12 file.json' 'review-gh resolve' 'review-gh resolve abc' \
-         'review-gh resolve PRRT_a b' 'review-gh resolve PRRT_' 'review-gh verdict 12 error x' 'review-gh verdict 12 success' \
-         'review-gh verdict x success ok' 'review-gh verdict 12 success a b' 'review-gh label 12 add hold' \
-         'review-gh label 12 add' 'review-gh label 12 toggle needs-cedric' 'review-gh label 12 add ready-to-merge x' \
-         'review-gh prs' 'gh pr merge 12 --squash' 'gh pr review 12 --approve' 'gh api -X POST repos/o/r/statuses/x' \
-         'git push origin HEAD' 'review-run 12 test' 'review-workspace remove 12'; do
+for c in "$R/review-gh review" "$R/review-gh review 12 file.json" "$R/review-gh resolve" "$R/review-gh resolve abc" \
+         "$R/review-gh resolve PRRT_a b" "$R/review-gh resolve PRRT_" "$R/review-gh verdict 12 error x" "$R/review-gh verdict 12 success" \
+         "$R/review-gh verdict x success ok" "$R/review-gh verdict 12 success a b" "$R/review-gh label 12 add hold" \
+         "$R/review-gh label 12 add" "$R/review-gh label 12 toggle needs-cedric" "$R/review-gh label 12 add ready-to-merge x" \
+         "$R/review-gh prs" 'gh pr merge 12 --squash' 'gh pr review 12 --approve' 'gh api -X POST repos/o/r/statuses/x' \
+         'git push origin HEAD' "$R/review-run 12 test" "$R/review-workspace remove 12"; do
   deny $p "$c"
 done
 allow_write $p "$gitdir/reviewer-team/pr-12/review.json"
@@ -186,13 +187,13 @@ done
 
 # --- merger: review-merge N, and nothing else ----------------------------------------------------
 m=reviewer-team:merger
-allow $m 'review-merge 12'
-allow merger 'review-merge 7'
-for c in 'review-merge' 'review-merge mode' 'review-merge 12 13' 'review-merge x' 'review-merge 0' 'review-merge -1' \
-         'review-merge 12 --admin' "review-merge '12'x" 'gh pr merge 12 --squash' 'gh pr merge 12 --admin' \
+allow $m "$R/review-merge 12"
+allow merger "$R/review-merge 7"
+for c in "$R/review-merge" "$R/review-merge mode" "$R/review-merge 12 13" "$R/review-merge x" "$R/review-merge 0" "$R/review-merge -1" \
+         "$R/review-merge 12 --admin" "$R/review-merge '12'x" 'gh pr merge 12 --squash' 'gh pr merge 12 --admin' \
          "gh pr merge 12 --squash --match-head-commit $sha" 'gh pr merge 12 --auto' 'gh api -X PUT repos/o/r/pulls/12/merge' \
-         'git push origin HEAD:main' 'git merge feat/x' 'review-gh pr 12' 'review-gh label 12 add ready-to-merge' \
-         'review-workspace remove 12' 'review-run 12 test' 'touch .git/reviewer-team/STOP' 'rm .git/reviewer-team/STOP'; do
+         'git push origin HEAD:main' 'git merge feat/x' "$R/review-gh pr 12" "$R/review-gh label 12 add ready-to-merge" \
+         "$R/review-workspace remove 12" "$R/review-run 12 test" 'touch .git/reviewer-team/STOP' 'rm .git/reviewer-team/STOP'; do
   deny $m "$c"
 done
 deny_write $m "$gitdir/reviewer-team/pr-12/review.json"
@@ -201,7 +202,7 @@ deny_write $m "$gitdir/reviewer-team/STOP"
 # no other role may merge
 for r in review-lead pr-scout workspace-preparer validator correctness-auditor test-auditor security-auditor \
          conventions-auditor pr-commenter; do
-  deny "reviewer-team:$r" 'review-merge 12'
+  deny "reviewer-team:$r" "$R/review-merge 12"
 done
 # the loop's opt-in lives in the environment: no role may change it, or start or install the loop
 deny $m 'REVIEWER_TEAM_LOOP= review-merge 12'
@@ -209,7 +210,7 @@ deny $m 'env -u REVIEWER_TEAM_LOOP review-merge 12'
 deny $m 'unset REVIEWER_TEAM_LOOP; review-merge 12'
 for r in review-lead pr-scout workspace-preparer validator correctness-auditor test-auditor security-auditor \
          conventions-auditor pr-commenter merger; do
-  for c in 'review-loop run .' 'review-loop install .' 'review-loop uninstall' 'launchctl bootout gui/501/local.reviewer-team.loop'; do
+  for c in "$R/review-loop run ." "$R/review-loop install ." "$R/review-loop uninstall" 'launchctl bootout gui/501/local.reviewer-team.loop'; do
     deny "reviewer-team:$r" "$c"
   done
 done
@@ -221,6 +222,14 @@ if [ "$code" -eq 2 ]; then ok; else ko "refusal exit $code"; fi
 logged=$(cat "$gitdir/reviewer-team/runs/g-1/events.jsonl" 2>/dev/null)
 if [ "$(jq -r '[.event, .role, .tool] | join(" ")' <<<"$logged")" = 'refusal validator Bash' ]; then ok; else ko "refusal not logged: $logged"; fi
 if [ "$(jq -r .reason <<<"$logged")" = "$(sed 's/^reviewer-team guard (validator): //' "$tmp/err")" ]; then ok; else ko "logged reason differs: $logged / $(cat "$tmp/err")"; fi
+
+# --- plugin scripts: by full path only, from this plugin's own scripts folder -----------------------
+deny  reviewer-team:pr-scout 'review-gh prs'                          # bare name: never relies on PATH
+deny  reviewer-team:merger   'review-merge 12'
+allow reviewer-team:pr-scout "\"$R/review-gh\" prs"                  # quoted, as the prompts write it
+mkdir -p "$tmp/elsewhere/scripts" && cp "$R/review-gh" "$tmp/elsewhere/scripts/"
+deny  reviewer-team:pr-scout "$tmp/elsewhere/scripts/review-gh prs"   # a copy outside the plugin
+deny  reviewer-team:pr-scout './scripts/review-gh prs'
 
 echo "reviewer guard tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

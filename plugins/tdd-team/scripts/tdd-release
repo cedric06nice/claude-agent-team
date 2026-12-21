@@ -36,8 +36,8 @@ mode=${mode:-write}
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root" || die "cannot enter $root"
-self=$0
-[ -L "$self" ] && self=$(readlink "$self")
+self=$0   # follow links (install-commands puts symlinks on the user's PATH) to the real script
+while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 bindir=$(cd "$(dirname "$self")" && pwd -P)
 
 # --- tiers (same rules as tdd-changelog) ---------------------------------------------

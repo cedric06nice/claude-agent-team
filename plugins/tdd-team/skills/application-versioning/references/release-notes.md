@@ -42,20 +42,20 @@ Editing the notes is not "done" until the 🔖 commit reaches the remote and is 
 - **Android / Play** — `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt`
   (the file name follows the build number, so it is created anew at each sync; delete the one the
   previous 🔖 commit created if the build number changed).
-- **Changelog** — `CHANGELOG.md`, written only by `tdd-changelog` (see below).
+- **Changelog** — `CHANGELOG.md`, written only by tdd-changelog (see below).
 
 The exact files, locales, and tone live in the project's own `CLAUDE.md` / memory — read those first
 and follow them; this page is the general pattern.
 
-## CHANGELOG.md — `tdd-changelog`
+## CHANGELOG.md — tdd-changelog
 
-The plugin ships `bin/tdd-changelog`, on the Bash PATH while the plugin is enabled. It reads the file
+The plugin ships `scripts/tdd-changelog`, called by its full path `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog"`. It reads the file
 name from `paths.json` → `changelog` (which must also match a `notes` glob) and writes the whole file, so
 every repo gets the same bytes from the same history.
 
-- `tdd-changelog` rewrites the file; `tdd-changelog --check` exits 1 when the file is stale and writes
+- `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog"` rewrites the file; `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog" --check` exits 1 when the file is stale and writes
   nothing. Those two are what version-manager may run.
-- `tdd-changelog --backfill` rebuilds one section per existing release tag (dated by the tagged commit);
+- `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog" --backfill` rebuilds one section per existing release tag (dated by the tagged commit);
   `--file PATH` targets a repo without `paths.json`. Maintainer use only.
 
 Rules:
@@ -88,5 +88,5 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 - Crash on empty cart
 ```
 
-Sync conflicts on the file are resolved like version files: take either side, then run `tdd-changelog`.
+Sync conflicts on the file are resolved like version files: take either side, then run `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog"`.
 With **squash merge** only the PR title survives, so each PR becomes one bullet.
