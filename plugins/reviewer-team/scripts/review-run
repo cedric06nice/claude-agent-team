@@ -29,7 +29,9 @@ case "$gate" in
   *) bad ;;
 esac
 command -v jq >/dev/null 2>&1 || die "jq is required"
-here=$(cd "$(dirname "$0")" && pwd -P)
+self=$0   # follow links (install-commands puts symlinks on the user's PATH) to the real script
+while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=SCRIPTDIR/../lib/shell-words.sh
 . "$here/../lib/shell-words.sh" || die "cannot load lib/shell-words.sh"
 
@@ -42,15 +44,27 @@ def=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || 
 cfg=$(git show "$def:.claude/paths.json" 2>/dev/null) || die "no .claude/paths.json on $def: set the project up with /tdd-team:init first"
 jq -e 'type == "object"' >/dev/null 2>&1 <<<"$cfg" || die ".claude/paths.json on $def is not valid JSON"
 
+# tdd-team's tdd-release, found by path, never on PATH: TDD_TEAM_ROOT, else the sibling plugin of the
+# same marketplace, side by side in a checkout (plugins/<name>) or in the plugin cache (<name>/<version>,
+# both plugins always share one version)
+tdd_release() {
+  local me c
+  me=$(cd "$here/.." && pwd -P)
+  for c in "${TDD_TEAM_ROOT:-}" "$me/../tdd-team" "$me/../../tdd-team/${me##*/}"; do
+    [ -n "$c" ] && [ -f "$c/scripts/tdd-release" ] && [ -x "$c/scripts/tdd-release" ] && { echo "$c/scripts/tdd-release"; return 0; }
+  done
+  return 1
+}
+
 case "$gate" in
   release-dry-run|check-title)
-    command -v tdd-release >/dev/null 2>&1 || skip "tdd-release not found: install the tdd-team plugin for release checks"
+    rel=$(tdd_release) || skip "tdd-release not found: install the tdd-team plugin for release checks"
     if [ "$gate" = release-dry-run ]; then
-      cmd=(tdd-release --dry-run)
+      cmd=("$rel" --dry-run)
     else
       title=$(jq -r '.title // empty' "$ws/pr.json"); base=$(jq -r '.baseRefName // empty' "$ws/pr.json")
       [ -n "$title" ] && [ -n "$base" ] || die "no title or base in $ws/pr.json"
-      cmd=(tdd-release --check-title "$title" --range "origin/$base..$sha")
+      cmd=("$rel" --check-title "$title" --range "origin/$base..$sha")
     fi ;;
   *)
     v=$(jq -r --arg k "$gate" '.commands[$k] // empty | strings' <<<"$cfg")

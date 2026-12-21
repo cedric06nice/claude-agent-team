@@ -212,6 +212,25 @@ SPLIT_ERR=""
 split "$c" || deny "$SPLIT_ERR: $c"
 [ ${#W[@]} -gt 0 ] || deny "empty command"
 
+# The plugin's own scripts are called by full path, "${CLAUDE_PLUGIN_ROOT}/scripts/<name>": nothing relies
+# on them being on PATH. The path must be this plugin's scripts folder; the rules below then see the name.
+plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
+plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
+  case "$1" in
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review) return 0 ;;
+  esac
+  return 1
+}
+w0=${W[0]}
+if plugin_script "${w0##*/}"; then
+  case "$w0" in
+    */*)
+      [ "$(phys "${w0%/*}")" = "$plugin_root/scripts" ] || deny "${w0##*/} runs only from this plugin's scripts folder: \"$plugin_root/scripts/${w0##*/}\" (got $w0)"
+      W[0]=${w0##*/} ;;
+    *) deny "call plugin scripts by full path: \"$plugin_root/scripts/$w0\"" ;;
+  esac
+fi
+
 # --- option parsing ------------------------------------------------------------
 # parse FROM : reads W[FROM..]. Options must match FLAGS (glob patterns, no value) or VALS
 # (take a value: "--opt v" or "--opt=v"). Fills POS (positionals), OPTS (" opt opt ").

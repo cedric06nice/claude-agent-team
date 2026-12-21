@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# install-commands — optional: put this plugin's user-facing commands on your PATH as symlinks.
+#
+#   install-commands [--dir DIR] [--dry-run]     link each command into DIR (default ~/.local/bin)
+#   install-commands --uninstall [--dir DIR]     remove the links this plugin made there
+#
+# Agents, hooks and docs never need this: they call "${CLAUDE_PLUGIN_ROOT}/scripts/<name>". It is only for
+# typing the commands in your own terminal. DIR must be inside your home folder: system paths are never
+# touched. An existing file that is not one of this plugin's links is left alone and reported. The links
+# point at this installed version: after a plugin update, run it again from the new version.
+# Prints one line per action. Exit 0 done, 1 refused or failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -eu
+
+self=$0   # follow links (this script may itself be run through one) to the real script
+while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(cd "$here/.." && pwd -P)
+plugin=$(sed -n 's/^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/.claude-plugin/plugin.json" | head -1)
+me=${self##*/}
+
+usage="usage: $me [--dir DIR] [--dry-run] | $me --uninstall [--dir DIR]"
+die() { echo "$me: $*" >&2; exit 1; }
+bad() { echo "$usage" >&2; exit 2; }
+
+# the commands a person runs; hooks (*.sh, *.py) and this script are not linked
+commands() {
+  local f n
+  for f in "$here"/*; do
+    n=${f##*/}
+    case "$n" in *.sh|*.py|install-commands) continue ;; esac
+    [ -f "$f" ] && [ -x "$f" ] && echo "$n"
+  done
+}
+
+dir="${HOME:?}/.local/bin" mode=install dry=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) [ $# -ge 2 ] || bad; dir=$2; shift 2 ;;
+    --dir=*) dir=${1#--dir=}; shift ;;
+    --uninstall) mode=uninstall; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) echo "$usage"; exit 0 ;;
+    *) bad ;;
+  esac
+done
+[ -n "$dir" ] || bad
+case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+
+# inside the home folder only, after resolving links on the way (the folder itself may not exist yet)
+home=$(cd "$HOME" && pwd -P) || die "cannot resolve your home folder"
+probe=$dir
+while [ ! -d "$probe" ]; do probe=$(dirname "$probe"); done
+real="$(cd "$probe" && pwd -P)${dir#"$probe"}"
+case "$real/" in
+  "$home"/*/) ;;
+  *) die "$dir is outside your home folder ($home): choose a folder of your own, such as ~/.local/bin" ;;
+esac
+
+ours() {   # ours LINK NAME : LINK is a symlink this plugin made (any version of it, even a removed one)
+  local t
+  [ -L "$1" ] || return 1
+  t=$(readlink "$1")
+  case "$t" in
+    "$here/$2") return 0 ;;
+    */"$plugin"/*/scripts/"$2"|*/plugins/"$plugin"/scripts/"$2") return 0 ;;
+  esac
+  return 1
+}
+
+act() {   # act MESSAGE COMMAND... : print, then run unless --dry-run
+  local msg=$1; shift
+  if [ "$dry" = 1 ]; then echo "would $msg"; else "$@" && echo "$msg"; fi
+}
+
+n=0 skipped=0
+if [ "$mode" = install ]; then
+  [ -d "$real" ] || act "create $real" mkdir -p "$real"
+  for c in $(commands); do
+    link="$real/$c"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$here/$c" ]; then
+      echo "ok $link"; n=$((n + 1)); continue
+    fi
+    if [ -e "$link" ] || [ -L "$link" ]; then
+      if ours "$link" "$c"; then
+        act "relink $link -> $here/$c" ln -sfn "$here/$c" "$link"
+      else
+        echo "skip $link: already exists and is not a $plugin link" >&2; skipped=$((skipped + 1)); continue
+      fi
+    else
+      act "link $link -> $here/$c" ln -s "$here/$c" "$link"
+    fi
+    n=$((n + 1))
+  done
+  case ":$PATH:" in
+    *":$real:"*|*":$dir:"*) ;;
+    *) echo "note: $dir is not on your PATH; add it in your shell profile: export PATH=\"$dir:\$PATH\"" ;;
+  esac
+  echo "$plugin: $n command(s) in $dir, $skipped skipped"
+else
+  for c in $(commands); do
+    link="$real/$c"
+    if ours "$link" "$c"; then act "remove $link" rm -f "$link"; n=$((n + 1))
+    elif [ -e "$link" ] || [ -L "$link" ]; then echo "skip $link: not a $plugin link" >&2; skipped=$((skipped + 1))
+    fi
+  done
+  echo "$plugin: removed $n link(s) from $dir, $skipped skipped"
+fi
+[ "$skipped" -eq 0 ]

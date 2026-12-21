@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for plugins/tdd-team/bin/tdd-review, against a stub gh that records every call.
+# Tests for plugins/tdd-team/scripts/tdd-review, against a stub gh that records every call.
 # Usage: tests/tdd-review.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # shellcheck disable=SC2016  # jq programs in single quotes
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-bin="$repo/plugins/tdd-team/bin/tdd-review"
+bin="$repo/plugins/tdd-team/scripts/tdd-review"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tdd-review-test.XXXXXX")

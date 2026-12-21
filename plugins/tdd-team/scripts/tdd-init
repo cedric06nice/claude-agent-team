@@ -30,7 +30,9 @@ export LC_ALL=C
 die() { echo "tdd-init: $*" >&2; exit 1; }
 say() { echo "tdd-init: $*"; }
 # the exact rerun, for the user to type after ! (Claude Code runs those outside the Bash sandbox)
-rerun="! $(printf '%q' "$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")")"
+self=$0   # follow links (install-commands puts symlinks on the user's PATH) to the real script
+while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+rerun="! $(printf '%q' "$(cd "$(dirname "$self")" && pwd -P)/$(basename "$self")")"
 for a in "$@"; do rerun="$rerun $(printf '%q' "$a")"; done
 outside=""   # what the sandbox kept init from doing; set → exit 5 with the rerun line
 usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--check-sandbox]"
@@ -61,9 +63,7 @@ done
 
 [ "$check_sb" = 1 ] && say() { :; }   # a check prints only what is missing
 
-# The templates ship inside the plugin, next to bin/: this is what an installed copy has.
-self=$0
-[ -L "$self" ] && self=$(readlink "$self")
+# The templates ship inside the plugin, next to scripts/: this is what an installed copy has.
 tpl=$(cd "$(dirname "$self")/../templates/project" 2>/dev/null && pwd -P) || die "templates not found next to $0"
 plugin_json="$tpl/../../.claude-plugin/plugin.json"
 action_repo=cedric06nice/claude-agent-team   # where actions/release and actions/pr-title live
@@ -120,6 +120,11 @@ sandbox_want() {
         d=$(cd "$d" 2>/dev/null && pwd -P) || continue
         writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
       done ;;
+  esac
+  # GitHub Enterprise: gh talks to GH_HOST when it is set, so the sandbox lets that host through too
+  case "${GH_HOST:-}" in
+    ''|github.com) ;;
+    *) [[ $GH_HOST =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] && hosts=$(jq -c --arg g "${GH_HOST%:*}" '[$g] + .' <<<"$hosts") ;;
   esac
   # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
   jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" --argjson u "$sockets" '{sandbox: (

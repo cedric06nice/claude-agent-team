@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for plugins/tdd-team/bin/tdd-release.
+# Tests for plugins/tdd-team/scripts/tdd-release.
 # Usage: tests/tdd-release.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # Each case builds a throwaway repo with fixed commit dates and checks the printed release and the files.
 # shellcheck disable=SC2016  # the bash version is expanded by the shell under test, not here
@@ -7,7 +7,7 @@ set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-rel="$repo/plugins/tdd-team/bin/tdd-release"
+rel="$repo/plugins/tdd-team/scripts/tdd-release"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/release-test.XXXXXX")

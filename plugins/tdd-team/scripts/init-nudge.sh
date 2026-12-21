@@ -25,7 +25,7 @@ if [ -f "$root/.claude/paths.json" ]; then
   if [ "$on" = true ]; then
     # settings written by an older plugin miss entries this one needs (a new cache folder, host or
     # socket): the installed init says which, and writes nothing while it checks
-    init="${BASH_SOURCE[0]%/*}/../bin/tdd-init"
+    init="${BASH_SOURCE[0]%/*}/tdd-init"
     [ -f "$init" ] || exit 0
     missing=$(cd "$root" && "$BASH" "$init" --check-sandbox 2>/dev/null </dev/null); code=$?
     [ "$code" -eq 4 ] && [ -n "$missing" ] || exit 0

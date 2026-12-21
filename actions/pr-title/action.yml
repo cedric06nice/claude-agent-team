@@ -10,5 +10,5 @@ runs:
         TITLE: ${{ github.event.pull_request.title }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        TDD_BIN: ${{ github.action_path }}/../../plugins/tdd-team/bin
-      run: '"$TDD_BIN/tdd-release" --check-title "$TITLE" --range "$BASE_SHA..$HEAD_SHA"'
+        TDD_SCRIPTS: ${{ github.action_path }}/../../plugins/tdd-team/scripts
+      run: '"$TDD_SCRIPTS/tdd-release" --check-title "$TITLE" --range "$BASE_SHA..$HEAD_SHA"'

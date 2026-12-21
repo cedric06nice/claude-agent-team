@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for plugins/reviewer-team/bin/review-report.
+# Tests for plugins/reviewer-team/scripts/review-report.
 # Usage: tests/review-report.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # shellcheck disable=SC2016  # jq programs in single quotes
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-bin="$repo/plugins/reviewer-team/bin/review-report"
+bin="$repo/plugins/reviewer-team/scripts/review-report"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-report-test.XXXXXX")

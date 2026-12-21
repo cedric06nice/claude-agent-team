@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for plugins/reviewer-team/bin/review-run, with stub project commands on PATH.
+# Tests for plugins/reviewer-team/scripts/review-run, with stub project commands on PATH.
 # Usage: tests/review-run.test.sh [bash-binary]   (default: bash on PATH; CI also runs macOS /bin/bash 3.2)
 # shellcheck disable=SC2016  # literal command text
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$here/.." && pwd -P)
-bin="$repo/plugins/reviewer-team/bin/review-run"
+bin="$repo/plugins/reviewer-team/scripts/review-run"
 shell=${1:-bash}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/review-run-test.XXXXXX")
@@ -33,6 +33,9 @@ EOF
   chmod +x "$tmp/bin/$t"
 done
 export PATH="$tmp/bin:$PATH"
+# tdd-team's tdd-release is found by path, never on PATH: point TDD_TEAM_ROOT at a stub plugin
+mkdir -p "$tmp/tddroot/scripts" && mv "$tmp/bin/tdd-release" "$tmp/tddroot/scripts/tdd-release"
+export TDD_TEAM_ROOT="$tmp/tddroot"
 
 # --- fixture: main's paths.json names the stubs; the PR's own paths.json tries something else --------
 cfg() {   # cfg STACK : a paths.json with the stub commands
@@ -115,8 +118,16 @@ rr 3 lint; expect_eq 'lint not configured: exit 3' 3 $?
 # --- release checks through tdd-release -----------------------------------------------------------------------
 rr 3 release-dry-run; expect_eq 'release-dry-run' "tdd-release|$wt|[--dry-run]" "$(out | tail -1)"
 rr 3 check-title; expect_eq 'check-title: PR title against its commits' "tdd-release|$wt|[--check-title][✨ feat(menu): add filter][--range][origin/main..$sha]" "$(out | tail -1)"
-(cd "$proj" && PATH="$(dirname "$(command -v jq)"):$(dirname "$(command -v git)"):/usr/bin:/bin" "$shell" "$bin" 3 release-dry-run >"$tmp/out" 2>"$tmp/err"); code=$?
-if [ "$code" -eq 3 ] && err | grep -q tdd-team; then ok; else ko "release-dry-run without tdd-team: $code $(err)"; fi
+# the sibling plugin in the plugin cache: <marketplace>/<plugin>/<version>, both at the same version
+cache="$tmp/cache/mkt"; mkdir -p "$cache/reviewer-team/9.9.9" "$cache/tdd-team/9.9.9/scripts"
+cp -R "$repo/plugins/reviewer-team/." "$cache/reviewer-team/9.9.9/"
+cp "$tmp/tddroot/scripts/tdd-release" "$cache/tdd-team/9.9.9/scripts/tdd-release"
+(cd "$proj" && TDD_TEAM_ROOT='' "$shell" "$cache/reviewer-team/9.9.9/scripts/review-run" 3 release-dry-run >"$tmp/out" 2>"$tmp/err")
+expect_eq 'release-dry-run: tdd-team found beside it in the cache' "tdd-release|$wt|[--dry-run]" "$(out | tail -1)"
+# a tdd-release on PATH is never used
+mkdir -p "$tmp/lone" && cp -R "$repo/plugins/reviewer-team/." "$tmp/lone/"
+(cd "$proj" && PATH="$tmp/tddroot/scripts:$PATH" TDD_TEAM_ROOT='' "$shell" "$tmp/lone/scripts/review-run" 3 release-dry-run >"$tmp/out" 2>"$tmp/err"); code=$?
+if [ "$code" -eq 3 ] && err | grep -q tdd-team; then ok; else ko "release-dry-run without tdd-team beside it (PATH ignored): $code $(err)"; fi
 
 # --- refusals ---------------------------------------------------------------------------------------------------
 jq '.commands.test = "faketest $(touch pwned)"' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"

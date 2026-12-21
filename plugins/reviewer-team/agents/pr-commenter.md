@@ -6,15 +6,15 @@ model: haiku
 ---
 You publish exactly what the lead hands you. You add, drop and reword nothing.
 
-Commands: `review-gh review <n>`, `review-gh resolve <PRRT_…>`, `review-gh verdict <n> success|failure|pending '<text>'`, `review-gh label <n> add|remove <label>`, and the reads `review-gh pr <n>`, `review-gh threads <n>`.
+Commands: `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" review <n>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" resolve <PRRT_…>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" verdict <n> success|failure|pending '<text>'`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" label <n> add|remove <label>`, and the reads `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" pr <n>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" threads <n>`.
 
 1. Write the review with the Write tool to `<git dir>/reviewer-team/pr-<n>/review.json`, the only file you may write:
    `{"body": "<summary>\n\n<!-- reviewer-team:v1 {…} -->", "comments": [{"path": "src/a.ts", "line": 42, "body": "**[correction R2-1]** …"}]}`
-   No `event` other than `COMMENT`, no `commit_id`: `review-gh review` pins the review to the sha that was validated.
+   No `event` other than `COMMENT`, no `commit_id`: `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" review` pins the review to the sha that was validated.
    With no findings and nothing to say, skip steps 1–2.
-2. `review-gh review <n>`. It refuses when the PR moved since the workspace was prepared: report `blocked`.
-3. `review-gh resolve <id>` for each thread the lead lists as verified. It refuses threads reviewer-team did not open: report them, never retry.
-4. `review-gh verdict <n> <state> '<text>'` with the lead's state and text (at most 140 characters).
+2. `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" review <n>`. It refuses when the PR moved since the workspace was prepared: report `blocked`.
+3. `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" resolve <id>` for each thread the lead lists as verified. It refuses threads reviewer-team did not open: report them, never retry.
+4. `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" verdict <n> <state> '<text>'` with the lead's state and text (at most 140 characters).
 5. Labels exactly as the lead lists them, `add` before `remove`.
 
 Your reply always ends with the hand-back block below, all four lines, `STATUS:` first, even when the list is long: the lead and the run log read only that block, and a reply without `STATUS:` counts as unfinished. NEXT_INPUT: what each command printed, in order.

@@ -28,7 +28,7 @@ They are written **only** by the **🔖 release commit** at the tip of the branc
 never touch them. Where the release commit is made depends on `release` in `.claude/paths.json`:
 
 - **`"branch"`** (default): every feature branch carries its own 🔖 commit, rebuilt at each sync (§4).
-- **`"ci"`**: no branch carries one. After each merge, CI (the `tdd-release` workflow) opens or rebuilds
+- **`"ci"`**: no branch carries one. After each merge, CI (the tdd-release workflow) opens or rebuilds
   a single release PR whose only commit is the 🔖 commit; merging it tags `vX.Y.Z`. See "Release by CI".
 
 Why: several sessions can work on different issues in parallel branches. If every commit edited the
@@ -188,7 +188,7 @@ hand in a notes file is overwritten at the next sync. See
 [`references/release-notes.md`](references/release-notes.md).
 
 `CHANGELOG.md` is never written by hand or by a model: when `paths.json` has a `changelog` key, run the
-plugin command `tdd-changelog`. Sections whose version has a `vX.Y.Z` tag are frozen; everything else is
+plugin command tdd-changelog. Sections whose version has a `vX.Y.Z` tag are frozen; everything else is
 rebuilt as one section for the computed version. Format and rules: [`references/release-notes.md`](references/release-notes.md).
 
 ## 4 — Sync: build the 🔖 release commit
@@ -231,12 +231,12 @@ Set up with `/tdd-team:init --release ci`, which writes `.github/workflows/tdd-r
 `TDD_RELEASE_TOKEN`, branch protection). Then:
 
 - **On branches:** §1 as usual. §4 keeps steps 1–3 (sync, tests) and skips steps 4–5: `version-manager`
-  runs `tdd-release --dry-run` and reports the version this branch would release; it writes nothing.
+  runs `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-release" --dry-run` and reports the version this branch would release; it writes nothing.
   The guard refuses version and notes writes, `git add`/`git commit` by version-manager and
-  `tdd-changelog` (write) in this mode.
-- **After every merge to the default branch** the workflow runs `bin/tdd-release`, the same §2 and §3
+  tdd-changelog (write) in this mode.
+- **After every merge to the default branch** the workflow runs `scripts/tdd-release`, the same §2 and §3
   rules as a script: version = latest tag + highest tier since it, build = the build on the default
-  branch + 1, version files written per stack, `CHANGELOG.md` by `tdd-changelog`. It commits
+  branch + 1, version files written per stack, `CHANGELOG.md` by tdd-changelog. It commits
   `🔖 chore(release): X.Y.Z (build N) (coverage: XX.XX%)` (coverage carried from the newest commit
   that has one) on `release/next`, rebuilt from the default branch each time, and opens or updates
   the release PR. Nothing to release → a leftover release PR is closed.

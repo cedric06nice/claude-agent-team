@@ -85,7 +85,7 @@ printf '%s\n' "$line" 2>/dev/null >>"$dir/events.jsonl" || exit 0
 
 # after each stop: the run report the lead shows at the end
 if [ "$kind" = stop ]; then
-  report="$(cd "$(dirname "$0")" && pwd -P)/../bin/review-report"
+  report="$(cd "$(dirname "$0")" && pwd -P)/review-report"
   out="$gitdir/reviewer-team/report.md"
   "$BASH" "$report" --session "$session" --out "$out.$$" 2>/dev/null && mv -f "$out.$$" "$out" 2>/dev/null
   rm -f "$out.$$" 2>/dev/null

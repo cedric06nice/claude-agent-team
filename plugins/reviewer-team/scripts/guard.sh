@@ -2,7 +2,7 @@
 # reviewer-team guard — PreToolUse hook enforcing least privilege per agent.
 # Applies only inside reviewer-team agents; the main session and other plugins' agents pass through.
 # No agent runs git, gh or a project command directly: each role may call only its own plugin
-# commands (review-gh, review-workspace, review-run, review-merge) with arguments of a fixed shape, and
+# commands (scripts/review-gh, review-workspace, review-run, review-merge, by full path) with arguments of a fixed shape, and
 # those commands do the work. Only pr-commenter writes a file, its own review.json; only merger may
 # call review-merge N, which merges only where the repository opted in. Exit 2 blocks the call.
 # Written for bash 3.2 (macOS /bin/bash).
@@ -86,6 +86,21 @@ SPLIT_ERR=""
 split "$c" || deny "$SPLIT_ERR: $c"
 n=${#W[@]}
 [ "$n" -gt 0 ] || deny "empty command"
+
+# The plugin's commands are called by full path, "${CLAUDE_PLUGIN_ROOT}/scripts/<name>": nothing relies on
+# them being on PATH. The path must be this plugin's scripts folder; the rules below then see the name.
+plugin_root=$(cd "$here/.." 2>/dev/null && pwd -P)
+w0=${W[0]}
+case "${w0##*/}" in
+  review-gh|review-loop|review-merge|review-report|review-run|review-workspace)
+    case "$w0" in
+      */*)
+        [ "$(phys "${w0%/*}")" = "$plugin_root/scripts" ] \
+          || deny "${w0##*/} runs only from this plugin's scripts folder: \"$plugin_root/scripts/${w0##*/}\" (got $w0)"
+        W[0]=${w0##*/} ;;
+      *) deny "call plugin scripts by full path: \"$plugin_root/scripts/$w0\"" ;;
+    esac ;;
+esac
 
 num() { [[ $1 =~ ^[1-9][0-9]{0,8}$ ]]; }
 words() { [ "$n" -eq "$1" ] || deny "${W[0]} ${W[1]:-} takes $(($1 - 2)) argument(s): $c"; }
