@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# test-select — the tests a change affects, so inner loops run only those.
+#
+#   test-select [--base REF]
+#
+# Reads the changed files (git diff --name-only <merge-base of REF>...HEAD, plus uncommitted and untracked
+# files; REF defaults to origin's default branch) and .claude/paths.json, and prints one line per decision:
+#
+#   TEST <id> <- <changed file> (<reason>)      a test to run, and why
+#   SUITE <name> <- <changed file> (<reason>)   an extra suite whose `paths` the change touches
+#   GAP <file> (<reason>)                       a changed source file no test maps to: route to test-writer
+#   SKIP <file> (<reason>)                      a changed file that needs no test (docs, config)
+#   TESTS: <ids, space separated, or none>
+#   SUITES: <names, or none>
+#   COMMAND: <commands.test_targeted with {tests} filled in, or none>
+#
+# Test ids: Flutter and TypeScript use the test file path; Swift uses Target/Class (the -only-testing form).
+# Mapping, per stack: a changed test file selects itself; a changed source file selects the test of the same
+# name (foo.dart → foo_test.dart, foo.ts → foo.test.ts / foo.spec.ts, type Foo → FooTests), and every test
+# that imports it (Dart, TypeScript) or names a type it declares (Swift).
+# Placeholders in commands.test_targeted: a word that is exactly {tests} becomes one word per test; a word
+# with text around {tests} (-only-testing:{tests}) is repeated once per test; {tests:|} becomes one word with
+# the tests joined by | (for regex filters such as swift test --filter).
+# It never falls back to "run everything": an unmapped source file is a GAP, and no selection is COMMAND: none.
+# Exit 0 done (gaps included), 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "test-select: $*" >&2; exit 1; }
+usage="usage: test-select [--base REF]"
+base=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; base=$2; shift 2 ;;
+    -h|--help) echo "$usage"; exit 0 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+command -v jq >/dev/null 2>&1 || die "jq is required"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+cd "$root" || die "cannot enter $root"
+cfg=.claude/paths.json
+[ -f "$cfg" ] || die "no $cfg: set the project up with /tdd-team:init first"
+jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || die "$cfg is not valid JSON"
+stack=$(jq -r '.stack // empty' "$cfg")
+
+if [ -z "$base" ]; then
+  base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=origin/main
+fi
+git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "unknown base: $base"
+mb=$(git merge-base "$base" HEAD) || die "no merge base between $base and HEAD"
+
+globs() { jq -r --arg k "$1" '(.[$k] // [])[] | strings' "$cfg"; }
+matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match across /)
+  local p
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    p=${p//\*\*/*}
+    # shellcheck disable=SC2053
+    [[ $1 == $p ]] && return 0
+  done < <(globs "$2")
+  return 1
+}
+# extra suites: commands.test_suites and top-level test_suites; the object form may list `paths`
+suites_json=$(jq -c '((.commands.test_suites // {}) | if type == "object" then . else {} end)
+  + ((.test_suites // {}) | if type == "object" then . else {} end)' "$cfg")
+suite_paths() { jq -r --arg n "$1" '.[$n] | objects | (.paths // [])[] | strings' <<<"$suites_json"; }
+suite_list() { jq -r 'keys[]' <<<"$suites_json"; }
+
+changed=$( { git diff --name-only "$mb" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
+all_tests=$( { git ls-files; git ls-files --others --exclude-standard; } | sort -u | while IFS= read -r f; do
+  [ -f "$f" ] && matches "$f" test && echo "$f"; done)
+
+ID_RE='^[A-Za-z0-9_./-]+$'
+TESTS="" SUITES="" out=""
+emit() { out="$out$1
+"; }
+add_test() {   # add_test ID FROM REASON
+  case " $TESTS " in *" $1 "*) return 0 ;; esac
+  if [[ $1 =~ $ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; then
+    TESTS="$TESTS $1"; emit "TEST $1 <- $2 ($3)"
+  else
+    emit "GAP $2 (test id \"$1\" has characters a command cannot take)"
+  fi
+}
+add_suite() {
+  case " $SUITES " in *" $1 "*) return 0 ;; esac
+  SUITES="$SUITES $1"; emit "SUITE $1 <- $2 ($3)"
+}
+
+# --- per-stack mapping ---------------------------------------------------------------------------
+swift_classes() {   # swift_classes FILE → test classes and suites declared in it
+  grep -E '^[[:space:]]*(@Suite[^ ]*[[:space:]]+)?((public|internal|final|private|fileprivate|@MainActor)[[:space:]]+)*(class|struct)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "$1" 2>/dev/null \
+    | sed -E 's/.*(class|struct)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2 &/' \
+    | awk '$1 ~ /Tests?$/ || /XCTestCase/ || /@Suite/ { print $1 }' | sort -u
+}
+swift_ids() {   # swift_ids TESTFILE → Target/Class for each class in it
+  local target=${1%%/*} c
+  for c in $(swift_classes "$1"); do echo "$target/$c"; done
+}
+test_ids() {   # test_ids TESTFILE → the ids to run for that file
+  case "$stack" in
+    swift) swift_ids "$1" ;;
+    *) echo "$1" ;;
+  esac
+}
+map_source() {   # map_source FILE : selects tests for one changed source file; returns 1 if none
+  local f=$1 found=1 t stem rel id ty
+  stem=${f##*/}; stem=${stem%.*}
+  case "$stack" in
+    flutter)
+      rel=${f#lib/}
+      while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        case "${t##*/}" in "${stem}_test.dart") add_test "$t" "$f" "same name"; found=0; continue ;; esac
+        if grep -qE "^import ['\"][^'\"]*(/|^|['\"])${rel//./\\.}['\"]" "$t" 2>/dev/null \
+          || grep -qE "^import ['\"][^'\"]*/${stem//./\\.}\\.dart['\"]" "$t" 2>/dev/null; then
+          add_test "$t" "$f" "imports it"; found=0
+        fi
+      done <<<"$all_tests" ;;
+    typescript)
+      while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        case "${t##*/}" in
+          "$stem".test.ts|"$stem".test.tsx|"$stem".spec.ts|"$stem".spec.tsx|"$stem".test.js|"$stem".spec.js)
+            add_test "$t" "$f" "same name"; found=0; continue ;;
+        esac
+        if grep -qE "(from|import|require\\()[[:space:]]*['\"][^'\"]*/${stem//./\\.}(\\.[jt]sx?)?['\"]" "$t" 2>/dev/null; then
+          add_test "$t" "$f" "imports it"; found=0
+        fi
+      done <<<"$all_tests" ;;
+    swift)
+      while IFS= read -r ty; do
+        [ -n "$ty" ] || continue
+        while IFS= read -r t; do
+          [ -n "$t" ] && [ "${t##*.}" = swift ] || continue
+          if swift_classes "$t" | grep -qx "${ty}Tests"; then
+            add_test "${t%%/*}/${ty}Tests" "$f" "tests $ty"; found=0
+          elif grep -qE "(^|[^A-Za-z0-9_])${ty}([^A-Za-z0-9_]|$)" "$t" 2>/dev/null; then
+            while IFS= read -r id; do [ -n "$id" ] && { add_test "$id" "$f" "uses $ty"; found=0; }; done < <(swift_ids "$t")
+          fi
+        done <<<"$all_tests"
+      done < <(grep -E '^[[:space:]]*((public|internal|final|private|fileprivate|open|@MainActor)[[:space:]]+)*(class|struct|enum|actor|protocol|extension)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "$f" 2>/dev/null \
+                 | sed -E 's/.*(class|struct|enum|actor|protocol|extension)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2/' | sort -u) ;;
+    *)
+      while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        case "${t##*/}" in "$stem"[._-]test.*|"$stem"[._-]spec.*|"$stem"Test.*|"$stem"Tests.*|test_"$stem".*)
+          add_test "$t" "$f" "same name"; found=0 ;; esac
+      done <<<"$all_tests" ;;
+  esac
+  return $found
+}
+
+n=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  n=$((n + 1))
+  hit=0
+  for s in $(suite_list); do
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      p=${p//\*\*/*}
+      # shellcheck disable=SC2053
+      if [[ $f == $p ]]; then add_suite "$s" "$f" "matches $p"; hit=1; break; fi
+    done < <(suite_paths "$s")
+  done
+  if matches "$f" test; then
+    if [ -f "$f" ]; then
+      ids=$(test_ids "$f")
+      if [ -n "$ids" ]; then while IFS= read -r id; do add_test "$id" "$f" "changed test"; done <<<"$ids"
+      else emit "SKIP $f (test helper, no test declared in it)"; fi
+    else emit "SKIP $f (deleted test)"; fi
+  elif matches "$f" src; then
+    if [ ! -f "$f" ]; then emit "SKIP $f (deleted)"
+    elif ! map_source "$f"; then
+      [ "$hit" = 1 ] || emit "GAP $f (no test maps to it)"
+    fi
+  else
+    [ "$hit" = 1 ] || emit "SKIP $f (not source or test)"
+  fi
+done <<<"$changed"
+
+# --- the targeted command --------------------------------------------------------------------------
+tpl=$(jq -r '.commands.test_targeted // empty | strings' "$cfg")
+cmdline="none"
+TESTS=${TESTS# } SUITES=${SUITES# }
+if [ -z "$tpl" ]; then
+  cmdline="none (commands.test_targeted is not set: run commands.test)"
+elif [ -n "$TESTS" ]; then
+  # one placeholder, in an unquoted word; the rest of the template is kept byte for byte (quotes included)
+  if [[ $tpl != *'{tests'* ]]; then
+    cmdline="none (commands.test_targeted has no {tests} placeholder)"
+  else
+    before=${tpl%%\{tests*} after=${tpl#*\{tests}
+    left=${before##*[[:space:]]}; before=${before%"$left"}
+    case "$after" in
+      '}'*) kind=each; after=${after#\}} ;;
+      ':|}'*) kind='join'; after=${after#:|\}} ;;
+      *) kind=bad ;;
+    esac
+    right=${after%%[[:space:]]*}; after=${after#"$right"}
+    if [ "$kind" = bad ]; then cmdline="none (unknown placeholder in commands.test_targeted)"
+    elif [ "$kind" = join ]; then cmdline="$before$left$(tr ' ' '|' <<<"$TESTS")$right$after"
+    else
+      mid=""
+      for t in $TESTS; do mid="$mid $left$t$right"; done
+      cmdline="$before${mid# }$after"
+    fi
+  fi
+fi
+
+echo "test-select: $n changed file(s) since ${mb:0:7} ($base)"
+printf '%s' "$out"
+echo "TESTS: ${TESTS:-none}"
+echo "SUITES: ${SUITES:-none}"
+echo "COMMAND: $cmdline"
+exit 0

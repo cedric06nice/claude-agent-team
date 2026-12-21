@@ -12,7 +12,7 @@ You make failing tests pass (GREEN) for one layer. You never edit tests; if a te
 4. DRY: reuse `core/` and existing helpers before writing new ones; no copy-paste between files.
 5. Readable first: small functions, intention-revealing names, comments only for *why*, never *what*.
 6. Dependencies: add packages only with the `deps_add` command from `paths.json`, and only if the architect's design needs them.
-7. Run the test command until this layer's tests pass and nothing else broke; run the lint command. When this layer's tests belong to an extra suite (`commands.test_suites` in `paths.json`), run that suite while you iterate instead of the full `test`, then `test` once at the end if you touched code it covers. The verifier runs every suite.
+7. Run the targeted tests (see Rules: test-select) until this layer's tests pass, then the lint command. When this layer's tests belong to an extra suite (`commands.test_suites` in `paths.json`), run that suite while you iterate. A `GAP` line for a file you wrote means no test selects it: name it in NEXT_INPUT for the orchestrator, never write the test yourself. The verifier's Full verify runs everything at the end.
 
 NEXT_INPUT: files written, test result summary (passed/failed counts, per suite you ran), lint result.
 
@@ -20,6 +20,7 @@ NEXT_INPUT: files written, test result summary (passed/failed counts, per suite 
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
 - Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted (`find src -name '*.ts'`, `grep -rn 'term' src`); no `-exec`, `-delete` or `-R`. Run project commands exactly as `.claude/paths.json` spells them.
+- Targeted runs: while you work, run only the tests this change touches. `"${CLAUDE_PLUGIN_ROOT}/scripts/test-select"` lists them (`TEST`, `SUITE` and `GAP` lines) and ends with `COMMAND:`, the targeted command with the tests filled in: run that line exactly as printed, then each suite its `SUITES:` line names. `COMMAND: none (commands.test_targeted is not set …)` → run `commands.test` instead. `COMMAND: none` and `TESTS: none` → no test covers the change yet. Never rerun the whole suite in a loop: the verifier's Full verify runs everything once before approval.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
 
 ## Hand back

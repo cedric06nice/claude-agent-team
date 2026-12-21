@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Tests for plugins/tdd-team/scripts/test-select: the impacted tests per stack, extra suites by paths,
+# gaps for unmapped source, and the targeted command with its placeholders.
+# Usage: tests/test-select.test.sh [bash-binary]
+# shellcheck disable=SC2015,SC2016,SC2181  # ok||ko checks, literal $ in -c, exit codes read after $( )
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/.." && pwd -P)
+sel="$repo/plugins/tdd-team/scripts/test-select"
+shell=${1:-bash}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-select-test.XXXXXX")
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
+mkdir -p "$HOME"
+
+pass=0 fail=0
+ok() { pass=$((pass + 1)); }
+ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
+has() { case "$2" in *"$1"*) ok ;; *) ko "$3: lacks '$1' in:
+$2" ;; esac; }
+hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in:
+$2" ;; *) ok ;; esac; }
+line() { grep -E "^$1" <<<"$2"; }
+
+n=0
+repo_for() {   # repo_for STACK PATHS_JSON : a fresh repo with an origin, on a work branch; cd into it
+  n=$((n + 1))
+  local o="$tmp/o$n.git" p="$tmp/p$n"
+  git init -q --bare "$o"
+  git init -q "$p"; cd "$p" || exit 1
+  git checkout -q -b main
+  mkdir -p .claude && printf '%s\n' "$2" >.claude/paths.json
+}
+seed() { git add -A && git commit -qm seed && git remote add origin "$1" 2>/dev/null; git push -q origin main 2>/dev/null
+  git remote set-head origin main >/dev/null 2>&1; git fetch -q origin; git checkout -q -b feat/1-x; }
+run() { "$shell" "$sel" "$@" 2>&1; }
+
+# --- Flutter --------------------------------------------------------------------------------------
+repo_for flutter '{"stack":"flutter","src":["lib/*"],"test":["test/*"],"docs":["README.md"],
+ "commands":{"test":"flutter test","test_targeted":"flutter test --coverage {tests}",
+ "test_suites":{"golden":{"command":"flutter test --tags golden","paths":["assets/goldens/*"]},"legacy":"zsh run.zsh"}}}'
+mkdir -p lib/cart test/cart test/other assets/goldens
+echo 'class Cart {}' >lib/cart/cart.dart
+echo 'class Price {}' >lib/cart/price.dart
+echo 'class Orphan {}' >lib/orphan.dart
+echo "import 'package:shop/cart/cart.dart';" >test/cart/cart_test.dart
+echo "import 'package:shop/cart/price.dart';" >test/other/checkout_test.dart
+echo "import 'package:shop/other/thing.dart';" >test/other/unrelated_test.dart
+echo '# readme' >README.md
+seed "$tmp/o$n.git"
+echo 'class Cart { int n = 0; }' >lib/cart/cart.dart
+echo 'class Price { int c = 0; }' >lib/cart/price.dart
+echo 'class Orphan { int x = 0; }' >lib/orphan.dart
+echo '# more' >>README.md
+echo 'png' >assets/goldens/a.png
+out=$(run); code=$?
+[ "$code" -eq 0 ] && ok || ko "flutter: exit $code: $out"
+has 'TEST test/cart/cart_test.dart <- lib/cart/cart.dart (same name)' "$out" 'flutter same name'
+has 'TEST test/other/checkout_test.dart <- lib/cart/price.dart (imports it)' "$out" 'flutter importer'
+hasnt 'unrelated_test' "$out" 'flutter leaves unrelated tests out'
+has 'GAP lib/orphan.dart (no test maps to it)' "$out" 'flutter gap'
+has 'SKIP README.md' "$out" 'flutter docs skipped'
+has 'SUITE golden <- assets/goldens/a.png (matches assets/goldens/*)' "$out" 'flutter suite by paths'
+hasnt 'SUITE legacy' "$out" 'string-form suite has no paths: not selected by a change'
+has 'COMMAND: flutter test --coverage test/cart/cart_test.dart test/other/checkout_test.dart' "$out" 'flutter {tests} expands to words'
+has 'SUITES: golden' "$out" 'flutter suites line'
+# a changed test file selects itself; an uncommitted change counts
+git add -A && git commit -qm wip
+echo '// more' >>test/other/unrelated_test.dart
+out=$(run)
+has 'TEST test/other/unrelated_test.dart <- test/other/unrelated_test.dart (changed test)' "$out" 'flutter changed test, uncommitted'
+
+# nothing changed → no command at all, never "run everything"
+git stash -q 2>/dev/null; git checkout -q main
+out=$(run --base main)
+has 'TESTS: none' "$out" 'no change: no tests'
+has 'COMMAND: none' "$out" 'no change: no command'
+
+# --- TypeScript -----------------------------------------------------------------------------------
+repo_for typescript '{"stack":"typescript","src":["src/*"],"test":["test/*","src/*.test.ts"],
+ "commands":{"test":"bun test","test_targeted":"bun test {tests}"}}'
+mkdir -p src/menu test/menu
+echo 'export const f = 1' >src/menu/filter.ts
+echo 'export const g = 1' >src/menu/sort.ts
+echo 'export const h = 1' >src/menu/lonely.ts
+echo "import { f } from './filter'" >src/menu/filter.test.ts
+echo "import { g } from '../../src/menu/sort'" >test/menu/list.test.ts
+echo "import { z } from '../../src/menu/other'" >test/menu/other.test.ts
+seed "$tmp/o$n.git"
+for f in filter sort lonely; do echo 'export const y = 2' >>"src/menu/$f.ts"; done
+out=$(run)
+has 'TEST src/menu/filter.test.ts <- src/menu/filter.ts (same name)' "$out" 'ts same name'
+has 'TEST test/menu/list.test.ts <- src/menu/sort.ts (imports it)' "$out" 'ts importer'
+hasnt 'other.test.ts' "$out" 'ts leaves unrelated tests out'
+has 'GAP src/menu/lonely.ts' "$out" 'ts gap'
+has 'COMMAND: bun test src/menu/filter.test.ts test/menu/list.test.ts' "$out" 'ts command'
+# a test id a command cannot take is a gap, never passed on
+echo 'x' >'test/menu/sp ace.test.ts'
+out=$(run); has 'GAP test/menu/sp ace.test.ts (test id' "$out" 'a path with a space is not passed to a command'
+hasnt 'sp ace.test.ts test' "$out" 'nor in the command'
+
+# --- Swift ----------------------------------------------------------------------------------------
+repo_for swift '{"stack":"swift","src":["MyApp/*"],"test":["MyAppTests/*"],
+ "commands":{"test":"xcodebuild test -scheme MyApp -destination '"'"'platform=iOS Simulator,name=iPhone 16'"'"' -quiet",
+ "test_targeted":"xcodebuild test -scheme MyApp -destination '"'"'platform=iOS Simulator,name=iPhone 16'"'"' -only-testing:{tests} -quiet",
+ "test_suites":{"shell":{"command":"zsh -f tools/x/tests/run.zsh","paths":["tools/x/*"]}}}}'
+mkdir -p MyApp/Cart MyAppTests tools/x
+printf 'struct Cart {\n  var n = 0\n}\n' >MyApp/Cart/Cart.swift
+printf 'final class Pricing {\n}\n' >MyApp/Cart/Pricing.swift
+printf 'enum Unused {}\n' >MyApp/Unused.swift
+printf 'import XCTest\n@testable import MyApp\nfinal class CartTests: XCTestCase {\n}\n' >MyAppTests/CartTests.swift
+printf 'import Testing\n@testable import MyApp\n@Suite struct CheckoutTests {\n  let p = Pricing()\n}\n' >MyAppTests/CheckoutTests.swift
+printf 'echo hi\n' >tools/x/run.sh
+seed "$tmp/o$n.git"
+printf 'struct Cart {\n  var n = 1\n}\n' >MyApp/Cart/Cart.swift
+printf 'final class Pricing {\n  var c = 0\n}\n' >MyApp/Cart/Pricing.swift
+printf 'enum Unused { case a }\n' >MyApp/Unused.swift
+printf 'echo hello\n' >tools/x/run.sh
+out=$(run)
+has 'TEST MyAppTests/CartTests <- MyApp/Cart/Cart.swift (tests Cart)' "$out" 'swift Type → TypeTests'
+has 'TEST MyAppTests/CheckoutTests <- MyApp/Cart/Pricing.swift (uses Pricing)' "$out" 'swift test that uses the type'
+has 'GAP MyApp/Unused.swift' "$out" 'swift gap'
+has 'SUITE shell <- tools/x/run.sh (matches tools/x/*)' "$out" 'swift shell suite selected by paths'
+has "COMMAND: xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:MyAppTests/CartTests -only-testing:MyAppTests/CheckoutTests -quiet" "$out" 'swift -only-testing repeated per test, quotes kept'
+# only the shell suite's paths changed: the suite, and no xcodebuild at all
+git checkout -q -- MyApp
+out=$(run)
+has 'SUITES: shell' "$out" 'swift: suite only'
+has 'COMMAND: none' "$out" 'swift: no simulator run for a shell-only change'
+hasnt 'GAP tools' "$out" 'a suite path is not a gap'
+
+# --- placeholders and configuration ---------------------------------------------------------------
+printf 'struct Cart {\n  var n = 2\n}\n' >MyApp/Cart/Cart.swift
+jq '.commands.test_targeted = "swift test --filter '"'"'{tests:|}'"'"'"' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has "COMMAND: swift test --filter 'MyAppTests/CartTests'" "$out" 'join placeholder, one test'
+printf 'final class Pricing {\n  var c = 9\n}\n' >MyApp/Cart/Pricing.swift
+out=$(run); has "COMMAND: swift test --filter 'MyAppTests/CartTests|MyAppTests/CheckoutTests'" "$out" 'join placeholder, two tests'
+jq 'del(.commands.test_targeted)' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has 'COMMAND: none (commands.test_targeted is not set: run commands.test)' "$out" 'no targeted command configured: say so'
+has 'TESTS: MyAppTests/CartTests MyAppTests/CheckoutTests' "$out" 'tests still listed without a targeted command'
+jq '.commands.test_targeted = "swift test"' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has 'COMMAND: none (commands.test_targeted has no {tests} placeholder)' "$out" 'template without placeholder'
+
+# Swift ids come from the class, not the file name
+printf 'final class Weird_Tests: XCTestCase {}\n' >'MyAppTests/We ird.swift'
+out=$(run); has 'TEST MyAppTests/Weird_Tests <- MyAppTests/We ird.swift (changed test)' "$out" 'swift id from the class'
+
+# usage and errors
+out=$(run --bogus); [ $? -eq 2 ] && ok || ko "usage: $out"
+out=$(run --base nope); [ $? -eq 1 ] && ok || ko "unknown base: $out"
+has 'unknown base' "$out" 'unknown base says so'
+out=$(cd "$tmp" && "$shell" "$sel" 2>&1); [ $? -eq 1 ] && ok || ko "outside git: $out"
+
+echo "test-select tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
+[ "$fail" -eq 0 ]

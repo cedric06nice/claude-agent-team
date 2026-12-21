@@ -1,7 +1,7 @@
 {
   "name": "tdd-team",
   "displayName": "TDD Team",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "An orchestrator plus 21 least-privilege agents that take a GitHub issue from branch to PR with strict TDD, reviews, and derived semantic versioning.",
   "author": {
     "name": "Cedric",

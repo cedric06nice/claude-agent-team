@@ -855,6 +855,104 @@ allow test-writer 'zsh run.zsh'                     # a suite without a main tes
 deny  test-writer 'bun test'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 
+# --- extra suites: object form {command, paths}, top-level test_suites -------------------------------
+suites '{"shell": {"command": "zsh -f tools/x/run.zsh", "paths": ["tools/x/*"]}, "plain": "zsh run.zsh"}'
+allow verifier 'zsh -f tools/x/run.zsh'
+allow verifier 'zsh run.zsh'                                 # the string form still works
+allow test-writer 'zsh -f tools/x/run.zsh'
+deny  verifier 'zsh -f tools/y/run.zsh'
+suites '{"bad": {"paths": ["x/*"]}}'
+says  verifier 'zsh x' 'test_suites entries ignored'
+jq '.test_suites = {"top": {"command": "zsh top.zsh", "paths": ["t/*"]}} | del(.commands.test_suites)' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+allow verifier 'zsh top.zsh'                                  # top-level test_suites, as in the docs
+allow implementer 'zsh top.zsh'
+cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
+
+# --- targeted test command: commands.test_targeted with {tests} --------------------------------------
+cp "$proj/.claude/paths.json" "$tmp/paths.tt.json"
+tt() { jq --arg t "$1" '.commands.test_targeted = $t' "$tmp/paths.tt.json" >"$proj/.claude/paths.json"; }
+tt 'bunx vitest run {tests}'
+for a in test-writer test-reviewer implementer refactorer verifier; do
+  allow $a 'bunx vitest run test/a.test.ts'
+  allow $a 'bunx vitest run test/a.test.ts src/menu/b.test.ts'
+done
+for a in committer merge-guard git-publisher doc-writer issue-filer requirements-analyst; do
+  deny $a 'bunx vitest run test/a.test.ts'                          # roles that may not run tests at all
+done
+deny  verifier 'bunx vitest run --watch test/a.test.ts'                # options are not test ids
+deny  verifier 'bunx vitest run test/a.test.ts --update-snapshots'
+deny  verifier 'bunx vitest run ../outside.test.ts'
+deny  verifier 'bunx vitest run test/../../x.test.ts'
+deny  verifier 'bunx vitest run "test/a b.test.ts"'
+deny  verifier 'bunx vitest run test/a.test.ts; rm -rf src'
+tt "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:{tests} -quiet"
+allow verifier "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AppTests/CartTests -quiet"
+allow verifier "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AppTests/CartTests -only-testing:AppTests/PriceTests/testA -quiet"
+deny  verifier "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -quiet"     # no test: not targeted
+deny  verifier "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AppTests/CartTests -skip-testing:AppTests/X -quiet"
+deny  verifier "xcodebuild test -scheme Other -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:AppTests/CartTests -quiet"
+deny  verifier "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:-x -quiet"
+tt "swift test --filter '{tests:|}'"            # quoted, or the shell would read | as a pipe
+allow verifier 'swift test --filter AppTests/CartTests'
+allow verifier "swift test --filter 'AppTests/CartTests|AppTests/PriceTests'"
+deny  verifier 'swift test --filter AppTests/CartTests|AppTests/PriceTests'   # a real pipe
+deny  verifier 'swift test --filter AppTests/CartTests AppTests/PriceTests'
+deny  verifier "swift test --filter 'AppTests/.*'"
+deny  verifier "swift test --filter 'AppTests/CartTests|'"
+deny  verifier "swift test --filter '|AppTests/CartTests'"
+tt 'swift test'
+deny  verifier 'swift test foo'                                # a template without {tests} allows nothing
+jq 'del(.commands.test_targeted)' "$tmp/paths.tt.json" >"$proj/.claude/paths.json"
+deny  verifier 'bunx vitest run test/a.test.ts'                 # not configured: only the plain commands
+
+# --- test-select, diff-coverage, wait-result ------------------------------------------------------------
+for a in test-writer test-reviewer implementer refactorer verifier; do
+  allow $a "$T/test-select"
+  allow $a "$T/test-select --base origin/main"
+done
+deny  verifier "$T/test-select --base --upload-pack=x"
+deny  verifier "$T/test-select --all"
+deny  committer "$T/test-select"
+deny  simulator-runner "$T/test-select"
+deny  verifier 'test-select'                                    # bare name
+allow verifier "$T/diff-coverage --lcov coverage/lcov.info"
+allow verifier "$T/diff-coverage --base origin/main --lcov coverage/lcov.info"
+allow verifier "$T/diff-coverage --xcresult build/DerivedData/Logs/Test/Run.xcresult"
+deny  verifier "$T/diff-coverage --lcov /etc/passwd"
+deny  verifier "$T/diff-coverage --lcov ../x.info"
+deny  verifier "$T/diff-coverage --xcresult /tmp/R.xcresult"
+deny  verifier "$T/diff-coverage --xcresult build/R.txt"
+deny  verifier "$T/diff-coverage"
+deny  test-writer "$T/diff-coverage --lcov coverage/lcov.info"
+allow verifier "$T/wait-result build/R.xcresult 9"
+allow simulator-runner "$T/wait-result build/R.xcresult 9"
+allow verifier "$T/wait-result build/out.txt 1"
+deny  verifier "$T/wait-result /tmp/R.xcresult 9"
+deny  verifier "$T/wait-result build/R.xcresult 0"
+deny  verifier "$T/wait-result build/R.xcresult 61"
+deny  verifier "$T/wait-result build/R.xcresult"
+deny  verifier "$T/wait-result -x 5"
+deny  test-writer "$T/wait-result build/R.xcresult 9"
+for c in sleep 'sleep 60' 'ps aux' date; do deny verifier "$c"; done    # waiting goes through wait-result
+for a in verifier simulator-runner test-writer implementer refactorer; do
+  allow $a "$T/artifact add build/R.xcresult"
+  allow $a "$T/artifact add build/R.xcresult coverage/lcov.info"
+done
+allow committer "$T/artifact list"
+deny  committer "$T/artifact add build/R.xcresult"
+deny  verifier "$T/artifact add /tmp/x"
+deny  verifier "$T/artifact add build/ok ../x"
+deny  verifier "$T/artifact add --force"
+deny  verifier "$T/artifact add"
+deny  verifier "$T/artifact list --branch main x"
+for a in verifier simulator-runner committer merge-guard git-publisher; do
+  deny $a "$T/artifact clean"
+  deny $a "$T/artifact clean --yes"
+done
+deny  verifier 'artifact add build/R.xcresult'                     # bare name
+says  verifier "$T/artifact clean --yes" 'the person runs artifact clean'
+cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
+
 # --- plugin scripts: by full path only, from this plugin's own scripts folder ----------------------
 v=version-manager
 deny  $v 'tdd-changelog'                                   # bare name: never relies on PATH

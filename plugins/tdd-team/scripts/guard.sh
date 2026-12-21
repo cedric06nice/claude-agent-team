@@ -62,7 +62,7 @@ jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
 globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' "$cfg"; }
 cfgcmd() {   # cfgcmd KEY, or test_suites:NAME for one extra test suite; strings only
   case "$1" in
-    test_suites:*) jq -r --arg n "${1#test_suites:}" '.commands.test_suites | objects | .[$n] // empty | strings' "$cfg" ;;
+    test_suites:*) jq -r --arg n "${1#test_suites:}" "$SUITES_JQ"' | .[$n] // empty | if type == "object" then .command else . end | strings' "$cfg" ;;
     *) jq -r --arg k "$1" '.commands[$k] // empty' "$cfg" ;;
   esac
 }
@@ -217,7 +217,7 @@ split "$c" || deny "$SPLIT_ERR: $c"
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact) return 0 ;;
   esac
   return 1
 }
@@ -300,21 +300,23 @@ is_cmd() {
   return 1
 }
 
-# optional extra test suites: paths.json → commands.test_suites, a map from a name ([a-z0-9_-]+) to a
-# command. Every role that may run test may run any suite, with the same prefix rule as is_cmd. Coverage
-# still comes only from commands.test. A malformed map or entry is skipped, never trusted, and named in
-# the refusal so the user can fix paths.json.
+# optional extra test suites: paths.json → commands.test_suites (and top-level test_suites, which wins on a
+# shared name), a map from a name ([a-z0-9_-]+) to a command, or to {"command": ..., "paths": [globs]}: the
+# paths say which changes select the suite in a targeted run (test-select). Every role that may run test may
+# run any suite, with the same prefix rule as is_cmd. Coverage still comes only from commands.test. A
+# malformed map or entry is skipped, never trusted, and named in the refusal so the user can fix paths.json.
 SUITE_NOTE=""
+SUITES_JQ='((.commands.test_suites // {}) | if type == "object" then . else {} end) + ((.test_suites // {}) | if type == "object" then . else {} end)'
+SUITE_OK='(.key | test("^[a-z0-9_-]+$")) and ((.value | type == "string" and length > 0) or (.value | type == "object" and (.command | type == "string" and length > 0)))'
 suite_names() {
-  jq -r '.commands.test_suites // {} | if type == "object" then to_entries[]
-    | select((.key | test("^[a-z0-9_-]+$")) and (.value | type == "string") and (.value | length > 0)) | .key
-    else empty end' "$cfg"
+  jq -r "$SUITES_JQ | to_entries[] | select($SUITE_OK) | .key" "$cfg"
 }
-suite_bad() {   # one line naming what is wrong with commands.test_suites, or nothing
-  jq -r '.commands.test_suites // {} | if type != "object" then "commands.test_suites is not an object"
-    else [to_entries[] | select(((.key | test("^[a-z0-9_-]+$")) and (.value | type == "string") and (.value | length > 0)) | not)
-      | .key | tojson] | if length > 0 then "test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string): " + join(", ") else empty end
-    end' "$cfg"
+suite_bad() {   # one line naming what is wrong with the suites, or nothing
+  jq -r "(if (.commands.test_suites // {} | type) != \"object\" then \"commands.test_suites is not an object\" else empty end),
+    (if (.test_suites // {} | type) != \"object\" then \"test_suites is not an object\" else empty end),
+    ([$SUITES_JQ | to_entries[] | select(($SUITE_OK) | not) | .key | tojson]
+      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths}): \" + join(\", \") else empty end)" "$cfg" \
+    | paste -sd ';' - | sed 's/;/; /g'
 }
 is_suite() {
   local n v bad ok=1
@@ -334,6 +336,55 @@ is_suite() {
   W=("${mine[@]}")
   [ -n "$bad" ] && SUITE_NOTE=" ($bad)"
   return $ok
+}
+
+# the targeted test command: paths.json → commands.test_targeted with one {tests} placeholder, filled with
+# test ids (test-select prints the expanded command). A word that is exactly {tests} takes one or more ids;
+# a word with text around it (-only-testing:{tests}) repeats once per id; {tests:|} is one word of ids
+# joined by |. Every other word must match the template exactly. An id is a test file path or a
+# Target/Class name: letters, digits and _ . / - only, never an option, never a .. segment.
+TEST_ID_RE='^[A-Za-z0-9_./-]+$'
+test_id() { [[ $1 =~ $TEST_ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; }
+is_targeted() {
+  local v i p=-1 n m left right mid ph id
+  local -a mine tw ids
+  v=$(cfgcmd test_targeted)
+  [ -n "$v" ] || return 1
+  mine=("${W[@]}")
+  # { and | are not shell-word characters: stand them in with @-markers before splitting the template
+  v=${v//\{tests:|\}/@@tests-or@@}; v=${v//\{tests\}/@@tests@@}
+  split "$v" || { W=("${mine[@]}"); return 1; }
+  tw=("${W[@]}"); W=("${mine[@]}")
+  for ((i = 0; i < ${#tw[@]}; i++)); do [[ ${tw[$i]} == *'@@tests'* ]] && { [ $p -lt 0 ] || return 1; p=$i; }; done
+  [ $p -ge 0 ] || return 1
+  n=$(( ${#tw[@]} - p - 1 ))                  # template words after the placeholder
+  m=$(( ${#W[@]} - p - n ))                   # command words the placeholder took
+  [ $m -ge 1 ] || return 1
+  for ((i = 0; i < p; i++)); do [ "${W[$i]}" = "${tw[$i]}" ] || return 1; done
+  for ((i = 0; i < n; i++)); do [ "${W[$((p + m + i))]}" = "${tw[$((p + 1 + i))]}" ] || return 1; done
+  ph=${tw[$p]}
+  case "$ph" in
+    *'@@tests-or@@'*)
+      [ $m -eq 1 ] || return 1
+      left=${ph%%@@tests-or@@*} right=${ph#*@@tests-or@@}
+      mid=${W[$p]}
+      [[ $mid == "$left"* && $mid == *"$right" ]] || return 1
+      mid=${mid#"$left"}; mid=${mid%"$right"}
+      [ -n "$mid" ] || return 1
+      IFS='|' read -r -a ids <<<"$mid"
+      [ "${mid: -1}" != '|' ] || return 1
+      for id in "${ids[@]}"; do test_id "$id" || return 1; done ;;
+    *'@@tests@@'*)
+      left=${ph%%@@tests@@*} right=${ph#*@@tests@@}
+      for ((i = p; i < p + m; i++)); do
+        mid=${W[$i]}
+        [[ $mid == "$left"* && $mid == *"$right" ]] || return 1
+        mid=${mid#"$left"}; mid=${mid%"$right"}
+        test_id "$mid" || return 1
+      done ;;
+    *) return 1 ;;
+  esac
+  return 0
 }
 
 # the exact project command from paths.json, no extra words (read-only checks such as format_check,
@@ -584,6 +635,60 @@ case "$role" in
     esac ;;
 esac
 
+build_path() {   # build_path VALUE SUFFIX-GLOB
+  local rel=${1%/}
+  [[ $rel == /* ]] && rel=${rel#"$root/"}
+  # shellcheck disable=SC2053
+  [[ $rel == build/?* ]] && [[ $rel == $2 ]] && [[ /$rel/ != */../* && /$rel/ != */./* ]] && inside "$1"
+}
+# --- targeted-run helpers ------------------------------------------------------------------------
+# test-select (read-only: the impacted tests and the expanded targeted command) for every role that runs
+# tests while it works; diff-coverage (changed-line coverage from a report inside the project) and
+# wait-result (waits for a bundle or output file inside the project; nobody needs sleep) for the verifier,
+# and wait-result for simulator-runner too. artifact add records what a run leaves behind (result bundles,
+# coverage reports) for the cleanup after merge; artifact clean removes files, so no agent runs it.
+base_opt() {   # base_opt K : W[K] W[K+1] is "--base <ref>"
+  [ "${W[$1]:-}" = --base ] && [ -n "${W[$(($1 + 1))]:-}" ] && safe_ref "${W[$(($1 + 1))]}"
+}
+case "${W[0]}" in
+  test-select)
+    case "$role" in
+      test-writer|test-reviewer|implementer|refactorer|verifier)
+        [ "${#W[@]}" -eq 1 ] && allow
+        [ "${#W[@]}" -eq 3 ] && base_opt 1 && allow
+        deny "only 'test-select' or 'test-select --base <ref>'" ;;
+      *) deny "$role does not select tests" ;;
+    esac ;;
+  diff-coverage)
+    [ "$role" = verifier ] || deny "only the verifier measures diff coverage"
+    k=1
+    if [ "${W[1]:-}" = --base ]; then base_opt 1 || deny "diff-coverage: --base takes a plain ref"; k=3; fi
+    [ "${#W[@]}" -eq $((k + 2)) ] || deny "only 'diff-coverage [--base <ref>] --lcov <file> | --xcresult build/<name>.xcresult'"
+    case "${W[$k]}" in
+      --lcov) inside "${W[$((k + 1))]}" && [[ ${W[$((k + 1))]} != -* ]] || deny "diff-coverage: the lcov report must be inside the project: ${W[$((k + 1))]}"; allow ;;
+      --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
+      *) deny "diff-coverage: --lcov <file> or --xcresult <bundle>" ;;
+    esac ;;
+  wait-result)
+    case "$role" in verifier|simulator-runner) ;; *) deny "$role does not wait for results" ;; esac
+    [ "${#W[@]}" -eq 3 ] || deny "only 'wait-result <path> <timeout-min>'"
+    if [[ ${W[1]} == -* ]] || ! inside "${W[1]}"; then deny "wait-result: the path must be inside the project: ${W[1]}"; fi
+    [[ ${W[2]} =~ ^[1-9][0-9]?$ ]] && [ "${W[2]}" -le 60 ] || deny "wait-result: timeout in minutes, 1 to 60: ${W[2]}"
+    allow ;;
+  artifact)
+    case "${W[1]:-}" in
+      list) [ "${#W[@]}" -eq 2 ] || deny "only 'artifact list'"; allow ;;
+      add)
+        case "$role" in verifier|simulator-runner|test-writer|implementer|refactorer) ;; *) deny "$role does not record artifacts" ;; esac
+        [ "${#W[@]}" -ge 3 ] || deny "only 'artifact add <path>...'"
+        for ((k = 2; k < ${#W[@]}; k++)); do
+          if [[ ${W[$k]} == -* ]] || ! inside "${W[$k]}"; then deny "artifact add: the path must be inside the project: ${W[$k]}"; fi
+        done
+        allow ;;
+      *) deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge" ;;
+    esac ;;
+esac
+
 # --- Xcode test results ------------------------------------------------------------
 # xcodebuild prints little about a failing test; the result bundle holds the failure messages.
 # Only the read-only test-results queries, only on a bundle under build/ in the project
@@ -626,12 +731,6 @@ xcresult_read() {
   allow
 }
 # a path for a run's output: a new or existing name under build/ in the project, no . or .. segments
-build_path() {   # build_path VALUE SUFFIX-GLOB
-  local rel=${1%/}
-  [[ $rel == /* ]] && rel=${rel#"$root/"}
-  # shellcheck disable=SC2053
-  [[ $rel == build/?* ]] && [[ $rel == $2 ]] && [[ /$rel/ != */../* && /$rel/ != */./* ]] && inside "$1"
-}
 # simulator-runner may also copy a bundle's attachments (UI test screenshots) into build/
 xcresult_export() {
   [ "${#W[@]}" -ge 4 ] && [ "${W[2]}" = export ] && [ "${W[3]}" = attachments ] \
@@ -811,20 +910,24 @@ case "$role" in
   test-writer)
     is_cmd test coverage coverage_report && allow
     is_suite && allow
+    is_targeted && allow
     is_exact format_check && allow ;;
 
   test-reviewer)
     is_cmd test coverage coverage_report && allow
-    is_suite && allow ;;
+    is_suite && allow
+    is_targeted && allow ;;
 
   implementer|refactorer)
     is_cmd test coverage coverage_report lint format deps_add && allow
     is_suite && allow
+    is_targeted && allow
     is_exact format_check && allow ;;
 
   verifier)
     is_cmd test coverage coverage_report lint mutation && allow
     is_suite && allow
+    is_targeted && allow
     is_exact format_check && allow ;;
 
   committer|version-manager|merge-guard)

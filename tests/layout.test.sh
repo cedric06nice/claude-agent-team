@@ -64,7 +64,8 @@ bare_md() {   # bare_md FILE → offending lines of a Markdown file (code spans 
     }' "$1"
 }
 bare_code() {   # bare_code FILE → offending lines of a script, hook or workflow file
-  grep -n -E "(^[[:space:]]*|\\\$\\(|=\\(|(&&|\\|\\||;)[[:space:]]*|command -v[[:space:]]+|run: ['\"]?)($alt)([[:space:]]|\$|\\))" "$1" \
+  # a name at a command position; ")" ends it only inside $( ) or =( ), never a case pattern such as "name)"
+  grep -n -E "((^[[:space:]]*|(&&|\\|\\||;)[[:space:]]*|command -v[[:space:]]+|run: ['\"]?)($alt)([[:space:]]|\$)|(\\\$\\(|=\\()($alt)([[:space:]]|\$|\\)))" "$1" \
     | grep -v -E '^[0-9]+:[[:space:]]*#' | sed "s|^|$1:|"
 }
 hits=""

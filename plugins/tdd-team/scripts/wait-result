@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# wait-result — wait, inside the script, until a result bundle or output file is complete.
+#
+#   wait-result PATH TIMEOUT-MIN
+#
+# For agents that may not run sleep: when a long test run (xcodebuild on a simulator) was moved to the
+# background, the verifier or simulator-runner calls this instead of retrying the run. PATH is complete when
+# it exists, an .xcresult bundle has its Info.plist, and its listing (names, sizes) stayed the same over two
+# checks in a row. It prints one line a minute while it waits. TIMEOUT-MIN is 1 to 60; keep it under the
+# Bash tool's own limit (9 is safe) and call again if it times out.
+# TDD_WAIT_POLL sets the seconds between checks (default 10).
+# Exit 0 complete, 4 timed out, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+usage="usage: wait-result PATH TIMEOUT-MIN"
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+path=$1 limit=$2
+[ -n "$path" ] || { echo "$usage" >&2; exit 2; }
+[[ $limit =~ ^[1-9][0-9]?$ ]] && [ "$limit" -le 60 ] || { echo "wait-result: TIMEOUT-MIN is 1 to 60, not: $limit" >&2; exit 2; }
+poll=${TDD_WAIT_POLL:-10}
+[[ $poll =~ ^[1-9][0-9]*$ ]] || poll=10
+
+# names and sizes only: ls -lnR is enough here, file names are never parsed
+# shellcheck disable=SC2012
+sig() { ls -lnR "$path" 2>/dev/null | awk '{ $6 = $7 = $8 = ""; print }' | cksum; }
+state() {   # why PATH is not complete yet, or nothing
+  [ -e "$path" ] || { echo "not there yet"; return; }
+  case "$path" in *.xcresult|*.xcresult/) [ -f "${path%/}/Info.plist" ] || { echo "bundle has no Info.plist yet"; return; } ;; esac
+  return 0
+}
+
+start=$SECONDS last_note=$SECONDS prev="" stable=0
+while :; do
+  why=$(state)
+  if [ -z "$why" ]; then
+    cur=$(sig)
+    if [ "$cur" = "$prev" ]; then stable=$((stable + 1)); else stable=0; prev=$cur; why="still being written"; fi
+    if [ "$stable" -ge 1 ]; then echo "wait-result: $path is complete after $(( (SECONDS - start) / 60 ))m"; exit 0; fi
+  fi
+  if [ $((SECONDS - last_note)) -ge 60 ]; then
+    echo "wait-result: waiting for $path: ${why:-still being written} ($(( (SECONDS - start) / 60 ))m of ${limit}m)"
+    last_note=$SECONDS
+  fi
+  if [ $((SECONDS - start)) -ge $((limit * 60)) ]; then
+    echo "wait-result: timed out after ${limit}m: $path ${why:-still being written}; call again to keep waiting"
+    exit 4
+  fi
+  sleep "$poll"
+done
