@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# worktree — one git worktree per campaign unit, so units run side by side without sharing a working copy.
+#
+#   worktree add UNIT BRANCH [--base REF]   new worktree on BRANCH (created from REF, default origin's
+#                                           default branch; an existing branch is checked out as it is)
+#   worktree path UNIT                      where the unit's worktree is
+#   worktree list                           unit, branch and path of each unit worktree
+#   worktree remove UNIT                    remove it, only when clean and every commit is pushed or merged
+#
+# Worktrees live next to the repository, in <repo>.worktrees/<UNIT> (campaign.worktree_root in paths.json
+# moves them). add copies the untracked files that paths.json campaign.copy_untracked lists (globs relative to
+# the main worktree, such as .env.local or .claude/settings.local.json): files only, never a tracked file and
+# never a path outside the repository. remove keeps the branch and never forces.
+# UNIT: lowercase letters, digits and . _ - (starting with a letter or digit).
+# Exit 0 done, 1 refused or error, 2 usage. Needs git 2.20 or later. Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2015  # "check && check || usage" chains: usage exits
+set -u
+export LC_ALL=C
+
+usage() { echo "usage: worktree add UNIT BRANCH [--base REF] | path UNIT | list | remove UNIT" >&2; exit 2; }
+die() { echo "worktree: $*" >&2; exit 1; }
+unit_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
+ref_ok() { [[ $1 =~ ^[A-Za-z0-9._/-]+$ ]] && [[ $1 != -* ]] && [[ $1 != *..* ]] && [[ $1 != */ ]] && [[ $1 != *.lock ]]; }
+
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+unit="" branch="" base=""
+case "$cmd" in
+  add)
+    [ $# -ge 2 ] || usage
+    unit=$1 branch=$2; shift 2
+    if [ $# -gt 0 ]; then [ $# -eq 2 ] && [ "$1" = --base ] && ref_ok "$2" || usage; base=$2; fi
+    unit_ok "$unit" && ref_ok "$branch" || usage ;;
+  path|remove) [ $# -eq 1 ] && unit_ok "$1" || usage; unit=$1 ;;
+  list) [ $# -eq 0 ] || usage ;;
+  *) usage ;;
+esac
+
+v=$(git --version 2>/dev/null | awk '{print $3}')
+[ -n "$v" ] || die "git is not installed"
+maj=${v%%.*} rest=${v#*.} min=${rest%%.*}
+[ "$maj" -gt 2 ] || { [ "$maj" -eq 2 ] && [ "$min" -ge 20 ]; } || die "needs git 2.20 or later (found $v)"
+
+common=$(git rev-parse --git-common-dir 2>/dev/null) || die "not inside a git repository"
+common=$(cd "$common" && pwd -P)
+main=$(git --git-dir="$common" worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
+[ -d "$main" ] || die "cannot find the main worktree"
+main=$(cd "$main" && pwd -P)
+cfg="$main/.claude/paths.json"
+wroot=""
+[ -f "$cfg" ] && wroot=$(jq -r '.campaign.worktree_root // empty | strings' "$cfg" 2>/dev/null)
+if [ -n "$wroot" ]; then case "$wroot" in /*) ;; *) wroot="$main/$wroot" ;; esac
+else wroot="$(dirname "$main")/$(basename "$main").worktrees"; fi
+dir="$wroot/$unit"
+
+default=$(git -C "$main" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+default=${default#origin/}
+[ -n "$default" ] || default=$(git -C "$main" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/{sub("refs/heads/", "", $2); print $2; exit}')
+[ -n "$default" ] || default=main
+
+case "$cmd" in
+  path) [ -d "$dir" ] || die "no worktree for $unit"; echo "$dir"; exit 0 ;;
+
+  list)
+    git -C "$main" worktree list --porcelain | awk -v r="$wroot/" '
+      /^worktree /{ p = substr($0, 10) } /^branch /{ b = substr($0, 8); sub("refs/heads/", "", b) }
+      /^$/{ if (index(p, r) == 1) print substr(p, length(r) + 1) "\t" b "\t" p; p = b = "" }
+      END { if (p != "" && index(p, r) == 1) print substr(p, length(r) + 1) "\t" b "\t" p }'
+    exit 0 ;;
+
+  add)
+    [ "$branch" != "$default" ] || die "never a worktree on the default branch ($default)"
+    [ ! -e "$dir" ] || die "$dir already exists"
+    if git -C "$main" worktree list --porcelain | grep -qx "branch refs/heads/$branch"; then
+      die "$branch is already checked out in another worktree"
+    fi
+    mkdir -p "$wroot" || die "cannot create $wroot"
+    if git -C "$main" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+      git -C "$main" worktree add -q "$dir" "$branch" || die "git worktree add failed"
+    else
+      [ -n "$base" ] || { git -C "$main" fetch -q origin "$default" 2>/dev/null; base="origin/$default"; }
+      git -C "$main" worktree add -q -b "$branch" "$dir" "$base" || die "git worktree add failed"
+    fi
+    echo "worktree $unit: $dir on $branch"
+    # untracked files the unit needs (local settings, secrets kept out of git)
+    if [ -f "$cfg" ]; then
+      while IFS= read -r g; do
+        [ -n "$g" ] || continue
+        case "/$g/" in */../*|//*) echo "skip $g: outside the repository"; continue ;; esac
+        found=0
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          found=1
+          src="$main/$f"
+          [ -f "$src" ] && [ ! -L "$src" ] || { echo "skip $f: not a plain file"; continue; }
+          if git -C "$main" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then echo "skip $f: tracked by git"; continue; fi
+          mkdir -p "$(dirname "$dir/$f")" && cp -p "$src" "$dir/$f" && echo "copied $f"
+        done < <(cd "$main" && for m in $g; do [ -e "$m" ] && printf '%s\n' "$m"; done)
+        [ $found = 1 ] || echo "none: $g"
+      done < <(jq -r '.campaign.copy_untracked // [] | .[] | strings' "$cfg" 2>/dev/null)
+    fi
+    exit 0 ;;
+
+  remove)
+    [ -d "$dir" ] || die "no worktree for $unit"
+    [ -z "$(git -C "$dir" status --porcelain 2>/dev/null)" ] || die "$unit has uncommitted changes: kept"
+    head=$(git -C "$dir" rev-parse HEAD) || die "cannot read $unit's HEAD"
+    git -C "$main" fetch -q origin 2>/dev/null
+    if [ -z "$(git -C "$main" branch -r --contains "$head" 2>/dev/null)" ]; then
+      die "$unit has commits not pushed or merged: kept"
+    fi
+    git -C "$main" worktree remove "$dir" || die "git worktree remove failed"
+    echo "removed worktree $unit ($dir); its branch stays"
+    exit 0 ;;
+esac

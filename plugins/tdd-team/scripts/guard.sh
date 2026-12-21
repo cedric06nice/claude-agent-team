@@ -29,7 +29,7 @@ case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
   committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
-  simulator-runner) ;;
+  simulator-runner|campaign|campaign-planner|worktree-manager|session-launcher) ;;
   *) exit 0 ;;
 esac
 
@@ -55,6 +55,7 @@ if [ "$tool" = Bash ]; then
   [ "$(jq -r '.tool_input.dangerouslyDisableSandbox // false | tostring' <<<"$input")" = false ] \
     || deny "commands run inside the sandbox: dangerouslyDisableSandbox is not allowed"
 fi
+[ "$role" = campaign ] && deny "the campaign conductor delegates: it runs no commands and writes no files"
 [ -f "$cfg" ] || deny "missing $cfg — copy the template for this stack first"
 jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
 
@@ -114,6 +115,15 @@ if [ "$tool" != Bash ]; then
     [ -n "$reply_file" ] && [ "$fp" = "$reply_file" ] && [ ! -L "$fp" ] && allow
     deny "review-replier writes only the reply file: $reply_file"
   fi
+  if [ "$role" = worktree-manager ]; then
+    # only a unit's approval summary, inside the shared git dir, never through a symlink
+    wcommon=$(in_git rev-parse --git-common-dir || true)
+    [ -n "$wcommon" ] && wcommon=$(cd "$root" && cd "$wcommon" 2>/dev/null && pwd -P)
+    if [ -n "$wcommon" ] && [[ ${fp#"$wcommon/tdd-team/campaigns/"} =~ ^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*/approval\.md$ ]] \
+       && [[ $fp != *..* ]] && [ ! -L "$fp" ]; then allow; fi
+    deny "worktree-manager writes only <git common dir>/tdd-team/campaigns/<campaign>/<unit>/approval.md"
+  fi
+  case "$role" in campaign-planner|session-launcher) deny "$role writes no files" ;; esac
   if [ "$role" = issue-filer ]; then
     [ -n "$issue_file" ] && [ "$fp" = "$issue_file" ] && [ ! -L "$fp" ] && allow
     deny "issue-filer writes only the issue file: $issue_file"
@@ -217,7 +227,7 @@ split "$c" || deny "$SPLIT_ERR: $c"
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit) return 0 ;;
   esac
   return 1
 }
@@ -527,7 +537,8 @@ if [ "${W[0]}" = git ]; then
   [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed"
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-    committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer)
+    committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
+    campaign-planner|worktree-manager)
       git_read ;;
   esac
 fi
@@ -627,7 +638,7 @@ search_ls() {
 }
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|worktree-manager)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
@@ -686,7 +697,12 @@ case "${W[0]}" in
       list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"; allow ;;
       destinations) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' (this branch's devices)"; allow ;;
       udid) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} != -* ]] || deny "only 'devices udid <base device name>'"; allow ;;
-      *) deny "agents only read the device list: clone, delete and doctor --fix are for you to run" ;;
+      clone|delete)
+        [ "$role" = worktree-manager ] || deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run"
+        [ "${#W[@]}" -eq 2 ] && allow
+        [ "${#W[@]}" -eq 4 ] && [ "${W[2]}" = --unit ] && safe_ref "${W[3]}" && allow
+        deny "only 'devices clone|delete [--unit <branch>]'" ;;
+      *) deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run" ;;
     esac ;;
   device-run)
     # a paths.json test command on this branch's simulators, inside a machine-wide slot (needs_device)
@@ -717,6 +733,30 @@ case "${W[0]}" in
         allow ;;
       *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name>'" ;;
     esac ;;
+  worktree)
+    [ "$role" = worktree-manager ] || deny "only worktree-manager manages worktrees"
+    case "${W[1]:-}" in
+      list) [ "${#W[@]}" -eq 2 ] && allow ;;
+      path|remove) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} =~ ^[a-z0-9][a-z0-9._-]*$ ]] && allow ;;
+      add)
+        [ "${#W[@]}" -eq 4 ] || { [ "${#W[@]}" -eq 6 ] && [ "${W[4]}" = --base ] && safe_ref "${W[5]}"; } || deny "only 'worktree add <unit> <branch> [--base <ref>]'"
+        [[ ${W[2]} =~ ^[a-z0-9][a-z0-9._-]*$ ]] && safe_ref "${W[3]}" && allow ;;
+    esac
+    deny "only 'worktree add <unit> <branch> [--base <ref>] | path <unit> | list | remove <unit>'" ;;
+  campaign)
+    case "$role" in
+      worktree-manager)
+        case "${W[1]:-}" in check|new|unit|set|ready|approve|approved|status|sync|doctor) allow ;; esac
+        deny "unknown campaign subcommand: ${W[1]:-}" ;;
+      session-launcher|campaign-planner)
+        case "${W[1]:-}" in check|status|doctor) [ "${#W[@]}" -le 3 ] && allow ;; esac
+        deny "$role only reads a campaign: campaign check | status <id> | doctor <id>" ;;
+      *) deny "$role does not keep campaign records" ;;
+    esac ;;
+  launch-unit)
+    [ "$role" = session-launcher ] || deny "only session-launcher starts unit sessions"
+    [ "${#W[@]}" -eq 3 ] || { [ "${#W[@]}" -eq 5 ] && [ "${W[3]}" = --backend ]; } || deny "only 'launch-unit <campaign> <unit> [--backend manual|headless|terminal]'"
+    allow ;;
   artifact)
     case "${W[1]:-}" in
       list) [ "${#W[@]}" -eq 2 ] || deny "only 'artifact list'"; allow ;;
@@ -727,6 +767,12 @@ case "${W[0]}" in
           if [[ ${W[$k]} == -* ]] || ! inside "${W[$k]}"; then deny "artifact add: the path must be inside the project: ${W[$k]}"; fi
         done
         allow ;;
+      clean)
+        [ "$role" = worktree-manager ] || deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge"
+        k=2; [ "${W[2]:-}" = --branch ] && { safe_ref "${W[3]:-}" || deny "artifact clean: --branch takes a branch name"; k=4; }
+        [ "${#W[@]}" -eq $k ] && allow
+        [ "${#W[@]}" -eq $((k + 1)) ] && [ "${W[$k]}" = --yes ] && allow
+        deny "only 'artifact clean [--branch <b>] [--yes]'" ;;
       *) deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge" ;;
     esac ;;
 esac
@@ -904,7 +950,7 @@ fi
 
 # --- per-role commands ---------------------------------------------------------
 case "$role" in
-  requirements-analyst)
+  requirements-analyst|campaign-planner)
     # what earlier runs recorded: read-only
     if [ "${W[0]}" = tdd-issue ]; then
       [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow

@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace (`cedric06nice-tools`) with two plugins:
 
-- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 21 least-privilege agents.
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 25 least-privilege agents.
 - **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). Details: [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 The setup guide below goes from a bare Mac to a repository where the tdd-team opens PRs, CI cuts releases, and reviewer-team reviews (and optionally merges) every night. Steps 1 to 3 are needed once per Mac; steps 4 to 9 once per repository. Every command is meant to be copied as is, after setting the variables in step 4.
@@ -338,7 +338,7 @@ git switch "$DEF" && git pull
 "$REV/scripts/review-merge" mode       # auto = merges allowed; ready = it only labels; otherwise the reason
 ```
 
-Every merge still needs all the rails in [the reviewer-team README](plugins/reviewer-team/README.md#merging): the validated head sha, a success verdict with nothing said after it, green checks, no `hold` or `needs-cedric`, no open thread, at most 400 changed lines and 3 merges a day, never `release/next`. Merges are logged in `.git/reviewer-team/merges.jsonl`. Add the global `CLAUDE.md` exception from step 3.
+Every merge still needs all the rails in [the reviewer-team README](plugins/reviewer-team/README.md#merging): the validated head sha, a success verdict with nothing said after it, green checks, no `hold` or `needs-owner`, no open thread, at most 400 changed lines and 3 merges a day, never `release/next`. Merges are logged in `.git/reviewer-team/merges.jsonl`. Add the global `CLAUDE.md` exception from step 3.
 
 ### 9c. The nightly loop
 
@@ -411,13 +411,16 @@ claude-agent-team/
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json       manifest: version, network hosts, icon
 │   ├── .claude-plugin/icon.png          the directory listing icon
-│   ├── agents/                          orchestrator + 21 agents
+│   ├── agents/                          orchestrator, campaign conductor + 24 agents
 │   ├── scripts/tdd-changelog            writes CHANGELOG.md from git history
 │   ├── scripts/tdd-issue                files found problems as issues, or private security advisories on public repos
 │   ├── scripts/tdd-init                 writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
 │   ├── scripts/tdd-release              computes and writes the next release (CI; --dry-run for agents)
 │   ├── scripts/tdd-report               the run report: time, tokens, loops and refusals per role
 │   ├── scripts/tdd-review               reads a reviewer-team review and posts replies ("Address review on PR #N")
+│   ├── scripts/worktree                 one git worktree per campaign unit
+│   ├── scripts/campaign                 the campaign record: units, order, states, approvals
+│   ├── scripts/launch-unit              starts a unit's orchestrator session (manual, headless, terminal)
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
@@ -508,10 +511,14 @@ Two modes, set by `release` in `.claude/paths.json`:
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test, test_suites |
 | issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `scripts/tdd-issue list`, `scripts/tdd-issue file <kind> [<severity>]` |
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/`, `scripts/wait-result`, `scripts/artifact add` |
+| campaign (conductor) | — | — (no Bash; it works through the three agents below) |
+| campaign-planner | — | git read, `gh issue view/list`, `scripts/campaign check / status / doctor`, `scripts/tdd-issue list` |
+| worktree-manager | the unit's approval record (`<git common dir>/tdd-team/campaigns/<id>/<unit>/approval.md`) | `scripts/worktree`, `scripts/campaign`, `scripts/devices clone / delete`, `scripts/artifact clean [--branch b] [--yes]` |
+| session-launcher | — | `scripts/launch-unit`, `scripts/campaign check / status / doctor` |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites and `scripts/test-select` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
 
-With a `devices` list in `paths.json` (see [Simulator pool](plugins/tdd-team/README.md#simulator-pool)), every agent above that may run tests runs them only through `scripts/device-run`, and `xcodebuild` run directly is refused for all but simulator-runner. Agents may read the pool with the devices script's `list`, `destinations`, `udid` and `doctor`; creating and deleting clones stays with you.
+With a `devices` list in `paths.json` (see [Simulator pool](plugins/tdd-team/README.md#simulator-pool)), every agent above that may run tests runs them only through `scripts/device-run`, and `xcodebuild` run directly is refused for all but simulator-runner. Agents may read the pool with the devices script's `list`, `destinations`, `udid` and `doctor`; creating and deleting clones stays with you and the campaign's worktree-manager.
 
 Every agent that has Bash may also search: on native macOS and Linux builds Claude Code gives such an agent no Glob or Grep tool (it searches with `find` and `grep`, run as embedded bfs and ugrep), so the guard allows read-only `find`, `grep` and `ls` inside the project. `find` takes only tests such as `-name`, `-path`, `-type` and `-maxdepth` (never `-exec`, `-ok`, `-delete`, `-fprint`, `-L`); `grep` takes the usual read flags but not `-R`, `-f` or `-z`; any path, and any symlink on the way to it, must stay in the project. Agents without Bash (architect, the four reviewers, doc-writer, the orchestrator) keep the Glob and Grep tools and get no shell.
 
@@ -534,6 +541,9 @@ tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths
 tests/run-log.test.sh          # run log lines, hand-back capture, never blocks or prints
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 tests/tdd-issue.test.sh        # found items: issues, dedupe, private advisories on public repos
+tests/worktree.test.sh         # unit worktrees: add, copy_untracked, refusals, safe remove
+tests/campaign.test.sh         # campaign record: units, order, state machine, approvals, security units
+tests/launch-unit.test.sh      # unit sessions: manual, headless and terminal back-ends against stubs
 ```
 
 
