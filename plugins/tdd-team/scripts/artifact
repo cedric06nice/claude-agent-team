@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# artifact — record the files a run makes, and remove only those once the branch's pull request is merged.
+#
+#   artifact add PATH...              record untracked files or folders inside the work tree
+#   artifact list [--branch B]        show what is recorded, per branch
+#   artifact clean [--branch B] [--yes]
+#                                     for each branch whose pull request is MERGED (gh pr view), list what
+#                                     would go and the space freed; with --yes remove it and drop the entries
+#
+# The manifest is <git common dir>/tdd-team/artifacts.json, shared by every work tree of the repository:
+# [{"path": <physical path>, "root": <work tree>, "branch": <branch>, "added": <UTC time>}].
+# Only recorded paths are ever removed, and only when, at clean time, they are still inside their work tree,
+# are not the work tree or .git, and hold no file tracked by git. A branch with no pull request, an open
+# or closed one, or a gh error keeps everything.
+# Exit 0 done, 1 refused or error, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2016  # jq programs use $names bound with --arg
+set -u
+export LC_ALL=C
+
+usage() { echo "usage: artifact add PATH... | list [--branch B] | clean [--branch B] [--yes]" >&2; exit 2; }
+die() { echo "artifact: $*" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || die "needs jq"
+
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+branch="" yes=0
+case "$cmd" in
+  add) [ $# -ge 1 ] || usage ;;
+  list|clean)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --branch) [ $# -ge 2 ] && [ -n "$2" ] && [ -z "$branch" ] || usage; branch=$2; shift 2 ;;
+        --yes) [ "$cmd" = clean ] && [ $yes = 0 ] || usage; yes=1; shift ;;
+        *) usage ;;
+      esac
+    done ;;
+  *) usage ;;
+esac
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+root=$(cd "$root" && pwd -P)
+common=$(git rev-parse --git-common-dir 2>/dev/null) || die "no git directory"
+common=$(cd "$common" && pwd -P)
+manifest="$common/tdd-team/artifacts.json"
+mkdir -p "$common/tdd-team" || die "cannot write $common/tdd-team"
+[ -s "$manifest" ] || echo '[]' >"$manifest"
+jq -e 'type == "array"' "$manifest" >/dev/null 2>&1 || die "$manifest is not a JSON array"
+
+save() {   # save JQ-FILTER [jq args...]: rewrite the manifest through a filter
+  local f=$1; shift
+  if ! { jq "$@" "$f" "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest"; }; then die "cannot update $manifest"; fi
+}
+
+phys() {   # phys PATH: physical absolute path of an existing PATH, or nothing
+  local p=${1%/} d b
+  [ -n "$p" ] || p=/
+  [ -e "$p" ] || [ -L "$p" ] || return 1
+  if [ -d "$p" ]; then (cd "$p" 2>/dev/null && pwd -P); return; fi
+  d=$(dirname "$p"); b=$(basename "$p")
+  d=$(cd "$d" 2>/dev/null && pwd -P) || return 1
+  if [ -L "$d/$b" ]; then
+    local t; t=$(readlink "$d/$b"); case "$t" in /*) ;; *) t="$d/$t" ;; esac
+    phys "$t"; return
+  fi
+  echo "$d/$b"
+}
+
+# safe ROOT PATH: why PATH may not be recorded or removed, or nothing when it may
+safe() {
+  local r=$1 p=$2 rel
+  case "$p" in "$r"/?*) ;; *) echo "outside the work tree"; return ;; esac
+  rel=${p#"$r"/}
+  case "/$rel/" in */.git/*) echo "inside .git"; return ;; esac
+  [ -z "$(git -C "$r" ls-files -- "$rel" 2>/dev/null)" ] || { echo "tracked by git"; return; }
+}
+
+case "$cmd" in
+  add)
+    cur=$(git symbolic-ref -q --short HEAD) || die "not on a branch"
+    rc=0
+    for a in "$@"; do
+      [ -n "$a" ] || { echo "artifact: refused '': empty path" >&2; rc=1; continue; }
+      p=$(phys "$a") || { echo "artifact: refused $a: not there" >&2; rc=1; continue; }
+      why=$(safe "$root" "$p")
+      [ -z "$why" ] || { echo "artifact: refused $a: $why" >&2; rc=1; continue; }
+      if jq -e --arg p "$p" 'any(.[]; .path == $p)' "$manifest" >/dev/null; then
+        echo "already recorded ${p#"$root"/}"; continue
+      fi
+      save '. + [{path: $p, root: $r, branch: $b, added: $t}]' \
+        --arg p "$p" --arg r "$root" --arg b "$cur" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "recorded ${p#"$root"/} for $cur"
+    done
+    exit $rc ;;
+
+  list)
+    jq -r --arg b "$branch" '.[] | select($b == "" or .branch == $b) | "\(.branch)\t\(.path[(.root | length) + 1:])"' "$manifest"
+    n=$(jq --arg b "$branch" '[.[] | select($b == "" or .branch == $b)] | length' "$manifest")
+    [ "$n" -gt 0 ] || echo "nothing recorded${branch:+ for $branch}"
+    exit 0 ;;
+esac
+
+# clean
+total=0 rc=0
+branches=$(jq -r --arg b "$branch" '[.[] | select($b == "" or .branch == $b) | .branch] | unique | .[]' "$manifest")
+[ -n "$branches" ] || { echo "nothing recorded${branch:+ for $branch}"; exit 0; }
+while IFS= read -r b; do
+  [ -n "$b" ] || continue
+  if ! state=$(gh pr view "$b" --json state -q .state 2>/dev/null); then
+    if gh pr view "$b" --json state -q .state 2>&1 | grep -q 'no pull requests found'; then
+      echo "keep $b: no pull request"
+    else
+      echo "keep $b: could not ask GitHub (gh pr view failed)"
+    fi
+    continue
+  fi
+  [ "$state" = MERGED ] || { echo "keep $b: pull request is ${state:-unknown}"; continue; }
+  entries=$(jq -r --arg b "$b" '.[] | select(.branch == $b) | [.path, .root] | @tsv' "$manifest")
+  while IFS="$(printf '\t')" read -r p r; do
+    [ -n "$p" ] || continue
+    rel=${p#"$r"/}
+    if [ ! -e "$p" ] && [ ! -L "$p" ]; then
+      [ $yes = 1 ] && save 'map(select(.path != $p))' --arg p "$p"
+      continue
+    fi
+    rp=$(phys "$p") || rp=$p
+    rr=$(phys "$r") || rr=$r
+    why=$(safe "$rr" "$rp")
+    if [ -z "$why" ] && [ "$rp" != "$p" ]; then why="moved by a symlink"; fi
+    if [ -n "$why" ]; then
+      echo "skip $rel: $why"
+      [ $yes = 1 ] && save 'map(select(.path != $p))' --arg p "$p"
+      continue
+    fi
+    kb=$(du -sk "$p" 2>/dev/null | awk '{print $1}'); kb=${kb:-0}
+    if [ $yes = 1 ]; then
+      if rm -rf -- "$p"; then
+        echo "removed $rel ($kb KB)"; total=$((total + kb))
+        save 'map(select(.path != $p))' --arg p "$p"
+      else
+        echo "could not remove $rel"; rc=1
+      fi
+    else
+      echo "would remove $rel ($kb KB)"; total=$((total + kb))
+    fi
+  done <<EOF
+$entries
+EOF
+done <<EOF
+$branches
+EOF
+if [ $yes = 1 ]; then
+  echo "freed $total KB"
+else
+  echo "would free $total KB; run again with --yes to remove"
+fi
+exit $rc

@@ -8,8 +8,11 @@
   "notes": ["CHANGELOG.md", "fastlane/metadata/*"],
   "changelog": "CHANGELOG.md",
   "coverage_min": 75,
+  "coverage_changed_min": 80,
+  "coverage_file": "coverage/lcov.info",
   "commands": {
     "test": "flutter test",
+    "test_targeted": "flutter test {tests}",
     "test_suites": {},
     "coverage": "flutter test --coverage",
     "lint": "flutter analyze",

@@ -8,8 +8,10 @@
   "notes": ["CHANGELOG.md", "fastlane/metadata/*"],
   "changelog": "CHANGELOG.md",
   "coverage_min": 75,
+  "coverage_changed_min": 80,
   "commands": {
     "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -quiet",
+    "test_targeted": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -only-testing:{tests} -quiet",
     "test_suites": {},
     "coverage_report": "xcrun xccov view --report --only-targets",
     "lint": "swiftlint lint --strict",

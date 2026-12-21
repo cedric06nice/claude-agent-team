@@ -26,7 +26,32 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tdd-release` | version-manager (`--dry-run`), CI | computes the next version; outside `--dry-run` writes the version files | none | version files (CI only) |
 | `tdd-changelog` | version-manager | rewrites `CHANGELOG.md` from git history | none | `CHANGELOG.md` |
 | `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
+| `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
+| `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
+| `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
+| `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
+
+## Targeted tests
+
+Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touches; the full suite runs once, in the verifier's **Full verify** before you are asked to approve (and again if a merge or rebase changed the branch).
+
+- `scripts/test-select` maps changed files to tests: a changed test selects itself; a changed source file selects its same-name test (`cart.dart` → `cart_test.dart`, `cart.ts` → `cart.test.ts`, type `Cart` → `CartTests`) and every test that imports it (Dart, TypeScript) or names a type it declares (Swift). A source file nothing maps to is a `GAP`, which goes to test-writer; there is no silent "run everything" fallback.
+- `commands.test_targeted` is the command with a placeholder: `{tests}` alone becomes one word per test (`bun test {tests}`), with text around it the word repeats (`-only-testing:{tests}`), and `{tests:|}` joins the tests with `|` (`swift test --filter '{tests:|}'`; quote it, or the shell reads a pipe). Without it, agents run `commands.test`. Test ids may hold letters, digits and `_ . / -` only; the guard checks each one.
+- An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it.
+- Diff coverage: Full verify runs `scripts/diff-coverage --lcov <coverage_file>` (Flutter and Bun write `coverage/lcov.info`; Bun needs `--coverage-reporter=lcov`, as in the template) or `--xcresult <bundle>` (Swift). The changed lines must reach `coverage_changed_min` (the template sets 80; without it `coverage_min` applies). The overall `coverage_min` gate is unchanged.
+
+## Cleanup after merge
+
+Result bundles, coverage reports and screenshots pile up in `build/` and `coverage/`. The verifier and simulator-runner record what they leave with `scripts/artifact add`, in `<git common dir>/tdd-team/artifacts.json` (shared by every worktree). After a merge:
+
+```bash
+"$TDD/scripts/artifact" list            # what is recorded, per branch
+"$TDD/scripts/artifact" clean           # dry run: what would go for each merged branch, and the space freed
+"$TDD/scripts/artifact" clean --yes     # remove it
+```
+
+Only recorded paths are removed, only for branches whose pull request `gh` reports as MERGED, and only while they are still untracked and inside their worktree. No agent may run `clean`.
 
 Agents also run the project's own commands from `.claude/paths.json` (tests, lint, format, coverage, mutation) and `git`/`gh`, inside Claude Code's Bash sandbox; the guard limits each agent to its own.
 
