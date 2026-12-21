@@ -157,7 +157,8 @@ for b in fix/1-x perf/2 refactor/x docs/x test/x chore/x; do
 done
 good; pr '.headRefOid = "ffffffffffffffffffffffffffffffffffffffff"'; refused 'moved' 'moved to fffffff'
 good; pr '.labels += [{name:"hold"}]'; refused 'hold' 'labelled hold'
-good; pr '.labels += [{name:"needs-cedric"}]'; refused 'needs-cedric' 'labelled needs-cedric'
+good; pr '.labels += [{name:"needs-owner"}]'; refused 'needs-owner' 'labelled needs-owner'
+good; pr '.labels += [{name:"needs-cedric"}]'; refused 'legacy needs-cedric' 'labelled needs-cedric'
 good; pr '.labels = []'; refused 'not ready-to-merge' 'not labelled ready-to-merge'
 good; pr '.reviews += [{state:"CHANGES_REQUESTED",submittedAt:"2026-12-13T09:00:00Z"}]'; refused 'changes requested' 'requests changes'
 good; pr '.comments += [{createdAt:"2026-12-13T12:30:00Z",body:"wait, not this one"}]'; refused 'comment after verdict' 'after the verdict'

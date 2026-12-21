@@ -121,7 +121,7 @@ case "$role:$cmd" in
   pr-commenter:"review-gh label")
     words 5; num "${W[2]}" || deny "not a PR number: ${W[2]}"
     case "${W[3]}" in add|remove) ;; *) deny "label add|remove: ${W[3]}" ;; esac
-    case "${W[4]}" in ready-to-merge|needs-cedric|reviewer:changes|reviewer:questions) ;;
+    case "${W[4]}" in ready-to-merge|needs-owner|reviewer:changes|reviewer:questions) ;;
       *) deny "not a reviewer-team label: ${W[4]}" ;; esac
     allow ;;
 

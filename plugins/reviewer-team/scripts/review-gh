@@ -11,7 +11,7 @@
 #   review-gh resolve PRRT_…              resolve a review thread, only one that reviewer-team opened
 #   review-gh verdict N STATE TEXT        commit status reviewer-team/verdict on the reviewed sha
 #                                         (STATE: success, failure or pending), logged to verdicts.jsonl
-#   review-gh label N add|remove LABEL    ready-to-merge, needs-cedric, reviewer:changes, reviewer:questions
+#   review-gh label N add|remove LABEL    ready-to-merge, needs-owner, reviewer:changes, reviewer:questions
 #
 # Exit 0 done, 1 refused or failed, 2 usage. Never approves, requests changes or merges.
 # Written for bash 3.2 (macOS /bin/bash).
@@ -33,7 +33,7 @@ case "$sub:$#" in
   label:4)
     num "$2" || bad
     case "$3" in add|remove) ;; *) bad ;; esac
-    case "$4" in ready-to-merge|needs-cedric|reviewer:changes|reviewer:questions) ;; *) bad ;; esac ;;
+    case "$4" in ready-to-merge|needs-owner|reviewer:changes|reviewer:questions) ;; *) bad ;; esac ;;
   *) bad ;;
 esac
 command -v jq >/dev/null 2>&1 || die "jq is required"
@@ -168,7 +168,7 @@ case "$sub" in
     if [ "$3" = add ]; then
       case "$4" in
         ready-to-merge) color=0e8a16 text="Validated by reviewer-team, nothing open" ;;
-        needs-cedric) color=d93f0b text="Needs Cedric's decision" ;;
+        needs-owner) color=d93f0b text="Needs the owner's decision" ;;
         reviewer:changes) color=fbca04 text="Corrections open" ;;
         reviewer:questions) color=1d76db text="Questions open" ;;
       esac

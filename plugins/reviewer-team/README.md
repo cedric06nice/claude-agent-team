@@ -16,11 +16,11 @@ It reads the same `.claude/paths.json` and runs inside the same Bash sandbox as 
 
 | # | Stage | Agents (‖ = parallel) |
 |---|---|---|
-| 1 | Scout | pr-scout: due, release (`release/next`, validate only) or skipped (draft, fork, `hold`, `needs-cedric`, already reviewed at this sha with no new reply) |
+| 1 | Scout | pr-scout: due, release (`release/next`, validate only) or skipped (draft, fork, `hold`, `needs-owner`, already reviewed at this sha with no new reply) |
 | 2 | Prepare | workspace-preparer → `<git dir>/reviewer-team/pr-N/` (worktree, diff, files, commits, threads) |
 | 3 | Validate | validator: install, coverage, lint, format check, mutation on changed source, release preview, title check; claimed vs measured |
 | 4 | Review | correctness-auditor ‖ test-auditor ‖ security-auditor ‖ conventions-auditor |
-| 5 | Triage | review-lead: resolve fixed threads, new findings, verdict, labels; stop after round 3 or a repeated finding (`needs-cedric`) |
+| 5 | Triage | review-lead: resolve fixed threads, new findings, verdict, labels; stop after round 3 or a repeated finding (`needs-owner`) |
 | 6 | Post | **you approve** → pr-commenter (review, resolves, status, labels) → merger (only with `"merge": "auto"` and your yes for that PR) → worktree removed |
 
 ## Least privilege
@@ -59,7 +59,7 @@ Off by default: a clean PR gets `ready-to-merge` and you merge it. To let review
 - no kill switch: `touch <git dir>/reviewer-team/STOP` stops every merge;
 - open, not a draft, not a fork, targets the default branch, from a `feat/`, `fix/`, … branch, never `release/next`;
 - the head is still the sha reviewer-team validated, its last verdict there is success, and nobody commented or reviewed after it;
-- `ready-to-merge`, no `hold` or `needs-cedric`, no review requesting changes, no open thread;
+- `ready-to-merge`, no `hold` or `needs-owner` (or `needs-cedric`, its name before 2.3.0), no review requesting changes, no open thread;
 - GitHub says mergeable and clean, every check green, CI included;
 - no change to `.github/`, `.claude/`, `CODEOWNERS`, `guard.sh` or a `protected` path, at most 400 changed lines, at most 3 merges a day.
 
@@ -82,7 +82,7 @@ Call it by path as above, or link it onto your PATH once with `"$REV/scripts/ins
 Each pass, per repository, at most 3 rounds:
 
 1. `claude -p --agent reviewer-team:review-lead "Scheduled run: Review open PRs"`. It posts without asking. It merges only with a second opt-in (below).
-2. With `"loop": "address"`: for each open tdd-team PR labelled `reviewer:changes` or `reviewer:questions` (no `hold`, `needs-cedric`, draft, fork or `release/next`), `claude -p --agent tdd-team:orchestrator "Scheduled run: Address review on PR #N"`. It pushes the PR branch and posts its replies without asking, and stops without pushing wherever it would otherwise ask you. At most 3 a day per PR; a PR it pushed nothing to is not tried again in that pass. It needs a clean working tree and puts your branch back afterwards.
+2. With `"loop": "address"`: for each open tdd-team PR labelled `reviewer:changes` or `reviewer:questions` (no `hold`, `needs-owner`, draft, fork or `release/next`), `claude -p --agent tdd-team:orchestrator "Scheduled run: Address review on PR #N"`. It pushes the PR branch and posts its replies without asking, and stops without pushing wherever it would otherwise ask you. At most 3 a day per PR; a PR it pushed nothing to is not tried again in that pass. It needs a clean working tree and puts your branch back afterwards.
    Also with `"loop": "address"`: a `ready-to-merge` tdd-team PR that GitHub says is behind its base (another PR merged first) gets `gh pr update-branch N`, so it is validated again and can merge instead of being refused every night. It counts toward the same 3 a day.
 3. Back to 1 while step 2 pushed something, or step 1 merged a PR: after `REVIEW_LOOP_SETTLE` seconds (default 90), so the release PR CI opens after the merge gets its verdict in the same pass.
 

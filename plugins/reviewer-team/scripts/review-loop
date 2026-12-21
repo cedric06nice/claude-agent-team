@@ -13,7 +13,7 @@
 #      whenever REVIEWER_TEAM_LOOP is set, on top of every other rail. Elsewhere a clean PR stays
 #      ready-to-merge for you.
 #   2. Only where .claude/reviewer.json on the default branch says "loop": "address": for each open
-#      tdd-team PR labelled reviewer:changes or reviewer:questions (not hold, needs-cedric, a draft,
+#      tdd-team PR labelled reviewer:changes or reviewer:questions (not hold, needs-owner, a draft,
 #      a fork or release/next), the tdd-team orchestrator, headless: "Scheduled run: Address review
 #      on PR #N". It pushes the PR branch and posts its replies without asking. At most 3 per PR a
 #      day; a PR whose head did not move is not tried again in the same pass.
@@ -175,7 +175,7 @@ due() {
                  and (.headRefName | test($re)))
         | ([.labels[].name]) as $l
         | select(($l | index("reviewer:changes")) or ($l | index("reviewer:questions")))
-        | select(($l | index("hold") | not) and ($l | index("needs-cedric") | not))
+        | select(($l | index("hold") | not) and ($l | index("needs-owner") | not) and ($l | index("needs-cedric") | not))
         | .number'
 }
 # ready : open PRs labelled ready-to-merge that the loop may bring up to date, one number per line
@@ -186,7 +186,7 @@ ready() {
         | select((.isDraft | not) and (.isCrossRepository | not) and .headRefName != "release/next"
                  and (.headRefName | test($re)))
         | ([.labels[].name]) as $l
-        | select(($l | index("ready-to-merge")) and ($l | index("hold") | not) and ($l | index("needs-cedric") | not))
+        | select(($l | index("ready-to-merge")) and ($l | index("hold") | not) and ($l | index("needs-owner") | not) and ($l | index("needs-cedric") | not))
         | .number'
 }
 merge_state() { gh pr view "$1" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null; }

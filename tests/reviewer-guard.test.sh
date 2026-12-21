@@ -162,14 +162,14 @@ allow $p "$R/review-gh pr 12"
 allow $p "$R/review-gh threads 12"
 allow $p "$R/review-gh resolve PRRT_kwDOabc-12_x"
 for st in success failure pending; do allow $p "$R/review-gh verdict 12 $st 'Validated: 3 corrections open'"; done
-for l in ready-to-merge needs-cedric reviewer:changes reviewer:questions; do
+for l in ready-to-merge needs-owner reviewer:changes reviewer:questions; do
   allow $p "$R/review-gh label 12 add $l"
   allow $p "$R/review-gh label 12 remove $l"
 done
 for c in "$R/review-gh review" "$R/review-gh review 12 file.json" "$R/review-gh resolve" "$R/review-gh resolve abc" \
          "$R/review-gh resolve PRRT_a b" "$R/review-gh resolve PRRT_" "$R/review-gh verdict 12 error x" "$R/review-gh verdict 12 success" \
          "$R/review-gh verdict x success ok" "$R/review-gh verdict 12 success a b" "$R/review-gh label 12 add hold" \
-         "$R/review-gh label 12 add" "$R/review-gh label 12 toggle needs-cedric" "$R/review-gh label 12 add ready-to-merge x" \
+         "$R/review-gh label 12 add" "$R/review-gh label 12 toggle needs-owner" "$R/review-gh label 12 add ready-to-merge x" \
          "$R/review-gh prs" 'gh pr merge 12 --squash' 'gh pr review 12 --approve' 'gh api -X POST repos/o/r/statuses/x' \
          'git push origin HEAD' "$R/review-run 12 test" "$R/review-workspace remove 12"; do
   deny $p "$c"

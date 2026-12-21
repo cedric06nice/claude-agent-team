@@ -100,7 +100,7 @@ review() { printf '%s' "$1" >"$ws/review.json"; }
 
 # --- usage and arguments ---------------------------------------------------------------
 for a in '' 'bogus' 'pr' 'pr x' 'pr 12 13' 'threads' 'review' 'review 0x1' 'resolve' 'verdict 12 success' \
-         'verdict 12 maybe ok' 'label 12 add hold' 'label 12 flip needs-cedric' 'prs extra'; do
+         'verdict 12 maybe ok' 'label 12 add hold' 'label 12 flip needs-owner' 'prs extra'; do
   reset
   # shellcheck disable=SC2086  # each case is a word list
   rg $a; code=$?
@@ -234,19 +234,19 @@ reset; touch "$STUB/fail"; rg verdict 12 pending 'Validating'; code=$?
 if [ "$code" -eq 1 ] && [ "$(wc -l <"$gitdir/reviewer-team/verdicts.jsonl")" -eq "$n" ]; then ok; else ko "verdict: not logged when gh fails: $code"; fi
 
 # --- labels ----------------------------------------------------------------------------------------
-reset; rg label 12 add needs-cedric; expect_eq 'label add: exit' 0 $?
-expect_eq 'label add: creates then adds' "label create needs-cedric --force --color d93f0b --description Needs Cedric's decision
-pr edit 12 --add-label needs-cedric" "$(calls)"
+reset; rg label 12 add needs-owner; expect_eq 'label add: exit' 0 $?
+expect_eq 'label add: creates then adds' "label create needs-owner --force --color d93f0b --description Needs the owner's decision
+pr edit 12 --add-label needs-owner" "$(calls)"
 for l in ready-to-merge reviewer:changes reviewer:questions; do
   reset; rg label 12 add "$l"; code=$?
   if [ "$code" -eq 0 ] && calls | grep -q "^label create $l --force --color [0-9a-f]\{6\} --description ."; then ok; else ko "label add $l: $code $(calls)"; fi
 done
-reset; touch "$STUB/fail"; rg label 12 add needs-cedric; expect_eq 'label: gh failure is a failure' 1 $?
-printf 'needs-cedric\nready-to-merge\n' >"$STUB/labels-12"
+reset; touch "$STUB/fail"; rg label 12 add needs-owner; expect_eq 'label: gh failure is a failure' 1 $?
+printf 'needs-owner\nready-to-merge\n' >"$STUB/labels-12"
 reset; rg label 12 remove ready-to-merge; expect_eq 'label remove: exit' 0 $?
 expect_eq 'label remove: reads the labels, then removes' 'pr view 12 --json labels --jq .labels[].name
 pr edit 12 --remove-label ready-to-merge' "$(calls)"
-printf 'needs-cedric\n' >"$STUB/labels-12"
+printf 'needs-owner\n' >"$STUB/labels-12"
 reset; rg label 12 remove ready-to-merge; expect_eq 'label remove, not on the PR: fine' 0 $?
 if calls | grep -q 'pr edit'; then ko 'label remove: no edit for a label the PR does not have'; else ok; fi
 expect_eq 'label remove, not on the PR: says so' 'PR #12: label ready-to-merge not set' "$(out)"
