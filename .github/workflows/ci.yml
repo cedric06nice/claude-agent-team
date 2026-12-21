@@ -54,6 +54,8 @@ jobs:
       - run: ${{ matrix.shell }} tests/diff-coverage.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/wait-result.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/artifact.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/devices.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/device-run.test.sh ${{ matrix.shell }}
 
   plugin-validate:
     runs-on: ubuntu-latest

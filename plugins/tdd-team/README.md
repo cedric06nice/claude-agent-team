@@ -30,6 +30,8 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
+| `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `udid`, `doctor`) | one set of simulator clones per branch (`xcrun simctl clone`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
+| `device-run` | agents that run tests, when `devices` is set | runs `test`, `coverage`, `test_targeted` or a suite on the branch's clones, holding one of N machine-wide slots | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
 
 ## Targeted tests
@@ -40,6 +42,23 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 - `commands.test_targeted` is the command with a placeholder: `{tests}` alone becomes one word per test (`bun test {tests}`), with text around it the word repeats (`-only-testing:{tests}`), and `{tests:|}` joins the tests with `|` (`swift test --filter '{tests:|}'`; quote it, or the shell reads a pipe). Without it, agents run `commands.test`. Test ids may hold letters, digits and `_ . / -` only; the guard checks each one.
 - An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it.
 - Diff coverage: Full verify runs `scripts/diff-coverage --lcov <coverage_file>` (Flutter and Bun write `coverage/lcov.info`; Bun needs `--coverage-reporter=lcov`, as in the template) or `--xcresult <bundle>` (Swift). The changed lines must reach `coverage_changed_min` (the template sets 80; without it `coverage_min` applies). The overall `coverage_min` gate is unchanged.
+
+## Simulator pool
+
+Two branches testing on the same simulator at once fail in confusing ways. List the simulators a project tests on in `paths.json`, and put `{destinations}` (or `{device:<name>}` for one udid) in the commands instead of a fixed `-destination`:
+
+```json
+"devices": ["iPhone 16,OS=26.0", "iPad Pro 13-inch (M4)"],
+"campaign": { "max_devices_running": 2 },
+"commands": {
+  "test": "xcodebuild test -scheme MyApp {destinations} -enableCodeCoverage YES -derivedDataPath build/DerivedData -quiet",
+  "test_targeted": "xcodebuild test -scheme MyApp {destinations} -derivedDataPath build/DerivedData -only-testing:{tests} -quiet"
+}
+```
+
+- `"$TDD/scripts/devices" clone` (on the branch) makes one clone of each listed simulator for that branch, named `tdd-team <branch> <device>`. `devices delete` removes them after the merge, and `devices doctor` reports missing base devices, records of clones that are gone, and `tdd-team` clones nobody recorded (it never deletes those).
+- With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name>`. It fills in the branch's clones (the base devices by name when the branch has none), waits for one of N machine-wide slots, and runs the command. N is `campaign.max_devices_running`, else one per 8 GiB of memory. The guard refuses `xcodebuild` run directly, except for simulator-runner's own targeted runs, and test-select prints the device-run form as its `COMMAND:`.
+- Agents may read the pool (`devices list`, `destinations`, `udid`, `doctor`); creating and deleting clones is yours (or the campaign's worktree-manager in 2.3.0).
 
 ## Cleanup after merge
 

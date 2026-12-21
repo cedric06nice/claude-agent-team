@@ -953,6 +953,45 @@ deny  verifier 'artifact add build/R.xcresult'                     # bare name
 says  verifier "$T/artifact clean --yes" 'the person runs artifact clean'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 
+# --- simulator pool: devices (read-only for agents) and device-run (needs_device) ---------------------------------
+jq '.devices = ["iPhone 16,OS=26.0"] | .commands.test = "xcodebuild test -scheme App {destinations} -quiet" | .commands.test_targeted = "xcodebuild test -scheme App {destinations} -only-testing:{tests}" | .commands.test_suites = {"ui": {"command": "xcodebuild test -scheme UI {destinations}", "paths": ["UI/*"]}}' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+for a in test-writer test-reviewer implementer refactorer verifier committer version-manager merge-guard; do
+  allow $a "$T/device-run test"
+  allow $a "$T/device-run --timeout 10 test"
+  allow $a "$T/device-run coverage"
+  allow $a "$T/device-run suite:ui"
+done
+for a in test-writer test-reviewer implementer refactorer verifier; do
+  allow $a "$T/device-run test_targeted AppTests/CartTests AppTests/PriceTests/testA"
+done
+deny  committer "$T/device-run test_targeted AppTests/CartTests"
+deny  verifier "$T/device-run test_targeted"
+deny  verifier "$T/device-run test_targeted -x"
+deny  verifier "$T/device-run test_targeted ../a"
+deny  verifier "$T/device-run test extra"
+deny  verifier "$T/device-run lint"
+deny  verifier "$T/device-run suite:nope"
+deny  verifier "$T/device-run --timeout 999 test"
+deny  verifier "$T/device-run --timeout x test"
+for a in doc-writer git-publisher issue-filer requirements-analyst simulator-runner; do deny $a "$T/device-run test"; done
+deny  verifier 'device-run test'                                       # bare name
+says  verifier 'xcodebuild test -scheme App -destination "platform=iOS Simulator,name=iPhone 16" -quiet' 'device-run'
+deny  test-writer 'xcodebuild test -scheme App -quiet'
+allow simulator-runner "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -resultBundlePath build/dv1.xcresult -quiet"
+for a in verifier committer simulator-runner; do
+  allow $a "$T/devices list"
+  allow $a "$T/devices destinations"
+  allow $a "$T/devices doctor"
+  allow $a "$T/devices udid 'iPhone 16'"
+  deny  $a "$T/devices clone"
+  deny  $a "$T/devices delete"
+  deny  $a "$T/devices doctor --fix"
+done
+deny  verifier "$T/devices destinations --unit other"
+says  verifier "$T/devices clone" 'for you to run'
+cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
+allow verifier 'bun test'                                        # no devices list: plain rules apply
+
 # --- plugin scripts: by full path only, from this plugin's own scripts folder ----------------------
 v=version-manager
 deny  $v 'tdd-changelog'                                   # bare name: never relies on PATH

@@ -12,7 +12,8 @@
 #   SKIP <file> (<reason>)                      a changed file that needs no test (docs, config)
 #   TESTS: <ids, space separated, or none>
 #   SUITES: <names, or none>
-#   COMMAND: <commands.test_targeted with {tests} filled in, or none>
+#   COMMAND: <commands.test_targeted with {tests} filled in, or none>; with "devices" in paths.json:
+#            "<scripts>/device-run" test_targeted <ids> (device-run fills in the simulators)
 #
 # Test ids: Flutter and TypeScript use the test file path; Swift uses Target/Class (the -only-testing form).
 # Mapping, per stack: a changed test file selects itself; a changed source file selects the test of the same
@@ -208,6 +209,13 @@ elif [ -n "$TESTS" ]; then
       cmdline="$before${mid# }$after"
     fi
   fi
+fi
+
+# with a simulator pool ("devices" in paths.json) the run goes through device-run, which fills in the
+# destinations and holds a slot; the guard refuses xcodebuild run directly there
+if [ "$(jq -r '.devices // [] | length' "$cfg" 2>/dev/null)" != 0 ] && [ -n "$tpl" ] && [ -n "$TESTS" ] && [[ $cmdline != none* ]]; then
+  self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+  cmdline="\"$(cd "$(dirname "$self")" && pwd -P)/device-run\" test_targeted $TESTS"
 fi
 
 echo "test-select: $n changed file(s) since ${mb:0:7} ($base)"
