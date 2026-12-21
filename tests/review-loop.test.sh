@@ -141,7 +141,8 @@ addr
 pr_ 15 fix/2-y reviewer:questions
 pr_ 12 feat/1-x reviewer:changes
 pr_ 13 feat/3-z reviewer:changes hold
-pr_ 14 feat/4-w reviewer:changes needs-cedric
+pr_ 14 feat/4-w reviewer:changes needs-owner
+pr_ 21 feat/8-s reviewer:changes needs-cedric
 pr_ 16 release/next reviewer:changes
 pr_ 17 cedric/try reviewer:changes
 pr_ 18 feat/5-v ready-to-merge
@@ -189,6 +190,7 @@ has 'a failed session: exit code reported' 'exit 3' "$report"
 addr; pr_ 22 fix/19-x ready-to-merge; echo BEHIND >"$STUB/state-22"
 pr_ 23 feat/2-x ready-to-merge                                  # clean: left alone
 pr_ 24 feat/3-x ready-to-merge hold; echo BEHIND >"$STUB/state-24"
+pr_ 27 feat/5-x ready-to-merge needs-cedric; echo BEHIND >"$STUB/state-27"
 pr_ 25 release/next ready-to-merge; echo BEHIND >"$STUB/state-25"
 pr_ 26 feat/4-x reviewer:changes; echo BEHIND >"$STUB/state-26"  # not ready: the orchestrator's
 loop run "$proj"; expect_eq 'behind: exit' 0 $?

@@ -8,7 +8,7 @@ You pick the PRs to review. You change nothing.
 
 Commands: `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" prs`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" pr <n>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" threads <n>`, `"${CLAUDE_PLUGIN_ROOT}/scripts/review-merge" mode`.
 
-1. `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" prs`. Skip, with the reason: drafts, forks (`isCrossRepository`), and PRs labelled `hold` or `needs-cedric`.
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" prs`. Skip, with the reason: drafts, forks (`isCrossRepository`), and PRs labelled `hold`, `needs-owner` or `needs-cedric` (its name before 2.3.0).
 2. For each other PR, oldest first, at most 10: `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" pr <n>` and `"${CLAUDE_PLUGIN_ROOT}/scripts/review-gh" threads <n>`.
    Skip it when its head sha already has a `reviewer-team/verdict` status in `statusCheckRollup` **and** nobody answered since the last reviewer-team review: no unresolved thread whose last comment is not the reviewer's own (`**[correction …]**` or `**[question …]**`), and no PR comment starting with `**[reply R` dated after that review. A tdd-team answer starts with `**[reply R2-1]**`: it counts as an answer. Otherwise it is due.
 3. Mark `release/next` PRs `release`: they are validated and commented on, never more.

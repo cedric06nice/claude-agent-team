@@ -32,6 +32,9 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
 | `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `udid`, `doctor`) | one set of simulator clones per branch (`xcrun simctl clone`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
 | `device-run` | agents that run tests, when `devices` is set | runs `test`, `coverage`, `test_targeted` or a suite on the branch's clones, holding one of N machine-wide slots | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
+| `worktree` | worktree-manager | one git worktree per campaign unit, next to the repository; copies the untracked files `campaign.copy_untracked` lists; removes a worktree only when it is clean and pushed | none | `<repo>.worktrees/<unit>` (or `campaign.worktree_root`) |
+| `campaign` | worktree-manager; planner and session-launcher read (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`check`, `sync`: `gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/` |
+| `launch-unit` | session-launcher | starts one unit's orchestrator session in its worktree: prints the command (manual), runs `claude -p` in the background (headless), or opens a terminal window | none itself; the session it starts reaches what a pipeline run reaches | `<git common dir>/tdd-team/campaigns/<id>/<unit>.log` (headless) |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
 
 ## Targeted tests
@@ -58,7 +61,33 @@ Two branches testing on the same simulator at once fail in confusing ways. List 
 
 - `"$TDD/scripts/devices" clone` (on the branch) makes one clone of each listed simulator for that branch, named `tdd-team <branch> <device>`. `devices delete` removes them after the merge, and `devices doctor` reports missing base devices, records of clones that are gone, and `tdd-team` clones nobody recorded (it never deletes those).
 - With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name>`. It fills in the branch's clones (the base devices by name when the branch has none), waits for one of N machine-wide slots, and runs the command. N is `campaign.max_devices_running`, else one per 8 GiB of memory. The guard refuses `xcodebuild` run directly, except for simulator-runner's own targeted runs, and test-select prints the device-run form as its `COMMAND:`.
-- Agents may read the pool (`devices list`, `destinations`, `udid`, `doctor`); creating and deleting clones is yours (or the campaign's worktree-manager in 2.3.0).
+- Agents may read the pool (`devices list`, `destinations`, `udid`, `doctor`); creating and deleting clones is yours, or the campaign's worktree-manager for its units.
+
+## Campaigns
+
+A campaign works several issues at once, one git worktree and one orchestrator session per issue (a *unit*). Start it from plain `claude` in the repository with `claude --agent tdd-team:campaign` and name the issues (or say "all open issues labelled X").
+
+1. **Plan.** campaign-planner reads the issues, splits them into units, and orders them: a unit that touches what another one changes runs `--after` it. Units that need a simulator are marked, so the device pool (above) holds them to its slots. You see the plan and say yes before anything starts.
+2. **Start.** For each unit that can start, up to `campaign.max_parallel` at once, worktree-manager adds the worktree (`scripts/worktree add`), clones the unit's simulators when it needs them, and session-launcher starts its session with the prompt `Campaign unit <id>/<unit>`.
+3. **Unit sessions never ask.** In that mode the orchestrator runs steps 1 to 10 on its own. Anything it would ask you stops the unit instead (state `stopped`, with the question as the note). It ends before step 11: it writes an approval record (HEAD sha, found items) and the unit waits in state `approval`.
+4. **You approve in the campaign session.** The conductor shows each unit waiting for approval, with its run report. Your yes is recorded against that exact HEAD and found count; a publish session (`Campaign publish <id>/<unit>`) then pushes and opens the PR only if `campaign approved` matches the branch as it is. A unit that moved since is refused.
+5. **After merge.** `campaign sync` marks merged units; worktree-manager removes their worktrees (only clean and pushed ones), their clones, and the artifacts recorded for their branch.
+
+`campaign status <id>` (or asking the conductor) prints `state.md`: one row per unit with its issue, branch, state, PR and note. `campaign doctor <id>` lists what needs you: stopped or failed units, missing worktrees, units waiting for approval.
+
+Security units (`--security`, from a GitHub security advisory) work in the advisory's temporary private fork. Their branch, worktree and unit names are neutral, `state.md` shows `security` instead of the advisory id, and they are never published through a pull request on the public repository: you finish them in the advisory.
+
+Keys in `.claude/paths.json` (all optional):
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `campaign.max_parallel` | 3 | units running at once |
+| `campaign.max_devices_running` | one per 8 GiB of memory | test runs on simulators at once, across every worktree |
+| `campaign.launcher` | `manual` | how unit sessions start: `manual` (prints the command), `headless` (`claude -p` in the background, logged), `terminal` (Terminal.app, or the command in `TDD_TERMINAL` with `{cmd}` where the command goes) |
+| `campaign.worktree_root` | `<repo>.worktrees` | where unit worktrees go |
+| `campaign.copy_untracked` | none | untracked files to copy into each new worktree, as globs from the repository root (for example `.env.local`, `.claude/settings.local.json`); never tracked files, never paths outside the repository |
+
+Needs git 2.20 or later, `gh` logged in and `jq`; `campaign check` says what is missing. Nothing is merged, force-pushed or pushed without your yes in the campaign session, and nothing touches the default branch.
 
 ## Cleanup after merge
 

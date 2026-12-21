@@ -19,7 +19,7 @@
 #     tdd-team branch (feat/, fix/, …) and is not release/next
 #   - its head is still the sha the workspace was prepared and validated at
 #   - reviewer-team's last verdict for that sha is success, and nothing was said on the PR after it
-#   - labelled ready-to-merge, not hold or needs-cedric; no CHANGES_REQUESTED review; no open thread
+#   - labelled ready-to-merge, not hold or needs-owner; no CHANGES_REQUESTED review; no open thread
 #   - GitHub says MERGEABLE and CLEAN, and every check and status on the head is green, CI included
 #   - no protected path changed (.github/, .claude/, CODEOWNERS, guard.sh, and the "protected"
 #     prefixes listed in reviewer.json), at most 400 changed lines, at most 3 merges a day
@@ -136,7 +136,8 @@ now=$(g .headRefOid)
 [ "$now" = "$sha" ] || die "PR #$n moved to ${now:0:7} after the review of ${sha:0:7}: review it again"
 
 labels=$(g '.labels[].name')
-for l in hold needs-cedric; do grep -Fxq "$l" <<<"$labels" && die "PR #$n is labelled $l"; done
+for l in hold needs-owner needs-cedric; do   # needs-cedric: the label before 2.3.0
+  grep -Fxq "$l" <<<"$labels" && die "PR #$n is labelled $l"; done
 grep -Fxq ready-to-merge <<<"$labels" || die "PR #$n is not labelled ready-to-merge"
 [ "$(g '[.reviews[] | select(.state == "CHANGES_REQUESTED")] | length')" = 0 ] \
   || die "PR #$n has a review that requests changes"
