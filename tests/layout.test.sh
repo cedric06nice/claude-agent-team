@@ -111,8 +111,11 @@ png_size() {   # png_size FILE → "W H" from the IHDR chunk, or nothing
   local sig
   sig=$(od -An -tx1 -N8 "$1" | tr -d ' \n')
   [ "$sig" = 89504e470d0a1a0a ] || return 1
-  od -An -tu1 -j16 -N8 "$1" | awk '{ print $1*16777216+$2*65536+$3*256+$4, $5*16777216+$6*65536+$7*256+$8 }'
+  od -An -tu1 -j16 -N8 "$1" | tr -s " \n" "  " | awk '{ print $1*16777216+$2*65536+$3*256+$4, $5*16777216+$6*65536+$7*256+$8 }'
 }
+# od pads its output with whitespace-only lines on some platforms; the size must still be one "W H" line.
+printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\002\0\0\0\003\0' >"$probe"
+[ "$(png_size "$probe")" = "512 768" ] && ok || ko "png_size reads a 512x768 header as '$(png_size "$probe")'"
 for p in $plugins; do
   d="$repo/${p#./}"
   m="$d/.claude-plugin/plugin.json"
