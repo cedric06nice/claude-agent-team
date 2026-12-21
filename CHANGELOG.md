@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [2.2.0] - 2026-12-21
+
+### Added
+
+- **tdd-team:** Per-branch simulators, slots
+
 ## [2.1.0] - 2026-12-21
 
 ### Added

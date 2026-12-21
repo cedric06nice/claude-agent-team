@@ -139,6 +139,9 @@ jq '.commands.test_targeted = "swift test --filter '"'"'{tests:|}'"'"'"' .claude
 out=$(run); has "COMMAND: swift test --filter 'MyAppTests/CartTests'" "$out" 'join placeholder, one test'
 printf 'final class Pricing {\n  var c = 9\n}\n' >MyApp/Cart/Pricing.swift
 out=$(run); has "COMMAND: swift test --filter 'MyAppTests/CartTests|MyAppTests/CheckoutTests'" "$out" 'join placeholder, two tests'
+jq '.devices = ["iPhone 16"]' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has "COMMAND: \"$repo/plugins/tdd-team/scripts/device-run\" test_targeted MyAppTests/CartTests MyAppTests/CheckoutTests" "$out" 'with a simulator pool the command goes through device-run'
+jq 'del(.devices)' .claude/paths.json >p && mv p .claude/paths.json
 jq 'del(.commands.test_targeted)' .claude/paths.json >p && mv p .claude/paths.json
 out=$(run); has 'COMMAND: none (commands.test_targeted is not set: run commands.test)' "$out" 'no targeted command configured: say so'
 has 'TESTS: MyAppTests/CartTests MyAppTests/CheckoutTests' "$out" 'tests still listed without a targeted command'

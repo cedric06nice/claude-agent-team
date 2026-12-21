@@ -217,7 +217,7 @@ split "$c" || deny "$SPLIT_ERR: $c"
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run) return 0 ;;
   esac
   return 1
 }
@@ -650,6 +650,11 @@ build_path() {   # build_path VALUE SUFFIX-GLOB
 base_opt() {   # base_opt K : W[K] W[K+1] is "--base <ref>"
   [ "${W[$1]:-}" = --base ] && [ -n "${W[$(($1 + 1))]:-}" ] && safe_ref "${W[$(($1 + 1))]}"
 }
+# needs_device: with a "devices" list in paths.json, simulator tests run only through device-run, which picks
+# this branch's clones and holds a slot; simulator-runner keeps its own targeted xcodebuild runs.
+if [ "$(jq -r '.devices // [] | length' "$cfg" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
+  deny "this project lists simulators under \"devices\": run tests with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
+fi
 case "${W[0]}" in
   test-select)
     case "$role" in
@@ -675,6 +680,43 @@ case "${W[0]}" in
     if [[ ${W[1]} == -* ]] || ! inside "${W[1]}"; then deny "wait-result: the path must be inside the project: ${W[1]}"; fi
     [[ ${W[2]} =~ ^[1-9][0-9]?$ ]] && [ "${W[2]}" -le 60 ] || deny "wait-result: timeout in minutes, 1 to 60: ${W[2]}"
     allow ;;
+  devices)
+    # read-only views for every role; clone, delete and doctor --fix change simulators: not for agents
+    case "${W[1]:-}" in
+      list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"; allow ;;
+      destinations) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' (this branch's devices)"; allow ;;
+      udid) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} != -* ]] || deny "only 'devices udid <base device name>'"; allow ;;
+      *) deny "agents only read the device list: clone, delete and doctor --fix are for you to run" ;;
+    esac ;;
+  device-run)
+    # a paths.json test command on this branch's simulators, inside a machine-wide slot (needs_device)
+    k=1
+    if [ "${W[1]:-}" = --timeout ]; then
+      [[ ${W[2]:-} =~ ^[0-9]{1,3}$ ]] && [ "${W[2]}" -le 120 ] || deny "device-run: --timeout takes minutes, 0 to 120"
+      k=3
+    fi
+    dkey=${W[$k]:-}
+    case "$role" in
+      test-writer|test-reviewer|implementer|refactorer|verifier|committer|version-manager|merge-guard) ;;
+      *) deny "$role does not run tests" ;;
+    esac
+    case "$dkey" in
+      test|coverage)
+        [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
+        [ -n "$(cfgcmd "$dkey")" ] || deny "paths.json has no commands.$dkey"
+        allow ;;
+      test_targeted)
+        case "$role" in test-writer|test-reviewer|implementer|refactorer|verifier) ;; *) deny "$role does not run targeted tests" ;; esac
+        [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run test_targeted needs test ids"
+        for ((j = k + 1; j < ${#W[@]}; j++)); do test_id "${W[$j]}" || deny "device-run: not a test id: ${W[$j]}"; done
+        [ -n "$(cfgcmd test_targeted)" ] || deny "paths.json has no commands.test_targeted"
+        allow ;;
+      suite:*)
+        [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
+        [[ ${dkey#suite:} =~ ^[a-z0-9_-]+$ ]] && [ -n "$(cfgcmd "test_suites:${dkey#suite:}")" ] || deny "device-run: no such suite: ${dkey#suite:}"
+        allow ;;
+      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name>'" ;;
+    esac ;;
   artifact)
     case "${W[1]:-}" in
       list) [ "${#W[@]}" -eq 2 ] || deny "only 'artifact list'"; allow ;;

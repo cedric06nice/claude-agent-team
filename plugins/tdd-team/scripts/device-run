@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# device-run — run a paths.json test command on this unit's simulators, holding a machine-wide slot.
+#
+#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME
+#
+# Reads the command from .claude/paths.json (commands.<key>, or the suite's command) and fills in:
+#   {destinations}   one -destination word per device of the unit (devices destinations: its clones, else the
+#                    base devices in paths.json "devices")
+#   {device:NAME}    the udid of the unit's clone of base device NAME
+#   {tests}          test_targeted only, as in test-select: one word per test, or repeated with text around it
+# Test ids: letters, digits and _ . / - only, never an option or a .. segment.
+# Before running it takes one of N slots in $TDD_DEVICE_SLOTS (default ~/Library/Caches/tdd-team/device-slots
+# on macOS, ${XDG_CACHE_HOME:-~/.cache}/tdd-team/device-slots elsewhere), so parallel units never boot more
+# simulators than the machine holds. N is campaign.max_devices_running in paths.json, else one per 8 GiB of
+# memory (at least 1). A slot whose process is gone is taken over. --timeout is how many minutes to wait for a
+# slot (0 to 120, default 30); the command itself runs as long as it needs.
+# Exit: the command's own, 5 no slot in time (call again), 2 usage or refused, 1 error.
+# Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME" >&2; exit 2; }
+die() { echo "device-run: $*" >&2; exit 1; }
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+
+wait_min=30
+if [ "${1:-}" = --timeout ]; then
+  [ $# -ge 2 ] && [[ $2 =~ ^[0-9]{1,3}$ ]] && [ "$2" -le 120 ] || usage
+  wait_min=$2; shift 2
+fi
+[ $# -ge 1 ] || usage
+key=$1; shift
+ids=()
+case "$key" in
+  test|coverage) [ $# -eq 0 ] || usage ;;
+  test_targeted)
+    [ $# -ge 1 ] || usage
+    for id in "$@"; do
+      [[ $id =~ ^[A-Za-z0-9_./-]+$ ]] && [[ $id != -* ]] && [[ /$id/ != */../* ]] || { echo "device-run: not a test id: $id" >&2; exit 2; }
+    done
+    ids=("$@") ;;
+  suite:*) [ $# -eq 0 ] && [[ ${key#suite:} =~ ^[a-z0-9_-]+$ ]] || usage ;;
+  *) usage ;;
+esac
+command -v jq >/dev/null 2>&1 || die "needs jq"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+cfg="$root/.claude/paths.json"
+[ -f "$cfg" ] || die "no .claude/paths.json"
+
+case "$key" in
+  suite:*) tpl=$(jq -r --arg n "${key#suite:}" '((.commands.test_suites // {}) + (.test_suites // {})) | .[$n] // empty
+             | if type == "object" then .command else . end | strings' "$cfg") ;;
+  *) tpl=$(jq -r --arg k "$key" '.commands[$k] // empty | strings' "$cfg") ;;
+esac
+[ -n "$tpl" ] || { echo "device-run: paths.json has no command for $key" >&2; exit 2; }
+
+# --- fill in the placeholders ----------------------------------------------------------------------------
+if [[ $tpl == *'{destinations}'* ]]; then
+  d=$("$here/devices" destinations) || die "devices destinations failed"
+  d=$(tr '\n' ' ' <<<"$d"); d=${d% }
+  tpl=${tpl//\{destinations\}/$d}
+fi
+dev_re='[{]device:([^}]+)[}]'
+while [[ $tpl =~ $dev_re ]]; do
+  name=${BASH_REMATCH[1]}
+  u=$("$here/devices" udid "$name" 2>/dev/null) || die "no clone of $name for this branch (devices clone)"
+  [[ $u =~ ^[A-F0-9-]+$ ]] || die "odd udid for $name: $u"
+  tpl=${tpl//\{device:$name\}/$u}
+done
+if [ "$key" = test_targeted ]; then
+  # the placeholder sits in one word of the template; rebuild that word per test (or joined with |)
+  case "$tpl" in *'{tests:|}'*) j=$(IFS='|'; echo "${ids[*]}"); tpl=${tpl//\{tests:|\}/$j} ;;
+    *'{tests}'*)
+      pre=${tpl%%\{tests\}*} post=${tpl#*\{tests\}}
+      left=${pre##*[[:space:]]} right=${post%%[[:space:]]*}
+      words=""
+      for id in "${ids[@]}"; do words="$words${words:+ }$left$id$right"; done
+      tpl="${pre%"$left"}$words${post#"$right"}" ;;
+    *) echo "device-run: commands.test_targeted has no {tests} placeholder" >&2; exit 2 ;;
+  esac
+fi
+
+# --- take a slot -----------------------------------------------------------------------------------------
+max=$(jq -r '.campaign.max_devices_running // empty' "$cfg")
+if ! [[ $max =~ ^[1-9][0-9]?$ ]]; then
+  mem=${TDD_MEM_BYTES:-}
+  if [ -z "$mem" ]; then
+    if [ "$(uname)" = Darwin ]; then mem=$(sysctl -n hw.memsize 2>/dev/null)
+    else mem=$(awk '/^MemTotal:/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null); fi
+  fi
+  [[ ${mem:-} =~ ^[0-9]+$ ]] || mem=8589934592
+  max=$((mem / 8589934592)); [ "$max" -ge 1 ] || max=1
+fi
+slots=${TDD_DEVICE_SLOTS:-}
+if [ -z "$slots" ]; then
+  if [ "$(uname)" = Darwin ]; then slots="$HOME/Library/Caches/tdd-team/device-slots"
+  else slots="${XDG_CACHE_HOME:-$HOME/.cache}/tdd-team/device-slots"; fi
+fi
+mkdir -p "$slots" || die "cannot write $slots"
+poll=${TDD_DEVICE_POLL:-15}; [[ $poll =~ ^[1-9][0-9]*$ ]] || poll=15
+
+held=""
+release() { [ -n "$held" ] && rm -rf "$held"; }
+trap release EXIT
+trap 'release; exit 130' INT TERM
+take() {
+  local i d p
+  for ((i = 1; i <= max; i++)); do
+    d="$slots/slot-$i"
+    if mkdir "$d" 2>/dev/null; then echo $$ >"$d/pid"; held=$d; slot=$i; return 0; fi
+    p=$(cat "$d/pid" 2>/dev/null)
+    if [[ ${p:-} =~ ^[0-9]+$ ]] && ! kill -0 "$p" 2>/dev/null; then
+      rm -rf "$d" && mkdir "$d" 2>/dev/null && { echo $$ >"$d/pid"; held=$d; slot=$i; return 0; }
+    fi
+  done
+  return 1
+}
+start=$SECONDS slot=0 said=0
+until take; do
+  if [ $((SECONDS - start)) -ge $((wait_min * 60)) ]; then
+    echo "device-run: all $max simulator slots are busy after ${wait_min}m; call again"; exit 5
+  fi
+  [ $said = 1 ] || { echo "device-run: waiting for a simulator slot (all $max busy)"; said=1; }
+  sleep "$poll"
+done
+echo "device-run: slot $slot of $max: $tpl"
+eval "$tpl"
