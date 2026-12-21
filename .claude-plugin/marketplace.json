@@ -6,7 +6,7 @@
     {
       "name": "tdd-team",
       "source": "./plugins/tdd-team",
-      "description": "Orchestrated TDD agent team: Clean Architecture by feature, separate test and code agents, least-privilege guard hook, derived versioning."
+      "description": "Orchestrated TDD agent team: Clean Architecture by feature, separate test and code agents, least-privilege guard hook, derived versioning, parallel campaigns."
     },
     {
       "name": "reviewer-team",

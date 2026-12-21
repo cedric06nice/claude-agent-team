@@ -141,5 +141,18 @@ done
 a=$(cmp -s "$repo/plugins/tdd-team/.claude-plugin/icon.png" "$repo/plugins/reviewer-team/.claude-plugin/icon.png" && echo same)
 [ -z "$a" ] && ok || ko "both plugins use the same icon"
 
+# --- agent counts in descriptions ---------------------------------------------------------------
+# "<lead> plus N least-privilege agents" (plugin.json) and "using N least-privilege agents" (README)
+# must match the agents folder: every agent file but the main session's.
+for p in tdd-team reviewer-team; do
+  d="$repo/plugins/$p"
+  n=$(( $(find "$d/agents" -name '*.md' | wc -l) - 1 ))
+  said=$(jq -r .description "$d/.claude-plugin/plugin.json" | sed -n 's/.* plus \([0-9][0-9]*\) least-privilege agents.*/\1/p')
+  [ "$said" = "$n" ] && ok || ko "$p plugin.json says ${said:-no} agents, agents/ holds $n besides the lead"
+done
+said=$(sed -n 's/.*tdd-team\*\*:.* using \([0-9][0-9]*\) least-privilege agents.*/\1/p' "$repo/README.md")
+n=$(( $(find "$repo/plugins/tdd-team/agents" -name '*.md' | wc -l) - 1 ))
+[ "$said" = "$n" ] && ok || ko "README says ${said:-no} tdd-team agents, agents/ holds $n besides the orchestrator"
+
 echo "layout: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
