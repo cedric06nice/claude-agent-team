@@ -18,6 +18,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-team:** Stop two sessions sharing a lock
 - **tdd-team:** Close gaps found in live campaigns
 
 ## [2.3.1] - 2026-12-21
