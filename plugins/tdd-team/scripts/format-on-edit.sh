@@ -6,7 +6,9 @@
 input=$(cat)
 file_path=$(jq -r '.tool_input.file_path // empty' <<<"$input" 2>/dev/null)
 [[ -n "$file_path" && -f "$file_path" ]] || exit 0
-root=${CLAUDE_PROJECT_DIR:-$(jq -r '.cwd // empty' <<<"$input")}
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "${BASH_SOURCE[0]%/*}/root-lib.sh"
+root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$(jq -r '.cwd // empty' <<<"$input")")
 
 # Version, release-notes and dependency files are written by the release commit and package tools:
 # reformatting them would turn a one-line version bump into a whole-file diff.

@@ -24,6 +24,8 @@ settings_path_extra() {   # folders of common installers, for sessions started w
 }
 settings_tool() {   # settings_tool NAME : its full path, from "tools" or the PATH
   local p
+  # these leave the Bash sandbox by their bare name (excludedCommands): with a full path they would stay in it
+  case "$1" in xcodebuild|xcrun|muter|swiftlint) type -P "$1" >/dev/null || return 1; echo "$1"; return ;; esac
   p=$(jq -r --arg n "$1" '.tools[$n] // empty' <<<"$cfg_json")
   [ -n "$p" ] || p=$(PATH="$PATH:$(settings_path_extra)" type -P "$1")
   [[ $p == /* ]] && [ -f "$p" ] && [ -x "$p" ] || return 1

@@ -17,7 +17,7 @@ Problems that already existed before this change (in lines the branch did not to
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
-- Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
+- Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it. The same refusal twice ends your run.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
 
 ## Hand back

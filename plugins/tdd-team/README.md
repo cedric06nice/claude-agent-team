@@ -27,6 +27,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tdd-changelog` | version-manager | rewrites `CHANGELOG.md` from git history | none | `CHANGELOG.md` |
 | `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
 | `settings` | you, every agent with Bash | prints the project's settings with their final values on this computer, and lists the ones it cannot resolve (read-only) | none | nothing |
+| `drop-file` | test-writer, implementer, refactorer | deletes one file the agent replaced, only when git can bring it back or an agent created it here | none | deletes that file |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |

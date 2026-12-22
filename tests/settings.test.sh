@@ -79,6 +79,10 @@ has 'nosuchtool-x' "$out" 'check names the missing tool'
 has 'paths.local.json' "$out" 'check says where to set its path'
 has '{typo}' "$out" 'every gap is listed, not only the first'
 
+printf '#!/bin/sh\n' >"$tmp/bin/muter"; chmod +x "$tmp/bin/muter"
+echo '{"stack": "swift", "commands": {"mutation": "{tool:muter} run"}}' | shared
+is 'muter run' "$(get .commands.mutation)" 'a program that must leave the sandbox keeps its bare name'
+
 # --- the local file --------------------------------------------------------------------------------------
 shared <<'J'
 {"stack": "swift", "coverage_min": 75, "coverage_changed_min": 80, "values": {"scheme": "MyApp"}, "devices": ["iPhone 17"],

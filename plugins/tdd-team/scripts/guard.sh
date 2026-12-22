@@ -34,15 +34,44 @@ case "$role" in
 esac
 
 tool=$(jq -r '.tool_name // empty' <<<"$input")
-root=${CLAUDE_PROJECT_DIR:-$(jq -r '.cwd // empty' <<<"$input")}
-root=${root%/}
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "${BASH_SOURCE[0]%/*}/root-lib.sh"
+cwd=$(jq -r '.cwd // empty' <<<"$input")
+root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$cwd")
 cfg="$root/.claude/paths.json"
 
 run_log="${BASH_SOURCE[0]%/*}/run-log.sh"
 # every refusal also goes to the run report; the logger can neither fail nor print, so the decision stands
+# The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
+# that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
 deny() {
-  { "$BASH" "$run_log" refusal "$role" "$*" <<<"$input"; } >/dev/null 2>&1 || true
-  echo "tdd-team guard ($role): $*" >&2; exit 2
+  local rule="line ${BASH_LINENO[0]}" what program said
+  what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input")
+  program=$tool; [ "$tool" != Bash ] || { program=${what#"${what%%[![:space:]]*}"}; program=${program%%[[:space:]]*}; }
+  said="tdd-team guard ($role): $*"
+  if refused_before "$rule" "$program" "$what"; then
+    said="Stopped after a repeated refusal ($role).
+Refused: $what
+Rule: $*
+Fix: do what the rule names, or have the person change the plan, .claude/paths.json or the role. Do not retry or work around it: report BLOCKED with these lines."
+    { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
+    # exit 0 with the JSON answer: only that form also ends the agent. Without the JSON, block as usual.
+    jq -cn --arg r "$said" '{continue: false, stopReason: $r,
+      hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}' && exit 0
+  fi
+  { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
+  echo "$said" >&2; exit 2
+}
+refused_before() {   # refused_before RULE PROGRAM CALL
+  local session id log
+  session=$(jq -r '.session_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+  id=$(jq -r '.agent_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+  [ -n "$session" ] && [ -n "$id" ] || return 1
+  log="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)/tdd-team/runs/$session/events.jsonl"
+  [ -f "$log" ] || return 1
+  jq -Rne --arg role "$role" --arg id "$id" --arg rule "$1" --arg program "$2" --arg what "$3" '
+    any(inputs | fromjson? | select(.event == "refusal" and .role == $role and .rule == $rule and .program == $program);
+      .agent_id == $id or .input == $what[0:300])' "$log" >/dev/null 2>&1
 }
 allow() { exit 0; }
 
@@ -56,7 +85,12 @@ if [ "$tool" = Bash ]; then
     || deny "commands run inside the sandbox: dangerouslyDisableSandbox is not allowed"
 fi
 [ "$role" = campaign ] && deny "the campaign conductor delegates: it runs no commands and writes no files"
-[ -f "$cfg" ] || deny "missing $cfg — copy the template for this stack first"
+if [ ! -f "$cfg" ]; then
+  git -C "$root" rev-parse --git-dir >/dev/null 2>&1 \
+    || deny "$root is not a git repository: start the session inside the repository, not in a folder above it"
+  [ "$root" = "${CLAUDE_PROJECT_DIR%/}" ] || deny "missing $cfg: commit .claude/paths.json on the default branch, so every worktree has it"
+  deny "missing $cfg — copy the template for this stack first"
+fi
 # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
 . "${BASH_SOURCE[0]%/*}/settings-lib.sh"
 settings_load "$root" || deny "$cfg_err"
@@ -174,6 +208,10 @@ if [ "$tool" != Bash ]; then
     *)
       deny "$role may not write files" ;;
   esac
+  # a file that starts here is the agent's own, so drop-file may delete it again
+  if [ "$tool" = Write ] && [ ! -e "$fp" ] && [ -n "$gitdir" ]; then
+    { mkdir -p "$gitdir/tdd-team" && printf '%s\n' "$rel" >>"$gitdir/tdd-team/created"; } 2>/dev/null || true
+  fi
   allow
 fi
 
@@ -221,6 +259,32 @@ c=$(jq -r '.tool_input.command // empty' <<<"$input")
 c=${c#"${c%%[![:space:]]*}"}; c=${c%"${c##*[![:space:]]}"}
 [ -z "$c" ] && deny "empty command"
 SPLIT_ERR=""
+# The plugin's own scripts are called by full path, "${CLAUDE_PLUGIN_ROOT}/scripts/<name>": nothing relies
+# on them being on PATH. The path must be this plugin's scripts folder; the rules below then see the name.
+plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
+plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
+  case "$1" in
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit|settings|drop-file) return 0 ;;
+  esac
+  return 1
+}
+# A script path written without its quotes breaks at the space in "Application Support", and one written with
+# the variable is not a plain word: print the exact command to run instead of a rule about shell syntax.
+requote() {   # requote COMMAND : the same call with the script path quoted, when only its spelling is wrong
+  local s=$1 p rest name
+  for p in "$plugin_root" "${plugin_root// /\\ }" "\"\${CLAUDE_PLUGIN_ROOT}" "\${CLAUDE_PLUGIN_ROOT}" "\"\$CLAUDE_PLUGIN_ROOT" "\$CLAUDE_PLUGIN_ROOT"; do
+    [[ $s == "$p/scripts/"* ]] || continue
+    rest=${s#"$p/scripts/"}; name=${rest%%[!a-z-]*}; rest=${rest#"$name"}
+    if [[ $p == '"'* ]]; then [[ $rest == '"'* ]] || return 1; rest=${rest#\"}; fi
+    plugin_script "$name" && { [ -z "$rest" ] || [[ $rest == ' '* ]]; } && split "\"$plugin_root/scripts/$name\"$rest" || return 1
+    printf '"%s/scripts/%s"%s\n' "$plugin_root" "$name" "$rest"
+    return 0
+  done
+  return 1
+}
+if [[ $c != "\"$plugin_root/"* ]] && [[ $c == *CLAUDE_PLUGIN_ROOT* || $plugin_root == *' '* ]] && fixed=$(requote "$c"); then
+  deny "the plugin's path must be one quoted word. Run exactly: $fixed"
+fi
 if ! split "$c"; then
   [[ $c =~ [{][a-z][a-z0-9_]*(:[A-Za-z0-9_.+-]+)?[}] ]] \
     && deny "${BASH_REMATCH[0]} is a setting, not shell text: run the final command that \"${BASH_SOURCE[0]%/*}/settings\" show prints ($c)"
@@ -228,15 +292,6 @@ if ! split "$c"; then
 fi
 [ ${#W[@]} -gt 0 ] || deny "empty command"
 
-# The plugin's own scripts are called by full path, "${CLAUDE_PLUGIN_ROOT}/scripts/<name>": nothing relies
-# on them being on PATH. The path must be this plugin's scripts folder; the rules below then see the name.
-plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
-plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
-  case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit|settings) return 0 ;;
-  esac
-  return 1
-}
 w0=${W[0]}
 if plugin_script "${w0##*/}"; then
   case "$w0" in
@@ -458,6 +513,12 @@ safe_ref() {   # a plain branch/ref name: no refspec syntax, no option, no reflo
   return 0
 }
 
+case "${W[0]} ${W[1]:-}" in
+  "rm "*|"git rm"|"git clean"|"unlink "*)
+    case "$role" in test-writer|implementer|refactorer)
+      deny "to delete a file you replaced, one at a time: \"$plugin_root/scripts/drop-file\" <path>" ;; esac ;;
+esac
+
 # --- git -----------------------------------------------------------------------
 LOG_FLAGS=(-p -u --patch -s --no-patch --stat --stat=* --shortstat --numstat --name-only --name-status
   --summary --raw --oneline --graph --decorate --decorate=* --no-decorate --abbrev-commit --abbrev=*
@@ -580,13 +641,33 @@ inside() {   # inside PATH : PATH, and every symlink on the way to it, stays in 
   t=$(phys "${d:-/}")
   [ -n "$t" ] && { [ "$t" = "$proot" ] || [[ $t == "$proot/"* ]]; }
 }
+# Two kinds of file outside the project may be read. Xcode keeps a run's results in its own DerivedData when the
+# command names no folder: readable when that folder's info.plist says it was built from this checkout. And
+# output the app saved for this very session: a background run's log, a long result.
+derived() {   # derived PATH : inside a DerivedData folder of this checkout
+  local base="${HOME:-/nonexistent}/Library/Developer/Xcode/DerivedData" name ws
+  [[ $1 == "$base/"?*/* ]] && [[ /$1/ != */../* ]] || return 1
+  name=${1#"$base/"}; name=${name%%/*}
+  ws=$(sed -n '/<key>WorkspacePath<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$base/$name/info.plist" 2>/dev/null)
+  [[ $ws == "$root/"* || $ws == "$proot/"* ]]
+}
+own_output() {   # own_output PATH : one output file of this session
+  local session transcript
+  [[ $1 == /* && /$1/ != */../* ]] || return 1
+  session=$(jq -r '.session_id // empty' <<<"$input")
+  [[ $session =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  [[ $1 =~ /claude(-[0-9]+)?/[^/]+/$session/tasks/[A-Za-z0-9_-]+\.output$ ]] && return 0
+  transcript=$(jq -r '.transcript_path // empty' <<<"$input")
+  [[ $transcript == */"$session.jsonl" ]] && [[ $1 == "${transcript%.jsonl}/tool-results/"* ]] && [[ ${1##*/tool-results/} != */* ]]
+}
+readable() { inside "$1" || derived "$1" || own_output "$1"; }
 search_find() {
   local i=1 n=${#W[@]} a
   while [ "$i" -lt "$n" ] && [ "${W[$i]}" = -P ]; do i=$((i + 1)); done
   while [ "$i" -lt "$n" ]; do   # start paths come before the expression
     a=${W[$i]}
     case "$a" in -*|'('|')'|'!') break ;; esac
-    inside "$a" || deny "find stays inside the project: $a"
+    readable "$a" || deny "find stays inside the project: $a"
     i=$((i + 1))
   done
   while [ "$i" -lt "$n" ]; do
@@ -621,12 +702,12 @@ search_grep() {
     esac
     # the pattern, unless -e gave it, then the paths
     if [ "$pat" = 0 ]; then pat=1; continue; fi
-    inside "$a" || deny "grep stays inside the project: $a"
+    readable "$a" || deny "grep stays inside the project: $a"
   done
   while [ "$i" -lt "$n" ]; do
     a=${W[$i]}; i=$((i + 1))
     if [ "$pat" = 0 ]; then pat=1; continue; fi
-    inside "$a" || deny "grep stays inside the project: $a"
+    readable "$a" || deny "grep stays inside the project: $a"
   done
   [ "$pat" = 1 ] || deny "grep needs a pattern"
   allow
@@ -637,7 +718,7 @@ search_ls() {
     a=${W[$i]}; i=$((i + 1))
     case "$a" in
       -?*) [[ $a == --* || $a == *[!-lahRtrSdpFA1G]* ]] && deny "ls: option not allowed: $a" ;;
-      *) inside "$a" || deny "ls stays inside the project: $a" ;;
+      *) readable "$a" || deny "ls stays inside the project: $a" ;;
     esac
   done
   allow
@@ -652,6 +733,7 @@ case "$role" in
     esac ;;
 esac
 
+derived_bundle() { [[ ${1%/} == *.xcresult ]] && derived "$1"; }
 build_path() {   # build_path VALUE SUFFIX-GLOB
   local rel=${1%/}
   [[ $rel == /* ]] && rel=${rel#"$root/"}
@@ -673,6 +755,22 @@ if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [
   deny "this project lists simulators under \"devices\": run tests with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
 fi
 case "${W[0]}" in
+  drop-file)   # one replaced file, of a kind the role may write; the script checks nothing can be lost
+    case "$role" in
+      test-writer) kinds="test" ;;
+      implementer|refactorer) kinds="src deps" ;;
+      *) deny "$role may not delete files" ;;
+    esac
+    [ "${#W[@]}" -eq 2 ] && [[ ${W[1]} != -* ]] || deny "only 'drop-file <path>', one file per call"
+    f=${W[1]#"$root/"}
+    [[ $f != /* && /$f/ != */../* && /$f/ != */./* ]] && inside "${W[1]}" || deny "drop-file: the path must be inside this checkout: ${W[1]}"
+    [[ $f == .claude/* || $f == .git/* || $f == .github/* || $f == CLAUDE.md ]] && deny "protected path: $f"
+    [ -n "$cur" ] && [ "$cur" != "$def" ] || deny "drop-file works on the work branch only"
+    [ ! -d "$root/$f" ] || deny "drop-file deletes one file, not a folder: $f"
+    [ "$role" = test-writer ] || ! matches "$f" test || deny "tests belong to test-writer: $f"
+    # shellcheck disable=SC2086  # one or two plain words
+    matches "$f" $kinds || deny "$role may delete only files it may write (paths.json → ${kinds// /, }): $f"
+    allow ;;
   settings)   # read-only: the final commands and values on this computer
     [ "${#W[@]}" -eq 2 ] || deny "only 'settings show', 'settings json' or 'settings check'"
     case "${W[1]}" in show|json|check) allow ;; *) deny "only 'settings show', 'settings json' or 'settings check'" ;; esac ;;
@@ -691,13 +789,13 @@ case "${W[0]}" in
     [ "${#W[@]}" -eq $((k + 2)) ] || deny "only 'diff-coverage [--base <ref>] --lcov <file> | --xcresult build/<name>.xcresult'"
     case "${W[$k]}" in
       --lcov) inside "${W[$((k + 1))]}" && [[ ${W[$((k + 1))]} != -* ]] || deny "diff-coverage: the lcov report must be inside the project: ${W[$((k + 1))]}"; allow ;;
-      --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
+      --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || derived_bundle "${W[$((k + 1))]}" || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
       *) deny "diff-coverage: --lcov <file> or --xcresult <bundle>" ;;
     esac ;;
   wait-result)
     case "$role" in verifier|simulator-runner) ;; *) deny "$role does not wait for results" ;; esac
     [ "${#W[@]}" -eq 3 ] || deny "only 'wait-result <path> <timeout-min>'"
-    if [[ ${W[1]} == -* ]] || ! inside "${W[1]}"; then deny "wait-result: the path must be inside the project: ${W[1]}"; fi
+    if [[ ${W[1]} == -* ]] || ! readable "${W[1]}"; then deny "wait-result: the path must be inside the project: ${W[1]}"; fi
     [[ ${W[2]} =~ ^[1-9][0-9]?$ ]] && [ "${W[2]}" -le 60 ] || deny "wait-result: timeout in minutes, 1 to 60: ${W[2]}"
     allow ;;
   devices)
@@ -820,6 +918,7 @@ xcresult_read() {
   done
   [ -n "$p" ] || deny "xcresulttool: --path build/<name>.xcresult is required"
   [ "$sub" != test-details ] || [ -n "$id" ] || deny "xcresulttool: test-details needs --test-id <id>"
+  derived_bundle "$p" && allow
   rel=${p%/}
   [[ $rel == /* ]] && rel=${rel#"$root/"}
   [[ $rel == build/?*.xcresult ]] && [[ /$rel/ != */../* && /$rel/ != */./* ]] \

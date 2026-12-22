@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# drop-file — delete one file an agent replaced, when nothing can be lost.
+#
+#   drop-file PATH     PATH from the top of the checkout
+#
+# Deletes only a plain file inside this checkout that git can bring back (tracked, no uncommitted change) or that
+# an agent of this checkout created (the guard records those in <git dir>/tdd-team/created). The guard decides
+# which role may delete which kind of file. The deletion is left for committer to stage.
+# Exit 0 deleted, 1 refused, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+die() { echo "drop-file: $*" >&2; exit 1; }
+[ $# -eq 1 ] && [ -n "$1" ] && [[ $1 != -* ]] || { echo "usage: drop-file PATH" >&2; exit 2; }
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+gitdir=$(git rev-parse --absolute-git-dir) || die "no git directory"
+rel=${1#"$root/"}
+case "/$rel/" in //*|*/../*|*/./*|*/.git/*) die "the path must be inside this checkout: $1" ;; esac
+cd "$root" || die "cannot enter $root"
+[ ! -L "$rel" ] && [ -f "$rel" ] || die "not a plain file: $rel"
+dir=$(cd "$(dirname "$rel")" && pwd -P)
+[ "$dir/$(basename "$rel")" = "$(pwd -P)/$rel" ] || die "the path goes through a symlink: $rel"
+
+if git ls-files --error-unmatch -- ":(literal)$rel" >/dev/null 2>&1; then
+  git diff --quiet HEAD -- ":(literal)$rel" 2>/dev/null || die "$rel has uncommitted changes: they would be lost"
+elif ! grep -qxF -- "$rel" "$gitdir/tdd-team/created" 2>/dev/null; then
+  die "$rel is not tracked by git and no agent created it here: the person decides"
+fi
+rm -- "$rel" || die "cannot delete $rel"
+# a later file of the same name may be the person's: it must not inherit this record
+if [ -f "$gitdir/tdd-team/created" ]; then
+  { grep -vxF -- "$rel" "$gitdir/tdd-team/created" || true; } >"$gitdir/tdd-team/created.$$" \
+    && mv -f "$gitdir/tdd-team/created.$$" "$gitdir/tdd-team/created"
+fi
+echo "drop-file: deleted $rel"
