@@ -82,6 +82,20 @@ echo "$dead" >"$L"; echo "$dead" >"$L.break"; takes 'a takeover known to be dead
 echo "$dead" >"$L"; echo $$ >"$L.break"; touch -t 202001010000 "$L.break"; leaves 'cleared the takeover of a live session, however slow'; rm -f "$L.break"
 call lock_drop "$L"; gone "$L" 'dropped'
 
+# on Linux a sandbox can have processes of its own: a pid from another one says nothing here, dead or alive
+mkdir -p "$tmp/linux"
+cat >"$tmp/linux/readlink" <<'E2'
+#!/bin/sh
+echo "$SPACE"
+E2
+chmod +x "$tmp/linux/readlink"; PATH="$tmp/linux:$PATH"; export SPACE='pid:[1]'
+takes 'a free lock'; case "$(cat "$L")" in *' pid:[1]') ok ;; *) ko "the lock does not say where its owner runs: $(cat "$L")" ;; esac
+takes 'a dead owner of the same sandbox'
+export SPACE='pid:[2]'; leaves 'took the lock of a session it cannot see'
+echo "$$ pid:[1]" >"$L"; touch -t 202001010000 "$L"; takes 'a pid that is in use here keeps the lock of a dead session of another sandbox'
+echo "$dead" >"$L"; takes 'a lock of 3.0.0 does not say where: its pid counts'
+rm -f "$L"
+
 version=$("$shell" --version | head -1)
 echo "lock tests: $pass passed, $fail failed ($version)"
 [ "$fail" -eq 0 ]
