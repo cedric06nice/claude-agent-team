@@ -114,6 +114,12 @@ wait 2>/dev/null
 # a stale slot (its process is gone) is taken over
 mkdir -p "$TDD_DEVICE_SLOTS/slot-1"; echo 999999 >"$TDD_DEVICE_SLOTS/slot-1/pid"
 out=$(run --timeout 0 test); [ $? -eq 0 ] && ok || ko "stale slot reclaimed: $out"
+# on Linux a sandbox may have processes of its own: a pid from another one does not say that its run is over
+mkdir -p "$tmp/linux"; printf '#!/bin/sh\necho "pid:[2]"\n' >"$tmp/linux/readlink"; chmod +x "$tmp/linux/readlink"
+mkdir -p "$TDD_DEVICE_SLOTS/slot-1"; echo "999999 pid:[1]" >"$TDD_DEVICE_SLOTS/slot-1/pid"
+out=$(PATH="$tmp/linux:$PATH" run --timeout 0 test); [ $? -eq 5 ] && ok || ko "took the slot of a run it cannot see: $out"
+touch -t 202001010000 "$TDD_DEVICE_SLOTS/slot-1/pid"
+out=$(PATH="$tmp/linux:$PATH" run --timeout 0 test); [ $? -eq 0 ] && ok || ko "a run that died in another sandbox keeps its slot: $out"
 # max from RAM when not configured: 8 GiB per running simulator, at least 1
 jq 'del(.campaign)' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"
 out=$(TDD_MEM_BYTES=34359738368 run test); has 'of 4' "$out" '32 GiB → 4 slots'

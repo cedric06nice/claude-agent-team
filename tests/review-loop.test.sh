@@ -58,6 +58,7 @@ while [ $# -gt 0 ]; do
 done
 printf '%s|%s|%s|%s%s\n' "$agent" "$prompt" "$mode" "${REVIEWER_TEAM_LOOP:-}" "" >>"$STUB/claude-calls"
 echo "session output for $prompt"
+[ ! -e "$STUB/slow" ] || sleep 2
 if [ "$agent" = reviewer-team:review-lead ] && [ -e "$STUB/merge-once" ]; then
   rm -f "$STUB/merge-once"
   echo '{"pr":22,"by":"loop"}' >>"$(git rev-parse --absolute-git-dir)/reviewer-team/merges.jsonl"
@@ -131,7 +132,14 @@ fresh; mkdir -p "$work/loop/lock"; echo $$ >"$work/loop/lock/pid"; loop run "$pr
 expect_eq 'live lock: no session' '' "$(sessions)"; has 'live lock: reported' 'another pass is running' "$report"
 fresh; mkdir -p "$work/loop/lock"; echo 999999 >"$work/loop/lock/pid"; loop run "$proj"
 expect_eq 'stale lock: runs' 1 "$(count review-lead)"
-if [ -d "$work/loop/lock" ]; then ko 'lock released after the pass'; else ok; fi
+if [ -e "$work/loop/lock" ]; then ko 'lock released after the pass'; else ok; fi
+fresh; mkdir -p "$work/loop"; echo $$ >"$work/loop/lock"; loop run "$proj"; expect_eq 'live lock file: no session' '' "$(sessions)"
+fresh; mkdir -p "$work/loop"; : >"$work/loop/lock"; loop run "$proj"; expect_eq 'a pass about to write its pid: no session' '' "$(sessions)"
+touch -t 202001010000 "$work/loop/lock"; loop run "$proj"; expect_eq 'a pass that died before it wrote its pid: runs' 1 "$(count review-lead)"
+# two passes at the same moment, where mkdir can succeed for both
+fresh; printf '#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null\nexit 0\n' >"$tmp/bin/mkdir"; chmod +x "$tmp/bin/mkdir"; touch "$STUB/slow"
+loop run "$proj" & loop run "$proj" & wait
+expect_eq 'two passes at once: one runs' 1 "$(count review-lead)"; rm -f "$tmp/bin/mkdir" "$STUB/slow"
 fresh; touch "$STUB/gh-down"; loop run "$proj"; expect_eq 'GitHub down: exit' 1 $?
 expect_eq 'GitHub down: no session' '' "$(sessions)"
 
@@ -178,7 +186,7 @@ addr; pr_ 12 feat/1-x reviewer:changes; pr_ 13 feat/2-x reviewer:changes; touch 
 loop run "$proj"; expect_eq 'dirty after: exit 1' 1 $?
 expect_eq 'dirty after: stops before the next PR' 0 "$(count 'PR #13')"
 expect_eq 'dirty after: left on the PR branch for the owner' pr-12 "$(git -C "$proj" symbolic-ref --short HEAD)"
-if [ -d "$work/loop/lock" ]; then ko 'dirty after: lock released'; else ok; fi
+if [ -e "$work/loop/lock" ]; then ko 'dirty after: lock released'; else ok; fi
 git -C "$proj" checkout -q -- tracked; git -C "$proj" checkout -q main
 
 addr; pr_ 12 feat/1-x reviewer:changes; touch "$STUB/claude-fail"

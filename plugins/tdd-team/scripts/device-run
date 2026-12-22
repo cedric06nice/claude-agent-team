@@ -181,7 +181,7 @@ take() {   # take $need slots at once, or none: taking them one by one could lea
   for d in "$slots"/slot-*; do
     [ -d "$d" ] || continue
     p=$(cat "$d/pid" 2>/dev/null)
-    if pid_gone "$p"; then rm -rf "$d"; continue; fi
+    if lock_dead "$d/pid" "$p"; then rm -rf "$d"; continue; fi
     used=$((used + 1)); theirs="$theirs$(cat "$d/udid" 2>/dev/null) "
   done
   for u in $(booted); do [[ $theirs == *" $u "* ]] || others=$((others + 1)); done
@@ -189,7 +189,7 @@ take() {   # take $need slots at once, or none: taking them one by one could lea
   i=1; for u in $mine; do own[${#own[@]}]=$u; done
   while [ ${#got[@]} -lt "$need" ]; do
     if mkdir "$slots/slot-$i" 2>/dev/null; then
-      echo $$ >"$slots/slot-$i/pid"; echo "${own[${#got[@]}]:-}" >"$slots/slot-$i/udid"
+      lock_me >"$slots/slot-$i/pid";echo "${own[${#got[@]}]:-}" >"$slots/slot-$i/udid"
       held[${#held[@]}]="$slots/slot-$i"; got[${#got[@]}]=$i
     fi
     i=$((i + 1))

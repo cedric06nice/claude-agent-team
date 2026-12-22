@@ -195,6 +195,28 @@ tried_today() { local c; c=$(grep -Fxc "$1" "$counts" 2>/dev/null); echo "${c:-0
 merged_count() { local c; c=$(wc -l <"$work/merges.jsonl" 2>/dev/null | tr -d ' '); echo "${c:-0}"; }
 dirty() { [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; }
 
+# A lock is a file with the pid of its pass, made by the shell: some systems' mkdir can succeed for two passes at once.
+# launchd runs a copy of this one file, so it cannot source a library for this.
+make_lock() { (set -C; echo $$ >"$1") 2>/dev/null; }
+lock_owner() { cat "$1" 2>/dev/null || cat "$1/pid" 2>/dev/null; }   # up to 3.0.0 a lock was a folder
+older() { [ -n "$(find "$1" -prune -mmin +1 2>/dev/null)" ]; }   # over a minute
+lock_busy() {   # no pid: its pass is about to write one, or died before it could
+  local p; p=$(lock_owner "$1")
+  if [ -n "$p" ]; then kill -0 "$p" 2>/dev/null; else [ -e "$1" ] && ! older "$1"; fi
+}
+take_lock() {
+  local p
+  make_lock "$1" && return 0
+  p=$(lock_owner "$1")
+  ! lock_busy "$1" || return 1
+  # one pass at a time removes a dead pass's lock, and only while it is still that one
+  ! older "$1.break" || rm -f "$1.break"
+  make_lock "$1.break" || return 1
+  if [ "$(lock_owner "$1")" = "$p" ] && ! lock_busy "$1"; then rm -rf "$1"; fi
+  rm -f "$1.break"
+  make_lock "$1"
+}
+
 one_repo() {
   local dir=$1 gitdir work lock mode round n before after orig pushed skip rc=0
   dir=$(abs "$dir") || { echo "review-loop: no such directory: $1" >&2; return 1; }
@@ -207,11 +229,10 @@ one_repo() {
   echo "## $(date '+%Y-%m-%d %H:%M') $dir" >>"$report"
   if [ -e "$work/STOP" ]; then say "skipped: kill switch $work/STOP is set"; return 0; fi
   lock="$work/loop/lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    if kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then say "skipped: another pass is running"; return 0; fi
-    rm -rf "$lock"; mkdir "$lock" 2>/dev/null || { say "skipped: cannot take the lock $lock"; return 1; }
+  if ! take_lock "$lock"; then
+    if lock_busy "$lock"; then say "skipped: another pass is running"; return 0; fi
+    say "skipped: cannot take the lock $lock"; return 1
   fi
-  echo $$ >"$lock/pid"
   pass="$work/loop/$(stamp)"; mkdir -p "$pass"
   counts="$work/loop/addressed-$(date +%Y-%m-%d)"
   mode=$(loop_mode) || { say "skipped: cannot read the repository from GitHub"; rm -rf "$lock"; return 1; }
