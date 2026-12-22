@@ -17,14 +17,19 @@ lock_old() { [ -n "$(find "$1" -prune -mmin +1 2>/dev/null)" ]; }
 lock_dead() {   # lock_dead FILE PID : its owner is gone. No pid: it is about to write one, or died before it could
   if [ -n "$2" ]; then pid_gone "$2"; else lock_old "$1"; fi
 }
+lock_left() { lock_dead "$1" "$(lock_owner "$1")"; }   # lock_left FILE : its owner died and left it behind
 lock_try() {   # lock_try FILE : take it now, or 1
   local p
   lock_make "$1" && return 0
   p=$(lock_owner "$1")
   lock_dead "$1" "$p" || return 1
   # only one session at a time removes a dead owner's lock, and only after reading the owner again: by then it may be
-  # the lock of a session that took over first. This lasts milliseconds, so a .break a minute old was left behind.
-  ! lock_old "$1.break" || rm -f "$1.break"
+  # the lock of a session that took over first. A session that died doing so leaves .break behind, and clearing that
+  # takes a turn too: two sessions could otherwise clear it one after the other, the second one a live session's.
+  if lock_left "$1.break" && lock_make "$1.break2"; then
+    ! lock_left "$1.break" || rm -f "$1.break"
+    rm -f "$1.break2"
+  fi
   lock_make "$1.break" || return 1
   if [ "$(lock_owner "$1")" = "$p" ] && lock_dead "$1" "$p"; then rm -rf "$1"; fi
   rm -f "$1.break"

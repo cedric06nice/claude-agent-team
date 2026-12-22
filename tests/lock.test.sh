@@ -57,6 +57,8 @@ contest() {   # contest NAME SESSIONS ROUNDS [PATH-PREFIX] : all at once on $tmp
 contest plain 6 10
 contest mkdir 6 5 "$tmp/bin"
 for r in 1 2 3; do mkdir -p "$tmp/dead$r"; echo "$dead" >"$tmp/dead$r/lock"; contest "dead$r" 6 1 "$tmp/bin"; done
+# a session died during its takeover: the others clear what it left, still one at a time
+for r in 1 2 3; do mkdir -p "$tmp/left$r"; echo "$dead" >"$tmp/left$r/lock"; echo "$dead" >"$tmp/left$r/lock.break"; touch -t 202001010000 "$tmp/left$r/lock.break"; contest "left$r" 6 1 "$tmp/bin"; done
 # a lock of an earlier version is a folder
 mkdir -p "$tmp/folder/lock"; echo "$dead" >"$tmp/folder/lock/pid"; contest folder 4 1 "$tmp/bin"
 
@@ -76,6 +78,8 @@ touch -t 202001010000 "$L"; takes 'an owner that died before writing its name lo
 echo "$dead" >"$L"; : >"$L.break"; leaves 'took over while another session does'
 touch -t 202001010000 "$L.break"; takes 'a takeover that died half way locks everybody out'
 gone "$L.break" 'the takeover is over'
+echo "$dead" >"$L"; echo "$dead" >"$L.break"; takes 'a takeover known to be dead is waited for'
+echo "$dead" >"$L"; echo $$ >"$L.break"; touch -t 202001010000 "$L.break"; leaves 'cleared the takeover of a live session, however slow'; rm -f "$L.break"
 call lock_drop "$L"; gone "$L" 'dropped'
 
 version=$("$shell" --version | head -1)
