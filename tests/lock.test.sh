@@ -2,7 +2,6 @@
 # Tests for plugins/tdd-team/scripts/lock-lib.sh: one holder at a time, a dead holder's lock taken over by one session
 # only, and nobody locked out for good.
 # Usage: tests/lock.test.sh [bash-binary]
-# shellcheck disable=SC2015  # ok||ko checks
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -14,14 +13,24 @@ trap 'rm -rf "$tmp"' EXIT
 pass=0 fail=0
 ok() { pass=$((pass + 1)); }
 ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
-is() { [ "$2" = "$1" ] && ok || ko "$3: want '$1', got '$2'"; }
+is() { if [ "$2" = "$1" ]; then ok; else ko "$3: want '$1', got '$2'"; fi; }
 
 # a mkdir that also succeeds when the folder is there, as some systems' does when two callers are close together; and
 # an mv and rm that are slow to start, so that what they were called for may have changed by then
 mkdir -p "$tmp/bin"
 real() { PATH=/usr/bin:/bin type -P "$1"; }
-printf '#!/bin/sh\n%s "$@" 2>/dev/null\nexit 0\n' "$(real mkdir)" >"$tmp/bin/mkdir"
-for x in mv rm; do printf '#!/bin/sh\nsleep "0.$((($$ %% 3) + 1))"\nexec %s "$@"\n' "$(real $x)" >"$tmp/bin/$x"; done
+cat >"$tmp/bin/mkdir" <<'E2'
+#!/bin/sh
+"$MKDIR" "$@" 2>/dev/null
+exit 0
+E2
+cat >"$tmp/bin/mv" <<'E2'
+#!/bin/sh
+sleep "0.$((($$ % 3) + 1))"
+case "$0" in */mv) exec "$MV" "$@" ;; *) exec "$RM" "$@" ;; esac
+E2
+cp "$tmp/bin/mv" "$tmp/bin/rm"
+MKDIR=$(real mkdir) MV=$(real mv) RM=$(real rm); export MKDIR MV RM
 chmod +x "$tmp/bin/"*
 
 # a session: takes the lock ROUNDS times, and says so when it was not alone or a count was lost
@@ -32,13 +41,13 @@ while [ $i -lt "$ROUNDS" ]; do
   lock_take "$DIR/lock" 60 || { echo "gave up" >>"$DIR/wrong"; exit 1; }
   (set -C; echo $$ >"$DIR/busy") 2>/dev/null || echo "two at once" >>"$DIR/wrong"
   n=$(cat "$DIR/count"); sleep 0.01; echo $((n + 1)) >"$DIR/count"
-  /bin/rm -f "$DIR/busy"
+  "$RM" -f "$DIR/busy"
   lock_drop "$DIR/lock"
   i=$((i + 1))
 done
 E2
 export LIB="$repo/plugins/tdd-team/scripts/lock-lib.sh"
-dead=$("$shell" -c 'echo $$')
+sleep 0 & dead=$!; wait "$dead"
 contest() {   # contest NAME SESSIONS ROUNDS [PATH-PREFIX] : all at once on $tmp/NAME/lock, which may exist already
   local i; export DIR="$tmp/$1" ROUNDS=$3
   mkdir -p "$DIR"; echo 0 >"$DIR/count"; : >"$DIR/wrong"
@@ -51,16 +60,24 @@ for r in 1 2 3; do mkdir -p "$tmp/dead$r"; echo "$dead" >"$tmp/dead$r/lock"; con
 # a lock of an earlier version is a folder
 mkdir -p "$tmp/folder/lock"; echo "$dead" >"$tmp/folder/lock/pid"; contest folder 4 1 "$tmp/bin"
 
-try() { "$shell" -c '. "$LIB"; lock_try "$1"' _ "$1"; }   # the shell ends at once: what it takes is a dead owner's
+cat >"$tmp/call" <<'E2'
+. "$LIB"
+"$@"
+E2
+call() { "$shell" "$tmp/call" "$@"; }   # the shell ends at once: what it takes is a dead owner's
+takes() { if call lock_try "$L"; then ok; else ko "$1"; fi; }
+leaves() { if call lock_try "$L"; then ko "$1"; else ok; fi; }
+gone() { if [ -e "$1" ]; then ko "$2"; else ok; fi; }
 L="$tmp/one"
-echo $$ >"$L"; try "$L" && ko 'took the lock of a live session' || ok; is $$ "$(cat "$L")" 'and left it as it was'
-rm -f "$L"; mkdir "$L"; echo $$ >"$L/pid"; try "$L" && ko 'took a live lock of an earlier version' || ok; rm -rf "$L"
-: >"$L"; try "$L" && ko 'took a lock whose owner is still writing its name' || ok
-touch -t 202001010000 "$L"; try "$L" && ok || ko 'an owner that died before writing its name locks everybody out'
-echo "$dead" >"$L"; : >"$L.break"; try "$L" && ko 'took over while another session does' || ok
-touch -t 202001010000 "$L.break"; try "$L" && ok || ko 'a takeover that died half way locks everybody out'
-[ ! -e "$L.break" ] && ok || ko 'the takeover is over'
-"$shell" -c '. "$LIB"; lock_drop "$1"' _ "$L"; [ ! -e "$L" ] && ok || ko 'dropped'
+echo $$ >"$L"; leaves 'took the lock of a live session'; is $$ "$(cat "$L")" 'and left it as it was'
+rm -f "$L"; mkdir "$L"; echo $$ >"$L/pid"; leaves 'took a live lock of an earlier version'; rm -rf "$L"
+: >"$L"; leaves 'took a lock whose owner is still writing its name'
+touch -t 202001010000 "$L"; takes 'an owner that died before writing its name locks everybody out'
+echo "$dead" >"$L"; : >"$L.break"; leaves 'took over while another session does'
+touch -t 202001010000 "$L.break"; takes 'a takeover that died half way locks everybody out'
+gone "$L.break" 'the takeover is over'
+call lock_drop "$L"; gone "$L" 'dropped'
 
-echo "lock tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
+version=$("$shell" --version | head -1)
+echo "lock tests: $pass passed, $fail failed ($version)"
 [ "$fail" -eq 0 ]
