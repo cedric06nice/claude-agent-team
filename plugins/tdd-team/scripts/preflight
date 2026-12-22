@@ -72,6 +72,8 @@ if [ -n "$(git status --porcelain -- .claude/paths.json)" ] || ! git cat-file -e
 fi
 # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
 . "$here/settings-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "$here/root-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "$here/words-lib.sh"
 settings_load "$root" || { gap "the settings cannot be used: $cfg_err" "correct that value"; finish; }
@@ -81,6 +83,15 @@ if [ $rc = 4 ]; then gap "the sandbox settings lack: $(first "$missing")" "run /
 elif [ $rc = 0 ]; then ok "sandbox settings"
 else note "the sandbox settings could not be compared (tdd-init --check-sandbox: $rc)"; fi
 
+# the units' agents take these names for true
+facts=$("$BASH" "$here/tdd-init" --check-facts 2>/dev/null </dev/null); rc=$?
+if [ $rc = 0 ]; then ok "the names in CLAUDE.md and paths.json"
+elif [ $rc = 4 ]; then while IFS=$'\t' read -r l f; do gap "$l" "$f, and merge it into ${def#origin/}"; done <<<"$facts"
+else note "the names in CLAUDE.md and paths.json could not be checked (tdd-init --check-facts: $rc)"; fi
+
+[ -n "$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*')" ] || gap "there is no vX.Y.Z release tag: a unit's version is counted from the latest one" "tag the last release on ${def#origin/} and push the tag, for example git tag v0.1.0"
+m=$(jq -r '.commands.mutation // empty | strings' <<<"$cfg_json")
+if [[ $m == muter\ * ]] && [ ! -f muter.conf.yml ] && [ ! -f muter.conf.json ]; then gap "mutation testing has no muter.conf.yml" "run muter init once in the main checkout, check it, and commit it (or take \"mutation\" out of paths.json)"; fi
 swift=0; [ "$(jq -r '.stack // empty' <<<"$cfg_json")" != swift ] || swift=1
 specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}
 want=2; [ "$specs" = 0 ] || want=15
@@ -150,7 +161,9 @@ if [ $quick = 0 ] && [ $sims = 1 ]; then
     runs "$k" || continue
     case "${W[0]}" in swiftlint|xcodebuild|xcrun) note "$k was not run: ${W[0]} leaves the sandbox only as a command of its own"; continue ;; esac
     [ $open = 0 ] || { note "$k was not run: its command has a place to fill"; continue; }
-    if o=$(PATH="$PATH:$(settings_path_extra)" "${W[@]}" 2>&1 </dev/null); then ok "$k ran"
+    if o=$(PATH="$PATH:$(settings_path_extra)" "${W[@]}" 2>&1 </dev/null); then
+      if checked_nothing "$o"; then gap "$k looks at no file here, so it would pass on anything" "worktrees are in .claude/worktrees: take .claude out of the tool's exclusions (for SwiftFormat, --exclude in .swiftformat; it skips hidden folders by itself), and merge that into ${def#origin/}"
+      else ok "$k ran"; fi
     else gap "$k fails before any unit has changed anything: $(first "$o")" "make it pass on ${def#origin/} first"; fi
   done
   after=$(git status --porcelain 2>/dev/null)

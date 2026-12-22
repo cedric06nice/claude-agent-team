@@ -20,7 +20,7 @@ Once, before approval, and again whenever the branch changed after one (a fix, a
 1. the full test suite (coverage command if available),
 2. every extra suite in `commands.test_suites` (a name → command map, or `{command, paths}` objects; absent or empty means none), each exactly as spelled, one call each, even when an earlier one failed,
 3. lint / analyzer,
-4. format check if `format_check` exists,
+4. format check if `format_check` exists; output saying it looked at 0 files is a failure, not a pass: report it as `checked no files`,
 5. diff coverage: `"${CLAUDE_PLUGIN_ROOT}/scripts/diff-coverage" --lcov <coverage_file>` when `paths.json` sets `coverage_file`, or `--xcresult <bundle>` with the newest bundle of the coverage run (Swift: `ls -t build/DerivedData/Logs/Test`). Copy its `DIFF_COVERAGE:` and `GATE:` lines and the uncovered lines it lists. `GATE: failed` is a failure: the uncovered changed lines go to test-writer. Exit 1 (no report) → say `DIFF_COVERAGE: not run (<first error line>)`.
 6. mutation testing if `commands.mutation` exists, last and only once everything above passes.
 Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bundle the run wrote that git does not track (`coverage_file`, new bundles under `build/`), so they are cleaned up after the merge. NEXT_INPUT starts with `MODE: full`.

@@ -3,7 +3,7 @@
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2034  # W and SPLIT_ERR are read by the sourcing script
 
-# split CMD → W (array). Single quotes are literal; double quotes may not contain $ ` \.
+# split CMD → W (array). Single quotes are literal; double quotes may not contain $ ` or an escape.
 # Unquoted, only letters, digits, non-ASCII and _ . / : = @ % + , - are allowed (and ~ mid-word, as in HEAD~1).
 split() {
   local s=$1 n=${#1} i=0 ch q="" cur="" have=0
@@ -16,7 +16,10 @@ split() {
     elif [ "$q" = '"' ]; then
       case "$ch" in
         '"') q="" ;;
-        '$'|'`'|\\) SPLIT_ERR="no \$, \` or \\ inside double quotes"; return 1 ;;
+        '$'|'`') SPLIT_ERR="no \$ or \` inside double quotes (single quotes keep them as they are)"; return 1 ;;
+        \\)   # the shell keeps it, except before one of these
+          case "${s:$i:1}" in '$'|'`'|'"'|\\|'') SPLIT_ERR="no \\ before \$, \`, \" or \\ inside double quotes (use single quotes)"; return 1 ;; esac
+          cur="$cur$ch" ;;
         *) cur="$cur$ch" ;;
       esac
     else

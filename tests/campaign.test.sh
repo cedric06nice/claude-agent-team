@@ -41,8 +41,17 @@ printf '1\n2\n3\n' >"$proj/src/shared.ts"
 git -C "$proj" add -A && git -C "$proj" commit -qm init && git -C "$proj" push -q origin HEAD:main 2>/dev/null; git -C "$proj" fetch -q
 git -C "$proj" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 printf '.claude/worktrees/\n' >>"$proj/.git/info/exclude"
-run() { (cd "${CWD:-$proj}" && "$shell" "$S/campaign" "$@" 2>&1); }
-unit() { (cd "$1" && shift && "$shell" "$S/unit" "$@" 2>&1); }
+# every session's commands run in its own sandbox: they write its worktree and the shared git folder, never another
+# worktree, and neither git's settings nor its hooks (real on macOS, not enforced elsewhere)
+gitp=$(cd "$proj/.git" && pwd -P)
+box() {   # box DIR COMMAND...
+  local d; d=$(cd "$1" && pwd -P); shift
+  command -v sandbox-exec >/dev/null 2>&1 || { (cd "$d" && "$@" 2>&1); return; }
+  # the main checkout holds the worktrees: a session there writes everything but them
+  (cd "$d" && TMPDIR=$d sandbox-exec -p "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"$d\") (subpath \"$gitp\") (subpath \"/dev\"))$([ "$d/.git" != "$gitp" ] || printf '(deny file-write* (subpath "%s/.claude/worktrees"))' "$d")(deny file-write* (literal \"$gitp/config\") (subpath \"$gitp/hooks\"))" "$@" 2>&1)
+}
+run() { box "${CWD:-$proj}" "$shell" "$S/campaign" "$@"; }
+unit() { local d=$1; shift; box "$d" "$shell" "$S/unit" "$@"; }
 cdir="$proj/.git/tdd-team/campaigns/c1"
 f() { jq -r --arg u "$1" ".[] | select(.unit == \$u) | .$2 | tostring" "$cdir/units.json"; }
 
@@ -100,7 +109,10 @@ out=$(yes "$w1" u1 3); is 1 $? "another found count: $out"
 out=$(CWD=$w1 run approve c1 u1 --head "$(head "$w1")" --found 2); is 2 $? "an approval holds the words: $out"
 out=$(yes "$w1" u1 2); is 0 $? "approve: $out"; is yes "$(jq -r .words "$cdir/u1/approval.json")" 'the words are kept'
 out=$(CWD=$w1 run may-push); is 0 $? "approved: $out"
+out=$(run may-push c1 u1); is 0 $? "from the conductor's worktree: $out"; has 'feat/12-cart' "$out" 'names the branch'
+out=$(run may-push c1 u2); is 1 $? "not a unit nobody approved: $out"; run may-push c1 >/dev/null; is 2 $? 'campaign and unit, or neither'
 commit "$w1" src/cart/b.ts 1; out=$(CWD=$w1 run may-push); is 1 $? "a new commit voids it: $out"
+out=$(run may-push c1 u1); is 1 $? "seen from the conductor too: $out"
 out=$(CWD=$proj run may-push); is 0 $? "a branch of no unit is not its business: $out"
 run set c1 u1 running >/dev/null; verified "$w1"; CWD=$w1 run ready c1 u1 --head "$(head "$w1")" --found 0 >/dev/null; yes "$w1" u1 0 >/dev/null
 
@@ -129,9 +141,26 @@ out=$(unit "$w4" restack c1 u4); is 1 $? "only once: $out"
 out=$(run clean c1 u2); is 1 $? "u2 is not merged: $out"
 echo wip >"$w1/src/wip.ts"; out=$(run clean c1 u1); is 1 $? "uncommitted work: $out"; [ -f "$w1/src/wip.ts" ] && ok || ko 'and it is still there'; rm "$w1/src/wip.ts"
 commit "$w1" src/cart/late.ts 1; out=$(run clean c1 u1); is 1 $? "a commit that was not merged: $out"; git -C "$w1" reset -q --hard HEAD~1
-out=$(run clean c1 u1); is 3 $? "the app removes its worktree: $out"; has 'archive' "$out" 'says how'
-[ -d "$w1" ] && ok || ko 'the worktree is the app'"'"'s'
-git -C "$proj" worktree remove --force "$w1"; out=$(run clean c1 u1); is 0 $? "clean: $out"
+cw="$proj/.claude/worktrees/lead"; git -C "$proj" worktree add -q --detach "$cw" origin/main   # the conductor's
+printf 'build/\n.tdd-team/\n' >>"$proj/.git/info/exclude"
+mkdir -p "$w1/build/run" "$w1/.tdd-team"; echo x >"$w1/build/run/log"; echo x >"$w1/.tdd-team/pr-body.md"
+(cd "$w1" && "$shell" "$S/artifact" add build/run >/dev/null)
+out=$(CWD=$cw run clean c1 u1); is 3 $? "its own session cleans its worktree: $out"; has 'Clean up campaign unit c1/u1' "$out" 'says what to tell it'
+[ -f "$w1/build/run/log" ] && ok || ko 'nothing touched from outside'
+out=$(unit "$w4" clean c1 u1); is 1 $? "not from another worktree: $out"
+echo wip >"$w1/src/wip.ts"; out=$(unit "$w1" clean c1 u1); is 1 $? "uncommitted work stays: $out"; rm "$w1/src/wip.ts"
+out=$(unit "$w1" clean c1 u1); is 0 $? "unit clean: $out"
+[ ! -e "$w1/build/run" ] && [ ! -e "$w1/.tdd-team" ] && ok || ko 'its recorded files are gone'
+is '' "$(git -C "$w1" branch --show-current)" 'and its branch is free'
+# the app keeps the folder and gives it to its next session
+git -C "$w1" switch -q -c claude/next; mkdir -p "$w1/build/run"; echo theirs >"$w1/build/run/log"; echo theirs >"$w1/src/theirs.ts"
+jq --arg p "$(cd "$w1" && pwd -P)" '. + [{path: ($p + "/build/run"), root: $p, branch: "feat/12-cart", added: "x"}]' "$proj/.git/tdd-team/artifacts.json" >"$tmp/x" && cp "$tmp/x" "$proj/.git/tdd-team/artifacts.json"
+git -C "$proj" worktree add -q "$tmp/mine" feat/12-cart; out=$(CWD=$cw run clean c1 u1); is 1 $? "its branch is open in another worktree: $out"
+git -C "$proj" rev-parse -q --verify refs/heads/feat/12-cart >/dev/null && ok || ko 'and stays'; git -C "$proj" worktree remove --force "$tmp/mine"
+out=$(CWD=$cw run clean c1 u1); is 0 $? "clean: $out"
+hasnt 'config' "$out" 'no complaint about the settings its sandbox keeps from it'
+[ -f "$w1/build/run/log" ] && [ -f "$w1/src/theirs.ts" ] && ok || ko 'the next session keeps its files'
+is 0 "$(jq '[.[] | select(.branch == "feat/12-cart")] | length' "$proj/.git/tdd-team/artifacts.json")" 'no record of its files left'
 is cleaned "$(f u1 state)" 'cleaned'
 git -C "$proj" rev-parse -q --verify refs/heads/feat/12-cart >/dev/null && ko 'the branch stayed' || ok
 git -C "$proj" rev-parse -q --verify refs/heads/feat/15-badge >/dev/null && ok || ko 'another unit lost its branch'

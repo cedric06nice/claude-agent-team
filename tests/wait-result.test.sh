@@ -38,6 +38,14 @@ wait
 [ "$code" -eq 0 ] && ok || ko "bundle: exit $code ($out)"
 [ -f "$tmp/R.xcresult/Info.plist" ] && ok || ko "bundle returned before its Info.plist"
 
+# a background task's own output file is complete once it ends with how the task ended: a test run is silent for long
+# while it compiles, and that is not the end
+mkdir -p "$tmp/tasks"; o="$tmp/tasks/b1.output"; echo compiling >"$o"
+( sleep 4; printf 'tests passed\n\n[exited with code 0]\n' >>"$o" ) &
+"$shell" "$wr" "$o" 1 >/dev/null 2>&1; code=$?; got=$(tail -n 1 "$o"); wait
+[ "$code" -eq 0 ] && [ "$got" = '[exited with code 0]' ] && ok || ko "background task: exit $code, returned at: $got"
+printf 'x\n[killed]\n' >"$o"; "$shell" "$wr" "$o" 1 >/dev/null 2>&1; [ $? -eq 0 ] && ok || ko 'a killed task has ended too'
+
 # timeout: exit 4 and says to call again; the minute line shows while waiting
 mkdir -p "$tmp/never.xcresult"
 start=$SECONDS

@@ -5,10 +5,11 @@
 #   unit start C U                                    take the unit: this worktree goes on its branch
 #   unit status C U                                   status, open questions, answers
 #   unit restack C U                                  its base is merged: move its own commits onto the default branch
+#   unit clean C U                                   it is merged: remove its files here and leave its branch
 #   unit set C U running|waiting|blocked [--step TEXT] [--reason TEXT]     the last two need a reason
 #   unit ask C U --kind K --question TEXT --why TEXT --option KEY=LABEL --option KEY=LABEL... [--recommended KEY]
 #   unit answered C U QID                             print the answer; exit 4 while there is none
-#   unit answer C U QID --words TEXT --source URL [--choice KEY]   record the person's answer, once
+#   unit answer C U QID --words TEXT --source WHERE [--choice KEY]   record the person's answer, once
 #   unit check C U --head SHA                         is that commit finished? sets ready, or blocked with why
 #   unit stopped-here --command X --rule Y --fix Z    for the guard: the unit of this worktree is blocked
 #   unit running-here | ended-here                    for the Stop hook: name the unit still running; it ended without a result
@@ -25,7 +26,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: unit start|status|restack C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source URL [--choice KEY] | check C U --head SHA" >&2; exit 2; }
+usage() { echo "usage: unit start|status|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | check C U --head SHA" >&2; exit 2; }
 die() { echo "unit: $*" >&2; exit 1; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
 text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
@@ -34,7 +35,7 @@ text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
 cmd=$1; shift
 id="" unit="" qid="" state=""
 case "$cmd" in
-  start|restack|status|set|ask|answered|answer|check)
+  start|restack|clean|status|set|ask|answered|answer|check)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2 ;;
   stopped-here|running-here|ended-here) ;;
   *) usage ;;
@@ -53,7 +54,7 @@ while [ $# -gt 0 ]; do
     ask:--question) question=$2 ;; ask:--why) why=$2 ;; ask:--recommended) recommended=$2 ;;
     ask:--option) [[ $2 =~ ^[a-z0-9][a-z0-9-]{0,30}=. ]] || usage; opts[${#opts[@]}]=$2 ;;
     answer:--words) words=$2 ;; answer:--choice) choice=$2 ;;
-    answer:--source) [[ $2 =~ ^https://[^[:space:]]+$ ]] || usage; src=$2 ;;
+    answer:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
     check:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2 ;;
     stopped-here:--command) command=$2 ;; stopped-here:--rule) rule=$2 ;; stopped-here:--fix) fix=$2 ;;
     *) usage ;;
@@ -215,6 +216,15 @@ case "$cmd" in
     if [ -z "$(open_questions)" ]; then status running "$(last_step)" ""; fi
     echo "$unit: $qid answered" ;;
 
+  clean)   # in its own worktree and by its own session, whose sandbox may delete here
+    [ "$here_branch" = "$branch" ] && [ "$gitdir" != "$common" ] || die "$unit is cleaned by its own session, in the worktree on $branch"
+    [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")" = merged ] || die "$unit is not merged: nothing removed"
+    [ -z "$(git status --porcelain)" ] || die "this worktree has uncommitted work: nothing removed"
+    "$BASH" "$here/artifact" clean --branch "$branch" --yes || die "its recorded files are still there"
+    tree=$(git rev-parse --show-toplevel); [ -L "$tree/.tdd-team" ] || rm -rf "${tree:?}/.tdd-team"
+    git switch -q --detach || die "cannot leave $branch"
+    echo "$unit: cleaned here; this session can be archived" ;;
+
   check)
     why=()
     no() { why[${#why[@]}]=$1; }
@@ -231,7 +241,7 @@ case "$cmd" in
     while IFS= read -r k; do
       r=$(jq -r --arg k "$k" '.checks[$k].result // empty' "$ev")
       name=$k; case "$k" in test_suites:*) name="suite ${k#test_suites:}" ;; diff_coverage) name="diff coverage" ;; esac
-      case "$r" in passed) ;; failed) no "$name failed on ${head:0:7}" ;; *) no "$name was not run on ${head:0:7}" ;; esac
+      case "$r" in passed) ;; failed) no "$name failed on ${head:0:7}" ;; empty) no "$name checked no files on ${head:0:7}: the project's configuration leaves this folder out" ;; *) no "$name was not run on ${head:0:7}" ;; esac
     done < <(jq -r '(if .commands.coverage then "coverage" else "test" end),
       (((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects) | keys[] | "test_suites:" + .),
       (if .commands.lint then "lint" else empty end), (if .commands.format_check then "format_check" else empty end),

@@ -97,12 +97,15 @@ fresh; echo '{}' >"$proj/package.json"
 run; expect_code 'typescript detected' 0 $?
 expect_same 'typescript: template copied as is' "$(cat "$tpl/typescript/.claude/paths.json")" "$(paths)"
 
-fresh; mkdir -p "$proj/ColorSort.xcodeproj"
+fresh; mkdir -p "$proj/ColorSort.xcodeproj"; touch "$proj/ColorSort.xcodeproj/project.pbxproj"
 run; expect_code 'swift detected from .xcodeproj' 0 $?
 expect_has 'swift: project name substituted' "$(paths)" '"src": ["ColorSort/*"]'
 expect_has 'swift: scheme substituted' "$(paths)" '-scheme ColorSort '
 expect_has 'swift: pbxproj substituted' "$(paths)" '"version": ["ColorSort.xcodeproj/project.pbxproj"]'
 expect_lacks 'swift: no MyApp left' "$(paths)" 'MyApp'
+expect_has 'swift: CLAUDE.md names the project too' "$(md)" '`ColorSort.xcodeproj/project.pbxproj`'
+expect_lacks 'swift: no MyApp left in CLAUDE.md' "$(md)" 'MyApp'
+expect_lacks 'swift: nothing to correct' "$(cat "$tmp/out")" 'correct '
 
 fresh; touch "$proj/Package.swift"
 run; expect_code 'swift detected from Package.swift' 0 $?
@@ -113,6 +116,44 @@ fresh; mkdir -p "$proj/A.xcodeproj" "$proj/B.xcodeproj"
 run; expect_code 'two xcodeprojs: placeholder kept' 0 $?
 expect_has 'two xcodeprojs: MyApp left for the user' "$(paths)" 'MyApp'
 expect_out 'two xcodeprojs: asks to replace MyApp' 'MyApp'
+
+expect_out 'two xcodeprojs: and in CLAUDE.md' 'CLAUDE.md'
+
+# --- --check-facts: names the files give that are not true here; writes nothing ------------------------------
+facts() { run --check-facts; code=$?; }
+expect_code 'two xcodeprojs: init itself still succeeds' 0 "$(run >/dev/null; echo $?)"
+facts; expect_code 'placeholders left' 4 $code
+expect_out 'placeholders: paths.json' '.claude/paths.json'; expect_out 'placeholders: CLAUDE.md' 'CLAUDE.md'
+expect_out 'placeholders: names the candidates' 'A.xcodeproj, B.xcodeproj'
+
+fresh; mkdir -p "$proj/Tally.xcodeproj"; touch "$proj/Tally.xcodeproj/project.pbxproj"; git -C "$proj" tag v0.2.0
+facts; expect_code 'nothing set up yet: nothing to check' 0 $code
+run >/dev/null; facts; expect_code 'as init writes it: true' 0 $code; expect_same 'and silent' '' "$(cat "$tmp/out")"
+was=$(md)
+edit() { printf '%s\n' "$was" | sed "$1" >"$proj/CLAUDE.md"; facts; }
+edit 's/Tally\.xcodeproj/MyApp.xcodeproj/'; expect_code 'the placeholder in CLAUDE.md' 4 $code
+expect_out 'says where' 'CLAUDE.md line '; expect_out 'and what to write' 'write Tally'
+expect_same 'one mistake, one line' 1 "$(grep -c . "$tmp/out")"
+kept=$(md); run; expect_out 'init says it as well' 'MyApp'; expect_same 'and leaves the text alone' "$kept" "$(md)"
+edit 's/Tally\.xcodeproj/Counter.xcodeproj/'; expect_code 'a project that is not there' 4 $code
+expect_out 'names it' 'Counter.xcodeproj/project.pbxproj'; expect_out 'and the real one' 'Tally.xcodeproj'
+edit 's/^# app$/# <Project name>/'; expect_code 'the title placeholder' 4 $code
+edit 's/v0\.2\.0/v?.?.?/'; expect_code 'the release placeholder, with a release made' 4 $code; expect_out 'names the release' 'v0.2.0'
+edit 's/^## Versioning.*/## Other/; s/Tally\.xcodeproj/Counter.xcodeproj/'; expect_code 'only the versioning section is held to files' 0 $code
+printf '%s\n' "$was" >"$proj/CLAUDE.md"
+sed 's/Tally\.xcodeproj/Old.xcodeproj/' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"
+facts; expect_code 'a version file paths.json names' 4 $code; expect_out 'is named' 'Old.xcodeproj/project.pbxproj'
+
+fresh; mkdir -p "$proj/MyApp.xcodeproj"; touch "$proj/MyApp.xcodeproj/project.pbxproj"
+run >/dev/null; facts; expect_code 'an app really called MyApp' 0 $code
+
+fresh; touch "$proj/pubspec.yaml"; run >/dev/null; facts; expect_code 'flutter: true, and no release yet is no mistake' 0 $code
+rm "$proj/pubspec.yaml"; facts; expect_code 'flutter: its version file is gone' 4 $code; expect_out 'flutter: named' 'pubspec.yaml'
+fresh; echo '{}' >"$proj/package.json"; run >/dev/null; facts; expect_code 'typescript: true' 0 $code
+git -C "$proj" rm -q --cached package.json 2>/dev/null; mkdir "$proj/web"; mv "$proj/package.json" "$proj/web/"
+facts; expect_code 'typescript: moved to a subfolder' 4 $code
+printf '# Mine\n\n## Versioning\nWe bump `the version` → by hand, see `docs/*` → later.\n`MAJOR.MINOR` → from the tag.\n' >"$proj/CLAUDE.md"; sed 's#"package.json"\]#"web/package.json"]#' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"
+facts; expect_code 'words and patterns in a hand-written section are no file names' 0 $code
 
 # --- paths.json is never overwritten without --force ------------------------------
 fresh; touch "$proj/pubspec.yaml"

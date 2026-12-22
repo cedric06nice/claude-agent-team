@@ -7,8 +7,8 @@
 #                    [--needs-device] [--security]
 #   campaign next ID                                 what may start or move now, and what waits for what
 #   campaign ready ID UNIT --head SHA --found N      the unit is finished (unit check) and waits for approval
-#   campaign approve ID UNIT --head SHA --found N --words TEXT --source URL   the person's yes, for that very commit
-#   campaign may-push                                exit 0 when the branch checked out here may be pushed
+#   campaign approve ID UNIT --head SHA --found N --words TEXT --source WHERE   the person's yes, for that very commit
+#   campaign may-push [ID UNIT]                      exit 0 when the branch checked out here, or that unit's, may be pushed
 #   campaign set ID UNIT STATE [--note TEXT] [--pr N]
 #   campaign status|sync|doctor ID
 #   campaign clean ID UNIT                           after its merge: remove what the unit made; exit 3 while the app
@@ -29,10 +29,10 @@ set -u
 export LC_ALL=C
 
 usage() {
-  echo "usage: campaign check | may-push | new|lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
+  echo "usage: campaign check | may-push [ID UNIT] | new|lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
   echo "       | unit ID UNIT (--issue N[,N] | --advisory ID) --branch B --files P[,P] [--after U[,U]] [--stack U] [--needs-device] [--security]" >&2
   echo "       | set ID UNIT STATE [--note TEXT] [--pr N] | ready ID UNIT --head SHA --found N" >&2
-  echo "       | approve ID UNIT --head SHA --found N --words TEXT --source URL" >&2
+  echo "       | approve ID UNIT --head SHA --found N --words TEXT --source WHERE" >&2
   exit 2
 }
 die() { echo "campaign: $*" >&2; exit 1; }
@@ -46,7 +46,8 @@ STATES="planned running approval published merged cleaned failed stopped"
 cmd=$1; shift
 id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app=""
 case "$cmd" in
-  check|may-push) [ $# -eq 0 ] || usage ;;
+  check) [ $# -eq 0 ] || usage ;;
+  may-push) if [ $# -gt 0 ]; then [ $# -eq 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2; fi ;;
   new|lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
   unit|set|ready|approve|clean|take|restacked)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2
@@ -74,7 +75,7 @@ while [ $# -gt 0 ]; do
     ready:--head|approve:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2 ;;
     ready:--found|approve:--found) [[ $2 =~ ^[0-9]{1,3}$ ]] || usage; found=$2 ;;
     approve:--words) [ -n "$2" ] && [ ${#2} -le 4000 ] || usage; words=$2 ;;
-    approve:--source) [[ $2 =~ ^https://[^[:space:]]+$ ]] || usage; src=$2 ;;
+    approve:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
     take:--worktree) tree=$2 ;;
     take:--app-branch) app=$2 ;;
     *) usage ;;
@@ -108,7 +109,7 @@ fi
 
 common=$(git rev-parse --git-common-dir 2>/dev/null) || die "not inside a git repository"
 common=$(cd "$common" && pwd -P)
-if [ "$cmd" = may-push ]; then   # which unit is this branch?
+if [ "$cmd" = may-push ] && [ -z "$id" ]; then   # which unit is this branch?
   branch=$(git symbolic-ref -q --short HEAD) || die "no branch is checked out"
   for f in "$common"/tdd-team/campaigns/*/units.json; do
     [ -f "$f" ] || continue
@@ -161,6 +162,14 @@ default_branch() {
   d=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); d=${d#origin/}
   [ -n "$d" ] || d=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/{sub("refs/heads/", "", $2); print $2; exit}')
   echo "${d:-main}"
+}
+# `git branch -D` also rewrites .git/config, which the app's sandbox forbids, so it warns on every branch. A unit's
+# branch has no settings there (it is pushed without -u). Like git, never a branch some worktree has checked out.
+drop_branch() {   # drop_branch BRANCH COMMIT
+  if git worktree list --porcelain | grep -qxF "branch refs/heads/$1"; then return 1; fi
+  git update-ref -d "refs/heads/$1" "$2" || return 1
+  [ -z "$(git config --local --get-regexp "^branch\\.$1\\." 2>/dev/null)" ] || git config --local --remove-section "branch.$1" 2>/dev/null \
+    || echo "git's settings for $1 stay in .git/config: harmless"
 }
 is_merged() { case "$(field "$1" state)" in merged|cleaned) ;; *) return 1 ;; esac; }
 unseen=""
@@ -221,7 +230,7 @@ case "$cmd" in
       if [ "$s" = running ] && [ -n "$(field "$u" stacked_on)" ] && is_merged "$(field "$u" stack)"; then
         echo "RESTACK $u: $(field "$u" stack) is merged, so tell its session: Restack campaign unit $id/$u"
       fi
-      [ "$s" = merged ] && echo "CLEAN $u: its pull request is merged"
+      [ "$s" = merged ] && echo "CLEAN $u: its pull request is merged, so tell its session: Clean up campaign unit $id/$u"
       [ "$s" = planned ] || continue
       w=$(waits_for "$u" | paste -sd ',' - | sed 's/,/, /g')
       if [ -n "$w" ]; then echo "WAIT $u: $w"
@@ -287,7 +296,8 @@ case "$cmd" in
   may-push)
     [ -z "$(field "$unit" advisory)" ] || die "$unit fixes a security advisory: the person publishes it from the advisory page"
     [ "$(field "$unit" approved)" = true ] || die "$unit has no approval on record: campaign ready, then the person's yes"
-    [ "$(git rev-parse HEAD)" = "$(field "$unit" head)" ] || die "$unit was approved at $(field "$unit" head | cut -c1-7), and HEAD is $(git rev-parse --short HEAD): ask again"
+    branch=$(field "$unit" branch); tip=$(git rev-parse -q --verify "refs/heads/$branch") || die "there is no branch $branch"
+    [ "$tip" = "$(field "$unit" head)" ] || die "$unit was approved at $(field "$unit" head | cut -c1-7), and $branch is at ${tip:0:7}: ask again"
     echo "$unit: ${branch} may be pushed" ;;
 
   sync|doctor)
@@ -304,7 +314,10 @@ case "$cmd" in
     sync_units
     case "$(field "$unit" state)" in merged) ;; cleaned) echo "$unit is cleaned"; exit 0 ;; *) die "$unit is $(field "$unit" state), not merged: nothing removed" ;; esac
     branch=$(field "$unit" branch) tree=$(field "$unit" worktree) app=$(field "$unit" app_branch) merged=$(field "$unit" merged_head)
-    if [ -d "$tree" ]; then
+    # Its folder is the unit's only while it is on the unit's branch. The app keeps the folder of an archived session for
+    # a later one, so afterwards nothing in there is this unit's to judge or to delete.
+    own=0; [ "$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null)" != "$branch" ] || own=1
+    if [ $own = 1 ]; then
       left=$(git -C "$tree" status --porcelain 2>/dev/null) || die "cannot read $tree: nothing removed"
       [ -z "$left" ] || die "$unit has uncommitted work in $tree: nothing removed"
     fi
@@ -313,17 +326,17 @@ case "$cmd" in
     if jq -e --arg b "$branch" 'any(.[]; .unit == $b)' "$common/tdd-team/devices.json" >/dev/null 2>&1; then
       "$BASH" "$here/devices" delete --unit "$branch" || die "$unit's simulators are still there"
     fi
-    if jq -e --arg b "$branch" 'any(.[]; .branch == $b)' "$common/tdd-team/artifacts.json" >/dev/null 2>&1; then
-      "$BASH" "$here/artifact" clean --branch "$branch" --yes || die "$unit's recorded files are still there"
+    if [ $own = 1 ]; then   # the conductor's sandbox cannot delete in another worktree, and need not
+      echo "$unit: tell its session: Clean up campaign unit $id/$unit (or archive the session), then run this again"; exit 3
     fi
-    if [ -d "$tree" ]; then
-      echo "$unit: archive its session in the app, which removes the worktree $tree, then run this again"; exit 3
+    if jq -e --arg b "$branch" 'any(.[]; .branch == $b)' "$common/tdd-team/artifacts.json" >/dev/null 2>&1; then
+      "$BASH" "$here/artifact" forget --branch "$branch" || die "$unit's files are still recorded"
     fi
     git worktree prune 2>/dev/null || true
-    if [ -n "$tip" ]; then git branch -q -D "$branch" || die "cannot delete the branch $branch"; fi
+    if [ -n "$tip" ]; then drop_branch "$branch" "$tip" || die "cannot delete the branch $branch: is it open in another worktree?"; fi
     # the branch the app made for the worktree holds nothing once the unit left it for its own
     if [ -n "$app" ] && [ "$app" != "$branch" ] && git merge-base --is-ancestor "refs/heads/$app" "refs/remotes/origin/$(default_branch)" 2>/dev/null; then
-      git branch -q -D "$app" 2>/dev/null || true
+      drop_branch "$app" "$(git rev-parse "refs/heads/$app")" 2>/dev/null || true
     fi
     for f in "$cdir/$unit"/evidence/*.json; do [ ! -f "$f" ] || rm -f "${common:?}/tdd-team/evidence/${f##*/}"; done
     change '.state = "cleaned"'

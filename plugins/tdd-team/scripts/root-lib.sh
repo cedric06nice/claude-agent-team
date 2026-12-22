@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# root-lib.sh — sourced by the hooks: which checkout a tool call works in.
+# root-lib.sh — sourced by the hooks and preflight: which checkout a tool call works in, and what a check looked at.
 #
 # The app starts a session's hooks with CLAUDE_PROJECT_DIR set to the main checkout even when the session works
 # in a linked worktree; the payload's cwd is the worktree. work_root PROJECT_DIR CWD prints:
@@ -28,4 +28,10 @@ work_root() {
     fi
   fi
   printf '%s\n' "$project"
+}
+# A formatter or linter that found no file to look at still exits 0. Worktrees sit in .claude/worktrees, which many
+# projects exclude, so there such a check would pass on anything. checked_nothing OUTPUT : it says it looked at none.
+# (SwiftFormat, SwiftLint, Biome, dart format, Ruff.)
+checked_nothing() {
+  grep -qE '^(0 files formatted|0/0 files (require formatting|formatted)|Checked 0 files|Formatted no files|No files were processed|No lintable files found)|serious in 0 files|No Python files found' <<<"$1"
 }

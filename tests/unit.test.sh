@@ -68,7 +68,7 @@ for bad in "--option a=x" "--option a=x --option a=y" "--option a=x --option b=y
 done
 L=https://claude.ai/project/x#m1
 out=$(u answer c1 u1 q1 --choice maybe --words ok --source "$L"); is 1 $? "a choice not offered: $out"
-out=$(u answer c1 u1 q1 --choice no --words ok --source here); is 2 $? "the source is a link: $out"
+out=$(u answer c1 u1 q1 --choice no --words ok --source ""); is 2 $? "the source is named: $out"
 out=$(u answer c1 u1 q1 --choice no --words 'no, but show "0" in grey' --source "$L"); is 0 $? "answer: $out"
 is running "$(st state)" 'and the unit goes on'
 out=$(u answered c1 u1 q1); is 0 $? 'answered'
@@ -79,7 +79,8 @@ cp "$q" "$tmp/q1"; jq '.question = "Delete everything?"' "$tmp/q1" >"$q"
 out=$(u answered c1 u1 q1); is 1 $? "the question changed after its answer: $out"; cp "$tmp/q1" "$q"
 for i in 1 2 3 4; do ask --option a=x --option b=y >/dev/null & done; wait
 is 5 "$(find "$d/questions" -name 'q*.json' | wc -l | tr -d ' ')" 'questions asked at once each get a file'
-for i in 2 3 4 5; do u answer c1 u1 q$i --words sure --source "$L" >/dev/null; done
+out=$(u answer c1 u1 q2 --words sure --source "app session 8f2c"); is 0 $? "a session without a link is a source too: $out"
+for i in 3 4 5; do u answer c1 u1 q$i --words sure --source "$L" >/dev/null; done
 is running "$(st state)" 'running again once every question has an answer'
 
 # --- evidence: written by the hooks around the verifier's own commands ------------------------------------------
@@ -108,6 +109,14 @@ for k in coverage lint 'suite e2e' 'diff coverage'; do has "$k" "$out" "lists wh
 out=$(c ready c1 u1 --head 1234567890123456789012345678901234567890 --found 0); is 1 $? "a made-up commit: $out"
 gate 'bun test --coverage'; is passed "$(jq -r .checks.coverage.result "$ev")" 'a pass is recorded for the commit'
 gate 'bun test test/a.test.ts'; is null "$(jq -r .checks.test "$ev")" 'part of a gate is not the gate'
+# a check that looked at no file proves nothing, whatever its exit code
+for x in '0 files formatted, 1 file skipped.' 'SwiftFormat completed in 0s.\n0/0 files require formatting.' 'Checked 0 files in 2ms. No fixes applied.' 'Done linting! Found 0 violations, 0 serious in 0 files.' 'Formatted no files in 0.01 seconds.'; do
+  gate 'biome check' PostToolUse "$(jq -n --arg x "$(printf "$x")" '{stdout: "", stderr: $x}')"; is empty "$(jq -r .checks.lint.result "$ev")" "no file checked: $x"
+done
+out=$(ready); is 1 $? 'not ready on an empty check'; has 'lint checked no files' "$out" 'says so'
+for x in '0/13 files require formatting, 3 files skipped.' 'Checked 10 files in 2ms.' 'Found 0 violations, 0 serious in 13 files.' 'Formatted 10 files (0 changed)'; do
+  gate 'biome check' PostToolUse "$(jq -n --arg x "$x" '{stdout: $x}')"; is passed "$(jq -r .checks.lint.result "$ev")" "files checked: $x"
+done
 gate 'biome check'; gate 'bun run e2e' PostToolUseFailure; gate "$D"
 out=$(ready); is 1 $? 'a failed suite'; has 'suite e2e' "$out" 'names it'
 hasnt() { case "$2" in *"$1"*) ko "$3: has '$1'" ;; *) ok ;; esac; }
@@ -168,6 +177,7 @@ rm "$tmp/transcript.jsonl"; plain Bash command "$U $A" me >/dev/null; is 2 $? 'n
 C="\"$T/campaign\""; hd=$(git -C "$wt" rev-parse HEAD)
 plain Bash command "$C ready c1 u1 --head $hd --found 0" me >/dev/null; is 0 $? 'the unit says it is finished'
 plain Bash command "$C set c1 u1 published --pr 4" me >/dev/null; is 0 $? 'and records its pull request'
+for x in 'git worktree list' 'gh pr view 5 --json state' "$U clean c1 u1"; do out=$(plain Bash command "$x" me); is 0 $? "a unit's session may: $x ($out)"; done
 for x in 'set c1 u1 merged' 'set c1 u2 published --pr 4' 'unit c1 u9 --issue 1 --branch feat/x --files a' 'take c1 u1 --worktree /x' 'clean c1 u1'; do
   plain Bash command "$C $x" me >/dev/null; is 2 $? "a unit may not: campaign $x"
 done
@@ -188,14 +198,16 @@ record '.approved = true'; out=$(pre git-publisher "$P"); is 0 $? "approved: $ou
 record ".head = \"$head\""; out=$(pre git-publisher "$P"); is 2 $? 'approved for another commit'; has 'ask again' "$out" 'says so'
 record '.approved = false | .state = "running"'
 
+out=$(plain Bash command 'git ls-files' nobody-yet); hasnt 'No such file' "$out" 'a refusal says its reason and nothing else'
+out=$(plain Bash command 'python3 x.py' s1); hasnt 'No such file' "$out" 'nor a unit session one'
 # --- the conductor: it leads, and writes no code, pushes nothing, answers nothing itself --------------------------------
 lead() { plain "$1" "$2" "$3" boss "$main"; }
 out=$(lead Bash command "git status"); is 0 $? "before that, any session: $out"
 lead Bash command "$C lead c1" >/dev/null; is 0 $? 'leading a campaign'
-for x in "$C next c1" "$C status c1" "$C unit c1 u9 --issue 1 --branch feat/x --files a" "$C set c1 u1 stopped" "$C clean c1 u1" "$C close c1" "\"$T/preflight\"" "$U status c1 u1" 'git log --oneline -3' 'gh issue view 12 --json title' "\"$T/settings\" show"; do
+for x in "$C next c1" "$C status c1" "$C unit c1 u9 --issue 1 --branch feat/x --files a" "$C set c1 u1 stopped" "$C clean c1 u1" "$C close c1" "\"$T/preflight\"" "$U status c1 u1" 'git log --oneline -3' 'git worktree list' 'gh pr view 5 --json state' 'gh pr list --state all' 'gh issue view 12 --json title' "\"$T/settings\" show"; do
   out=$(lead Bash command "$x"); is 0 $? "the conductor may: $x ($out)"
 done
-for x in 'git commit -m x' 'git push origin main' 'gh pr merge 4' "$C take c1 u1 --worktree /x" "$U set c1 u1 running" 'rm -rf src' "\"$T/device-run\" test"; do
+for x in 'git commit -m x' 'git push origin main' 'gh pr merge 4' 'gh pr edit 4 --title x' 'git worktree remove x' "$U clean c1 u1" "$C take c1 u1 --worktree /x" "$U set c1 u1 running" 'rm -rf src' "\"$T/device-run\" test"; do
   lead Bash command "$x" >/dev/null; is 2 $? "the conductor may not: $x"
 done
 lead Write file_path "$main/src/a.ts" >/dev/null; is 2 $? 'it writes no code'
@@ -204,6 +216,30 @@ lead Write file_path "$tmp/notes.md" >/dev/null; is 0 $? 'its own notes outside 
 rm -f "$tmp/transcript.jsonl"; lead Bash command "$U $A" >/dev/null; is 2 $? 'never an answer of its own'
 person 'no, zero is the floor'; lead Bash command "$U $A" >/dev/null; is 0 $? 'it passes on what the person wrote to it'
 record ".state = \"approval\" | .head = \"$hd\""; person yes; lead Bash command "$Y" >/dev/null; is 0 $? 'and a yes'
+# it publishes too, where the person said yes: its agents push an approved unit's branch, and nothing else
+boss() { rm -rf "${main:?}/.git/tdd-team/runs"; SESSION=boss pre "$1" "$2" "$main"; }   # each refusal the first of its kind
+R="\"$T/tdd-review\" reply" I="\"$T/tdd-issue\" file"
+record '.approved = false | .pr = null | .found = 1'
+for x in 'git push origin feat/12-cart' 'gh pr create --base main --head feat/12-cart --title x --body y'; do boss git-publisher "$x" >/dev/null; is 2 $? "not approved: $x"; done
+boss issue-filer "$I bug" >/dev/null; is 2 $? 'nor a found item'
+boss issue-filer "\"$T/tdd-issue\" list" >/dev/null; is 0 $? 'reading them needs no yes'
+record '.approved = true'
+out=$(boss git-publisher 'git push origin feat/12-cart'); is 0 $? "approved: $out"
+out=$(boss git-publisher 'gh pr create --base main --head feat/12-cart --title x --body y'); is 0 $? "its pull request: $out"
+out=$(boss issue-filer "$I bug"); is 0 $? "its found item: $out"
+for x in 'git push origin main' 'git push origin feat/13-x' 'git push origin feat/99-none' 'git push --force origin feat/12-cart' 'git push origin feat/12-cart:main' 'gh pr create --base main --title x --body y' \
+         'gh pr create --base main --head feat/13-x --title x --body y' 'gh pr create --base main --head=main --title x --body y' 'gh pr create --base main --head feat/12-cart --head feat/13-x --title x --body y' 'gh pr edit 4 --title x' 'gh pr edit --title x' 'gh pr merge 4'; do
+  boss git-publisher "$x" >/dev/null; is 2 $? "never: $x"
+done
+boss review-replier "$R 4 R1-1" >/dev/null; is 2 $? 'a reply on a pull request of no unit'
+record '.pr = 4 | .state = "published"'
+out=$(boss git-publisher 'gh pr edit 4 --title x'); is 0 $? "its own pull request: $out"; out=$(boss review-replier "$R 4 R1-1"); is 0 $? "its reply: $out"
+boss git-publisher 'gh pr edit 5 --title x' >/dev/null; is 2 $? 'not another one'
+boss issue-filer "$I bug" >/dev/null; is 2 $? 'once published, its items are filed'
+record ".head = \"$head\""; out=$(boss git-publisher 'git push origin feat/12-cart'); is 2 $? 'the branch moved after the yes'; has 'ask again' "$out" 'says so'
+record ".head = \"$hd\" | .advisory = \"GHSA-aaaa-bbbb-cccc\""; boss git-publisher 'git push origin feat/12-cart' >/dev/null; is 2 $? 'an advisory is never pushed'
+record '.advisory = null | .state = "approval"'
+SESSION=other pre git-publisher 'git push origin feat/12-cart' "$main" >/dev/null; is 2 $? 'only the session that leads it'
 plain Write file_path "$main/src/a.ts" other "$main" >/dev/null; is 0 $? 'another session in the checkout is left alone'
 lead Bash command "$C close c1" >/dev/null; mv "$rec" "$rec.off"; lead Write file_path "$main/src/a.ts" >/dev/null; is 0 $? 'once the campaign is closed, the session is an ordinary one'; mv "$rec.off" "$rec"
 
@@ -228,7 +264,9 @@ u set c1 u1 running --step GREEN >/dev/null
 stop() { jq -cn --arg d "$wt" '{session_id: "sx", agent_id: "ax", agent_type: "tdd-team:implementer", tool_name: "Bash", tool_input: {command: "npm install left-pad"}, cwd: $d}' \
   | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/guard.sh" 2>&1); }
 stop >/dev/null; is running "$(st state)" 'one refusal is not the end'
-stop >/dev/null; is blocked "$(st state)" 'the same one twice blocks the unit'
+stop >/dev/null; is running "$(st state)" 'nor two sent together'
+for f in "$main"/.git/worktrees/*/tdd-team/runs/sx/events.jsonl; do jq -c '.t -= 60' "$f" >"$tmp/e" && cp "$tmp/e" "$f"; done
+stop >/dev/null; is blocked "$(st state)" 'the same one again, after it was told, blocks the unit'
 has 'npm install left-pad' "$(st reason)" 'with the command'; [ -n "$(st rule)" ] && [ -n "$(st fix)" ] && ok || ko 'the rule and the fix'
 
 echo "unit tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"

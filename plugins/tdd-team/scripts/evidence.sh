@@ -4,7 +4,7 @@
 # An agent's report that the tests pass is a claim. The guard notes each complete gate command the verifier starts
 # (gate_start), with the commit and whether everything was committed; this hook notes how it ended. No agent can
 # write either file. <git common dir>/tdd-team/evidence/<commit>.json: {schema, commit, checks: {<gate>: {result,
-# command, at}}}. A result counts only when the commit was the same, and clean, before and after.
+# command, at}}}; result is passed, failed or empty (it looked at no file). A result counts only when the commit was the same, and clean, before and after.
 # A run that moved to the background has not ended: it counts once wait-result has seen its output file complete,
 # by the exit code on the file's last line. Never blocks and prints nothing. Written for bash 3.2 (macOS /bin/bash).
 set -u
@@ -27,17 +27,19 @@ event=$(jq -r '.hook_event_name // empty' <<<"$input")
 
 started="$gates/$id.json" result=failed
 [ "$event" = PostToolUse ] && result=passed
+said=$(jq -r '.tool_response | if type == "object" then [.stdout, .stderr] else [.] end | map(strings) | join("\n")' <<<"$input")
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input")
 # only the file the session itself keeps for a background task: one inside the project could be anyone's
 wait_re='/wait-result"? +"?([^" ]*/claude(-[0-9]+)?/[^/" ]+/'$(jq -r '.session_id // empty' <<<"$input" | tr -cd 'A-Za-z0-9_-')'/tasks/([A-Za-z0-9_-]+)[.]output)"? '
 if [ "$result" = passed ] && [[ $cmd =~ $wait_re ]]; then
-  started="$gates/bg-${BASH_REMATCH[3]}.json"
+  started="$gates/bg-${BASH_REMATCH[3]}.json" said=$(tail -n 50 "${BASH_REMATCH[1]}")
   case "$(tail -n 1 "${BASH_REMATCH[1]}")" in "[exited with code 0]") ;; "[exited with code "*"]") result=failed ;; *) exit 0 ;; esac
 fi
 [ -n "$id" ] && [ -f "$started" ] || exit 0
 bg=$(jq -r '.tool_response | objects | .backgroundTaskId // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
 if [ -n "$bg" ]; then mv "$started" "$gates/bg-$bg.json"; exit 0; fi
 s=$(cat "$started"); rm -f "$started"
+[ "$result" = passed ] && checked_nothing "$said" && result=empty   # it looked at no file: not a pass
 head=$(jq -r .commit <<<"$s")
 [ "$(jq -r .clean <<<"$s")" = true ] && [ "$(git -C "$root" rev-parse HEAD)" = "$head" ] && [ -z "$(git -C "$root" status --porcelain)" ] || exit 0
 

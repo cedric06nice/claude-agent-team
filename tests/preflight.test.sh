@@ -39,12 +39,16 @@ jq -n --arg m "$main" '{projects: {($m): {hasTrustDialogAccepted: true}}}' >"$HO
 pf() { (cd "${CWD:-$wt}" && "$shell" "$repo/plugins/tdd-team/scripts/preflight" 2>&1); }
 
 refs=$(git -C "$main" for-each-ref)
+out=$(pf); is 3 $? 'no release yet: a gap'; has 'release tag' "$out" 'versions are counted from it'
+git -C "$main" tag v1.0.0; refs=$(git -C "$main" for-each-ref)
 out=$(pf); is 0 $? "everything in order: $out"; has 'PREFLIGHT: passed' "$out" 'says so'
 is "$refs" "$(git -C "$main" for-each-ref)" 'no branch left'; is '' "$(git -C "$wt" status --porcelain)" 'no file left'
 out=$(CWD=$main pf); is 3 $? "not in the main checkout: $out"; has 'worktree' "$out" 'says where'
 
 # several gaps at once, each with a fix; none hides another
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPhone 99"], "commands": {"test": "xcodebuild test {destinations}", "lint": "nosuchtool --strict", "format": "{tool:alsomissing} ."}}' >"$wt/.claude/paths.json"
+sed -i.bak 's/"lint": /"mutation": "muter run --files-to-mutate", "lint": /' "$wt/.claude/paths.json"; rm "$wt/.claude/paths.json.bak"
+has 'muter.conf.yml' "$(pf)" 'mutation testing without its configuration'
 printf 'arguments:\n- platform=iOS Simulator,name=iPhone 5\n' >"$wt/muter.conf.yml"
 echo '{}' >"$HOME/.claude.json"
 out=$(GH_OUT=1 pf); is 3 $? 'gaps: exit 3'
@@ -60,7 +64,14 @@ grep -qE '^(ok|GAP|NOTE) +lint ' <<<"$out" && ok || ko "and of lint: $out"
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "xcodebuild test"}}' >"$wt/.claude/paths.json"
 out=$(pf); has 'test was not run' "$out" 'no device list: the tests are left out, and it says so'; hasnt 'test ran' "$out" 'and not that they ran'
 rm "$HOME/.claude.json"; out=$(pf); has 'NOTE' "$out" 'trust that cannot be read is a note'
-rm "$wt/.claude/paths.json"; out=$(pf); is 3 $? "no paths.json: $out"; has '/tdd-team:init' "$out" 'its fix'
+# a check that passes because it looked at nothing: worktrees sit in .claude, which a project may exclude
+printf '#!/bin/sh\necho "Checked 0 files in 1ms." >&2\n' >"$tmp/bin/emptycheck"; chmod +x "$tmp/bin/emptycheck"; cp "$wt/.claude/paths.json" "$tmp/kept.json"
+echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "bun test", "format_check": "emptycheck ."}}' >"$wt/.claude/paths.json"
+out=$(pf); has 'GAP format_check looks at no file' "$out" 'an empty check is a gap'; has '.claude' "$out" 'and names the likely cause'; hasnt 'ok  format_check' "$out" 'not a pass'
+cp "$tmp/kept.json" "$wt/.claude/paths.json"
+printf '## Versioning\n- **TypeScript / Bun**: `MyApp.xcodeproj/project.pbxproj` → `x`\n' >"$wt/CLAUDE.md"
+out=$(pf); has 'GAP CLAUDE.md line 2' "$out" 'a name in CLAUDE.md that is not true here'
+rm "$wt/CLAUDE.md" "$wt/.claude/paths.json"; out=$(pf); is 3 $? "no paths.json: $out"; has '/tdd-team:init' "$out" 'its fix'
 
 echo "preflight tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

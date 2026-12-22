@@ -44,7 +44,7 @@ if [ -z "$agent" ]; then
     mkdir -p "$gd/tdd-team" && printf '%s %s\n' "$session" "${BASH_REMATCH[2]}" >"$gd/tdd-team/conductor" || exit 2
     agent=conductor
   fi
-  read -r leader leads <"$gd/tdd-team/conductor" 2>/dev/null || leader=""
+  read -r leader leads 2>/dev/null <"$gd/tdd-team/conductor" || leader=""
   if [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ]; then agent=unit-session
   elif [ "$leader" = "$session" ] && [ -f "$common/tdd-team/campaigns/$leads/units.json" ]; then agent=conductor; fi
   [ -n "$agent" ] || exit 0
@@ -66,7 +66,8 @@ cfg="$root/.claude/paths.json"
 run_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 run_log="$run_dir/run-log.sh"
 # every refusal also goes to the run report; the logger can neither fail nor print, so the decision stands
-# The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
+# Calls an agent sends together are one try: it has not read the first refusal when the second comes, so one only
+# counts once it is a few seconds old. The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
 # that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
 deny() {
   local rule="line ${BASH_LINENO[0]}" what program said
@@ -96,8 +97,8 @@ refused_before() {   # refused_before RULE PROGRAM CALL
   [ -n "$session" ] && [ -n "$id" ] || return 1
   log="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)/tdd-team/runs/$session/events.jsonl"
   [ -f "$log" ] || return 1
-  jq -Rne --arg role "$role" --arg id "$id" --arg rule "$1" --arg program "$2" --arg what "$3" '
-    any(inputs | fromjson? | select(.event == "refusal" and .role == $role and .rule == $rule and .program == $program);
+  jq -Rne --argjson now "$(date +%s)" --arg role "$role" --arg id "$id" --arg rule "$1" --arg program "$2" --arg what "$3" '
+    any(inputs | fromjson? | select(.event == "refusal" and (.t // 0) < $now - 2 and .role == $role and .rule == $rule and .program == $program);
       .agent_id == $id or .input == $what[0:300])' "$log" >/dev/null 2>&1
 }
 allow() { exit 0; }
@@ -150,16 +151,24 @@ matches() {
 # physical path of an existing directory, or empty
 phys() { (cd "$1" 2>/dev/null && pwd -P); }
 
-# git-publisher's PR body file: inside the git dir, so it is never committed and no other agent can write it
+# The files an agent hands to a script or to gh are in <worktree>/.tdd-team, each writable by its own role only. Not in
+# the git dir: a linked worktree's is inside the main checkout, where the Claude app lets no session write.
 gitdir=$(in_git rev-parse --absolute-git-dir || true)
-body_file=""
-[ -n "$gitdir" ] && body_file="$gitdir/tdd-team/pr-body.md"
+own="$root/.tdd-team"
+body_file="$own/pr-body.md"
 # review-replier's answer to one review item, posted by tdd-review reply, which then removes it
-reply_file=""
-[ -n "$gitdir" ] && reply_file="$gitdir/tdd-team/reply.md"
+reply_file="$own/reply.md"
 # issue-filer's found item, filed by tdd-issue file, which then removes it
-issue_file=""
-[ -n "$gitdir" ] && issue_file="$gitdir/tdd-team/issue.md"
+issue_file="$own/issue.md"
+allow_own() {   # allow_own FILE : its folder made, and kept out of every commit
+  [ -n "$gitdir" ] && [ ! -L "$own" ] && [ ! -L "$1" ] || deny "write through a symlink: $1"
+  if ! in_git check-ignore -q .tdd-team/x; then
+    local ex; ex="$(git_common "$root")/info/exclude"
+    mkdir -p "${ex%/*}" && printf '/.tdd-team/\n' >>"$ex" || deny "cannot write $ex"
+  fi
+  mkdir -p "$own" || deny "cannot make $own"
+  allow
+}
 
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
@@ -170,16 +179,16 @@ if [ "$tool" != Bash ]; then
   [[ $fp == *$'\n'* ]] && deny "path must not contain newlines"
 
   if [ "$role" = git-publisher ]; then
-    [ -n "$body_file" ] && [ "$fp" = "$body_file" ] && [ ! -L "$fp" ] && allow
+    [ "$fp" != "$body_file" ] || allow_own "$fp"
     deny "git-publisher writes only the PR body file: $body_file"
   fi
   if [ "$role" = review-replier ]; then
-    [ -n "$reply_file" ] && [ "$fp" = "$reply_file" ] && [ ! -L "$fp" ] && allow
+    [ "$fp" != "$reply_file" ] || allow_own "$fp"
     deny "review-replier writes only the reply file: $reply_file"
   fi
   [ "$role" != campaign-planner ] || deny "$role writes no files"
   if [ "$role" = issue-filer ]; then
-    [ -n "$issue_file" ] && [ "$fp" = "$issue_file" ] && [ ! -L "$fp" ] && allow
+    [ "$fp" != "$issue_file" ] || allow_own "$fp"
     deny "issue-filer writes only the issue file: $issue_file"
   fi
 
@@ -194,7 +203,7 @@ if [ "$tool" != Bash ]; then
 
   [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
   rel=${fp#"$root/"}
-  [[ $rel == .claude/* || $rel == .git/* || $rel == .git || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
+  [[ $rel == .claude/* || $rel == .tdd-team/* || $rel == .git/* || $rel == .git || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
 
   # no symlinks: the target itself, or any existing parent, must resolve inside the project unchanged
   [ -L "$fp" ] && deny "write through a symlink: $rel"
@@ -282,6 +291,10 @@ if ! split "$c"; then
   deny "$SPLIT_ERR: $c"
 fi
 [ ${#W[@]} -gt 0 ] || deny "empty command"
+
+# git told to work in the folder it is in already is plain git
+if [ "${W[0]}" = git ] && [ "${W[1]:-}" = -C ] && [ ${#W[@]} -gt 3 ] && [[ ${W[2]} == /* ]] && [ -n "$(phys "$root")" ] \
+   && [ "$(phys "${W[2]}")" = "$(phys "$root")" ] && [ "$(phys "${cwd:-$root}")" = "$(phys "$root")" ]; then W=(git "${W[@]:3}"); fi
 
 w0=${W[0]}
 if plugin_script "${w0##*/}"; then
@@ -642,7 +655,7 @@ git_read() {   # git_read : allow read-only git commands with their flag allowli
 if [ "${W[0]}" = git ]; then
   sub=${W[1]:-}
   [ -n "$sub" ] || deny "git needs a subcommand"
-  [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed"
+  [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed: you are in the worktree already, so write 'git <command> …'"
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
     committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
@@ -658,6 +671,23 @@ gh_cmd() {   # gh_cmd "issue view" … : the first two words after gh
   for want in "$@"; do [ "${W[1]:-} ${W[2]:-}" = "$want" ] && return 0; done
   return 1
 }
+
+# An agent often names the repository it is in. For the reads, that option is left out of the checks when it names
+# origin's own repository on github.com; any other one stays, and no role allows it.
+if gh_cmd "issue view" "issue list" "pr view" "pr list"; then
+  own=$(in_git config --get remote.origin.url | tr '[:upper:]' '[:lower:]')
+  case "$own" in https://github.com/*|git@github.com:*|ssh://git@github.com/*) own=${own#*github.com?}; own=${own%/}; own=${own%.git} ;; *) own="" ;; esac
+  if [ -n "$own" ]; then
+    kept=() i=0
+    while [ $i -lt ${#W[@]} ]; do
+      case "${W[$i]}" in -R|--repo) v=${W[$((i + 1))]:-} n=2 ;; --repo=*) v=${W[$i]#--repo=} n=1 ;; *) v="" n=1 ;; esac
+      v=$(tr '[:upper:]' '[:lower:]' <<<"$v"); v=${v#https://}; v=${v#github.com/}
+      [ -n "$v" ] && [ "$v" = "$own" ] || { kept[${#kept[@]}]=${W[$i]}; n=1; }
+      i=$((i + n))
+    done
+    W=("${kept[@]}")
+  fi
+fi
 
 # --- search -------------------------------------------------------------------
 # Native builds give an agent that has Bash no Glob or Grep tool: it searches with find, grep and ls
@@ -764,6 +794,14 @@ search_ls() {
   done
   allow
 }
+case "$role" in
+  unit-session|conductor)   # what is where, and how a pull request stands: read-only
+    if [ "${W[*]}" = "git worktree list" ]; then allow; fi
+    if gh_cmd "pr view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3
+      [ "$(npos)" -le 1 ] || deny "gh pr view [<number|branch>] only"; allow; fi
+    if gh_cmd "pr list"; then FLAGS=(); VALS=(-H --head -B --base -s --state -L --limit --json -q --jq -t --template); need 3
+      [ "$(npos)" -eq 0 ] || deny "gh pr list takes no positional arguments"; allow; fi ;;
+esac
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
   committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|unit-session|conductor)
@@ -913,7 +951,7 @@ case "${W[0]}" in
     deny "$role may not run 'campaign $sub': the conductor keeps the campaign's record" ;;
   unit)
     case "$role:${W[1]:-}" in
-      unit-session:start|unit-session:restack|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:start|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
       unit-session:answer|conductor:answer)
         since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
@@ -1015,7 +1053,7 @@ xcresult_export() {
   allow
 }
 case "$role" in
-  test-writer|test-reviewer|verifier)
+  test-writer|test-reviewer|implementer|refactorer|verifier)
     [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ] && xcresult_read ;;
   simulator-runner)
     if [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ]; then
@@ -1117,6 +1155,48 @@ if [ "$role" = simulator-runner ]; then
 fi
 
 # --- per-role commands ---------------------------------------------------------
+# In the session that leads a campaign, these three act for its units: the person said yes there. Only for a unit
+# whose approval is on record, at the commit it was given for, and never for the branch this session is on.
+led=""
+case "$role" in git-publisher|review-replier|issue-filer)
+  read -r leader leads 2>/dev/null <"$gitdir/tdd-team/conductor" || leader=""
+  if [ -n "$leader" ] && [ "$leader" = "$(jq -r '.session_id // empty' <<<"$input")" ]; then
+    led="$(git_common "$root")/tdd-team/campaigns/$leads/units.json"; [ -f "$led" ] || led=""
+  fi ;;
+esac
+led_unit() {   # led_unit KEY VALUE : the unit with that branch or pull request, or refused
+  local u why
+  u=$(jq -r --arg k "$1" --arg v "$2" '[.[] | select((.[$k] // empty | tostring) == $v)][0].unit // empty' "$led" 2>/dev/null)
+  [ -n "$u" ] && [ -n "$2" ] || deny "no unit of campaign $leads has the $1 '$2': only an approved unit's branch and pull request"
+  why=$(cd "$root" && "$BASH" "$run_dir/campaign" may-push "$leads" "$u" 2>&1) || deny "${why#campaign: }"
+}
+if [ -n "$led" ]; then
+  if [ "$role" = git-publisher ] && [ "${W[0]} ${W[1]:-}" = "git push" ]; then
+    FLAGS=(-q --quiet -v --verbose --porcelain --dry-run -n); VALS=(); need 2
+    [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push origin <the unit's branch>'"
+    led_unit branch "$(pos 1)"; allow
+  fi
+  if [ "$role" = git-publisher ] && gh_cmd "pr create"; then   # what it may hold is checked further down
+    v=""
+    for ((k = 3; k < ${#W[@]}; k++)); do
+      case "${W[$k]}" in -H|--head) h=${W[$((k + 1))]:-} ;; --head=*) h=${W[$k]#--head=} ;; *) continue ;; esac
+      [ -z "$v" ] || deny "name the head branch once"
+      v=$h
+    done
+    [ -n "$v" ] || deny "name the unit's branch: gh pr create --head <branch>"
+    led_unit branch "$v"
+  fi
+  if [ "$role" = git-publisher ] && gh_cmd "pr edit"; then
+    [[ ${W[3]:-} =~ ^[1-9][0-9]*$ ]] || deny "name the unit's pull request first: gh pr edit <number> …"
+    led_unit pr "${W[3]}"
+  fi
+  [ "$role ${W[0]} ${W[1]:-}" != "review-replier tdd-review reply" ] || led_unit pr "${W[2]:-}"
+  if [ "$role ${W[0]} ${W[1]:-}" = "issue-filer tdd-issue file" ]; then
+    jq -e 'any(.[]; .state == "approval" and .approved == true and (.found // 0) > 0)' "$led" >/dev/null 2>&1 \
+      || deny "no unit of campaign $leads has found items the person approved for filing"
+  fi
+fi
+
 case "$role" in
   requirements-analyst|campaign-planner|conductor)
     # what earlier runs recorded: read-only
@@ -1316,8 +1396,8 @@ case "$role" in
       FLAGS=(-u --set-upstream -q --quiet -v --verbose --porcelain --dry-run -n); need 2
       [ -n "$cur" ] || deny "not on a branch"
       [ "$cur" != "$def" ] || deny "never push from $def"
-      [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push -u origin $cur'"
-      [ "$(pos 1)" = "$cur" ] || deny "push exactly the current branch, no refspecs: 'git push -u origin $cur'"
+      [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push origin $cur'"
+      [ "$(pos 1)" = "$cur" ] || deny "push exactly the current branch, no refspecs: 'git push origin $cur'"
       why=$(cd "$root" && "$BASH" "$run_dir/campaign" may-push 2>&1) || deny "${why#campaign: }"
       allow
     fi
@@ -1340,8 +1420,8 @@ case "$role" in
           --body-file=*) v=${a#--body-file=} ;;
         esac
         if [ -n "$v" ] || [ "$a" = -F ] || [ "$a" = --body-file ]; then
-          [ -n "$body_file" ] && [ "$v" = "$body_file" ] || deny "--body-file must be $body_file"
-          [ -L "$v" ] && deny "body file is a symlink"
+          [ "$v" = "$body_file" ] || deny "--body-file must be $body_file"
+          [ -L "$v" ] || [ -L "$own" ] && deny "body file is a symlink"
         fi
         # base and head must be plain names, base must be the default branch
         case "$a" in

@@ -16,12 +16,15 @@
 #   tdd-init --check-sandbox    write nothing, print nothing on success: exit 4 and list the sandbox entries
 #                               this version of init would add that no settings file has yet (the
 #                               SessionStart nudge runs it so settings made by an older plugin get noticed)
+#   tdd-init --check-facts      write nothing, print nothing on success: exit 4 and one line for each name in
+#                               CLAUDE.md or .claude/paths.json that is not true here (a placeholder of the
+#                               template, a version file that does not exist), as "<what><TAB><what to do>"
 #
 # Also turns on the Bash sandbox for the repository in .claude/settings.local.json (merged,
 # kept out of git). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
 # "changelog" when the repo already keeps a CHANGELOG.md listed under notes), and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
-# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 sandbox settings incomplete (--check-sandbox),
+# Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 something found by --check-sandbox or --check-facts,
 # 5 done except what the Bash sandbox blocked (its own settings file, the simulator list): rerun init outside it.
 # Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
@@ -35,9 +38,9 @@ while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) s
 rerun="! $(printf '%q' "$(cd "$(dirname "$self")" && pwd -P)/$(basename "$self")")"
 for a in "$@"; do rerun="$rerun $(printf '%q' "$a")"; done
 outside=""   # what the sandbox kept init from doing; set → exit 5 with the rerun line
-usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--check-sandbox]"
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--check-sandbox | --check-facts]"
 
-stack="" force=0 release="" check_sb=0 install_mut=0 pin_os=""
+stack="" force=0 release="" check_sb=0 check_facts=0 install_mut=0 pin_os=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack)
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
       shift ;;
     --force) force=1 ;;
     --check-sandbox) check_sb=1 ;;
+    --check-facts) check_facts=1 ;;
     --install-mutation) install_mut=1 ;;
     --os)
       [ $# -ge 2 ] || die "$usage"
@@ -73,8 +77,64 @@ cd "$root" || die "cannot enter $root"
 name=$(basename "$root")
 cfg=.claude/paths.json
 
-# --- stack -------------------------------------------------------------------------
 xcodeprojs() { find . -maxdepth 1 -name '*.xcodeproj' -type d | sed 's#^\./##; s#\.xcodeproj$##' | sort; }
+
+# --- facts: what CLAUDE.md and paths.json name, held against the repository ----------------
+# The agents take these for true, so a name left from the template sends them to a file that is not there. Only
+# reported: the text is the person's. A path counts only where a version file is named (paths.json "version", and
+# before an arrow in CLAUDE.md's Versioning section): prose may mention files that are not here.
+facts() {
+  local projs last at use f
+  projs=$(xcodeprojs)
+  case "$projs" in
+    "") use="write this project's own name" ;;
+    *$'\n'*) use="write the right one of $(sed 's/$/.xcodeproj/' <<<"$projs" | paste -sd ',' - | sed 's/,/, /g')" ;;
+    *) use="write $projs" ;;
+  esac
+  last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+  if [ -f "$cfg" ]; then
+    [ -e MyApp ] || [ -e MyApp.xcodeproj ] || ! grep -qE '(^|[^A-Za-z0-9_])MyApp' "$cfg" \
+      || printf '%s\t%s\n' "$cfg still has the template's name MyApp" "$use in its place, in every folder, scheme and file"
+    while IFS= read -r f; do
+      case "$f" in ''|*[*?[{]*|MyApp*) continue ;; esac
+      [ -e "$f" ] || printf '%s\t%s\n' "$cfg names the version file $f, which is not in this repository" "$(instead "$f" "$projs")"
+    done < <(jq -r '(.version // []) | if type == "array" then .[] else . end | strings' "$cfg" 2>/dev/null)
+  fi
+  [ -f CLAUDE.md ] || return 0
+  while IFS=$'\t' read -r at f; do
+    case "$f" in
+      MyApp) [ -e MyApp ] || [ -e MyApp.xcodeproj ] || printf '%s\t%s\n' "CLAUDE.md line $at still has the template's name MyApp" "$use in its place" ;;
+      '<Project name>') printf '%s\t%s\n' "CLAUDE.md line $at still has the template's title" "write the project's name" ;;
+      'v?.?.?') [ -z "$last" ] || printf '%s\t%s\n' "CLAUDE.md line $at still has the template's release v?.?.?" "write the last release, $last" ;;
+      *) [ -e "$f" ] || printf '%s\t%s\n' "CLAUDE.md line $at names the version file $f, which is not in this repository" "$(instead "$f" "$projs")" ;;
+    esac
+  done < <(awk '
+    /^# <Project name>[[:space:]]*$/ { print NR "\t<Project name>" }
+    index($0, "`v?.?.?`") { print NR "\tv?.?.?" }
+    /(^|[^A-Za-z0-9_])MyApp/ { print NR "\tMyApp"; next }
+    /^## / { on = ($0 ~ /^## Versioning/) }
+    on && (a = index($0, "→")) {
+      s = substr($0, 1, a - 1)
+      if (split(s, part, "`") >= 3 && part[2] ~ /[.][a-z][a-z0-9]+$/ && part[2] !~ /[][ *?<>{}$~]/ && part[2] !~ /^\//) print NR "\t" part[2]
+    }' CLAUDE.md)
+}
+instead() {   # instead PATH PROJECTS : what to write for a version file that is not here
+  local real
+  case "$1" in
+    *.xcodeproj/*) [ -z "$2" ] || [[ $2 == *$'\n'* ]] || { echo "write $2.xcodeproj/${1#*.xcodeproj/}"; return; } ;;
+    *) real=$(git ls-files -- "${1##*/}" "*/${1##*/}" 2>/dev/null | head -n 2)
+      [ -z "$real" ] || [[ $real == *$'\n'* ]] || [ ! -e "$real" ] || { echo "write $real"; return; } ;;
+  esac
+  echo "write the file that holds the version"
+}
+if [ "$check_facts" = 1 ]; then
+  f=$(facts)
+  [ -n "$f" ] || exit 0
+  printf '%s\n' "$f"
+  exit 4
+fi
+
+# --- stack -------------------------------------------------------------------------
 if [ -z "$stack" ] && [ -f "$cfg" ]; then   # a rerun keeps the stack the repo already chose
   stack=$(sed -n 's/.*"stack"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$cfg" | head -n 1)
   case "$stack" in swift|flutter|typescript) ;; *) stack="" ;; esac
@@ -215,10 +275,11 @@ if [ "$release" = ci ]; then   # the template as init writes it for CI releases
   set_release "$wtmp" ci || die "the $stack template has no stack line"
   want=$(cat "$wtmp"); rm -f "$wtmp"
 fi
+projs=""
 if [ "$stack" = swift ]; then
   projs=$(xcodeprojs)
   case "$projs" in
-    ""|*$'\n'*) say "replace MyApp in $cfg with your app's folder, scheme and .xcodeproj names" ;;
+    ""|*$'\n'*) projs="" ;;   # which one is the app's is not init's to guess: facts asks, at the end
     *) want=${want//MyApp/$projs} ;;
   esac
 fi
@@ -426,13 +487,14 @@ tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
 
 # The template, made for this repo: its name, its stack's versioning line, its last release.
 render() {
-  awk -v name="$name" -v mine="- **$mine**" -v tag="$tag" '
+  awk -v name="$name" -v mine="- **$mine**" -v tag="$tag" -v app="${projs:-MyApp}" '
     /^<!-- Copy to the repository root/ { skip_blank = 1; next }
     skip_blank && /^$/ { skip_blank = 0; next }
     { skip_blank = 0 }
     /^<!-- Keep only your stack -->$/ { next }
     /^- \*\*(Flutter|Swift \/ Xcode|TypeScript \/ Bun)\*\*/ && index($0, mine) != 1 { next }
     /^# <Project name>$/ { print "# " name; next }
+    { gsub(/MyApp/, app) }
     tag != "" { gsub(/`v\?\.\?\.\?`/, "`" tag "`") }
     { print }
   ' "$tpl/CLAUDE.md"
@@ -547,6 +609,9 @@ else
   say "releases: each branch carries its 🔖 release commit; for releases made by CI after the merge, rerun with --release ci"
 fi
 
+while IFS=$'\t' read -r what fix; do
+  [ -z "$what" ] || say "correct: $what. $fix"
+done < <(facts)
 say "next: check $cfg (folders, commands, coverage_min) and fill in CLAUDE.md's Stack and Release notes"
 if [ -n "$outside" ]; then
   # a sandboxed command can write neither Claude Code's settings files nor reach CoreSimulatorService;

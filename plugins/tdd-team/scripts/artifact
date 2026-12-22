@@ -6,6 +6,7 @@
 #   artifact clean [--branch B] [--yes]
 #                                     for each branch whose pull request is MERGED (gh pr view), list what
 #                                     would go and the space freed; with --yes remove it and drop the entries
+#   artifact forget --branch B        drop the records of a branch and remove nothing: its work tree is someone else's now
 #
 # The manifest is <git common dir>/tdd-team/artifacts.json, shared by every work tree of the repository:
 # [{"path": <physical path>, "root": <work tree>, "branch": <branch>, "added": <UTC time>}], plus
@@ -18,7 +19,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: artifact add PATH... | list [--branch B] | clean [--branch B] [--yes]" >&2; exit 2; }
+usage() { echo "usage: artifact add PATH... | list [--branch B] | forget --branch B | clean [--branch B] [--yes]" >&2; exit 2; }
 die() { echo "artifact: $*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "needs jq"
 
@@ -27,14 +28,15 @@ cmd=$1; shift
 branch="" yes=0
 case "$cmd" in
   add) [ $# -ge 1 ] || usage ;;
-  list|clean)
+  list|clean|forget)
     while [ $# -gt 0 ]; do
       case "$1" in
         --branch) [ $# -ge 2 ] && [ -n "$2" ] && [ -z "$branch" ] || usage; branch=$2; shift 2 ;;
         --yes) [ "$cmd" = clean ] && [ $yes = 0 ] || usage; yes=1; shift ;;
         *) usage ;;
       esac
-    done ;;
+    done
+    [ "$cmd" != forget ] || [ -n "$branch" ] || usage ;;
   *) usage ;;
 esac
 
@@ -107,6 +109,8 @@ case "$cmd" in
     n=$(jq --arg b "$branch" '[.[] | select($b == "" or .branch == $b)] | length' "$manifest")
     [ "$n" -gt 0 ] || echo "nothing recorded${branch:+ for $branch}"
     exit 0 ;;
+
+  forget) save 'map(select(.branch != $b))' --arg b "$branch"; exit 0 ;;
 esac
 
 # clean

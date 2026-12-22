@@ -44,11 +44,20 @@ mkdir -p "$proj/test"
 ln -s ../src "$proj/test/link"
 ln -s ../src/a.ts "$proj/test/evil.test.ts"
 gitdir=$(git -C "$proj" rev-parse --absolute-git-dir)
-body="$gitdir/tdd-team/pr-body.md"
+body="$proj/.tdd-team/pr-body.md"
 
 # --- harness -------------------------------------------------------------------
+quoted() {   # quoted COMMAND : a plugin script's path as one quoted word, where the path has a space
+  local p rest
+  case "$1" in
+    "$repo/plugins/"*" "*|"$repo/plugins/"*) [[ $repo == *' '* ]] || { printf '%s' "$1"; return; }
+      p=${1#"$repo"}; rest=${p#"${p%%[ ]*}"}; printf '"%s%s"%s' "$repo" "${p%%[ ]*}" "$rest" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 run() {   # run AGENT TOOL ARG [CWD] → guard exit code
   local agent=$1 tool=$2 arg=$3 cwd=${4:-$proj} payload
+  arg=$(quoted "$arg")
   case "$tool" in
     Bash) payload=$(jq -cn --arg a "$agent" --arg c "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}') ;;
     Read) payload=$(jq -cn --arg a "$agent" --arg p "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:"Read",tool_input:{file_path:$p},cwd:$d}') ;;
@@ -91,6 +100,7 @@ deny_write code-reviewer    src/a.ts
 # --- the Bash sandbox: tdd-team agents never ask to leave it ------------------------
 sandbox() {   # sandbox allow|deny AGENT FLAG COMMAND : FLAG is the JSON value of dangerouslyDisableSandbox
   local want=$1 agent=$2 flag=$3 c=$4 payload code expect=2
+  c=$(quoted "$c")
   payload=$(jq -cn --arg a "$agent" --arg c "$c" --arg d "$proj" --argjson f "$flag" \
     '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c,dangerouslyDisableSandbox:$f},cwd:$d}')
   (cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" <<<"$payload" 2>/dev/null); code=$?
@@ -114,7 +124,7 @@ for c in 'git status; rm -rf x' 'git status && rm x' 'git status || rm x' 'git l
          'git log > out' 'git log >> out' 'git log < in' 'git log $(id)' 'git log `id`' \
          'git log $HOME' 'git log ${IFS}x' 'git log *' 'git log src/?.ts' 'git log [ab]' \
          'git log ~' 'git log {a,b}' 'git status #x' 'git log "$(id)"' 'git log "`id`"' \
-         'git log "a\b"' 'git log a\ b' 'git log "unterminated' "git log 'unterminated" \
+         'git log "a\\b"' 'git log a\ b' 'git log "unterminated' "git log 'unterminated" \
          'FOO=1 git status' 'git status &' '(git status)' 'git log =x' \
          'git -c core.pager=touch status' 'git -C /tmp status' 'git --git-dir=/tmp/x status' \
          'git --exec-path=/tmp status' 'git -p log' 'git --work-tree=/ status' ''; do
@@ -190,6 +200,12 @@ allow $r 'gh issue list --state open --limit 20'
 deny  $r 'gh issue view 42 --web'
 deny  $r 'gh issue view 42 -R other/repo'
 deny  $r 'gh issue view 42 --repo other/repo'
+# naming the project's own repository changes nothing; reads only
+git -C "$proj" remote set-url origin https://github.com/acme/app.git
+for c in 'gh issue view 42 --repo acme/app' 'gh issue view 42 -R acme/app --comments' 'gh issue view --repo=github.com/acme/app 42' 'gh issue view 42 --repo https://github.com/Acme/App'; do allow $r "$c"; done
+for c in 'gh issue view 42 --repo acme/other' 'gh issue view 42 -R acme/app -R other/repo' 'gh issue view 42 --repo' 'gh issue view 42 --repo acme/app --web' 'gh issue view 42 --repo evil.com/acme/app' 'gh issue close 42 --repo acme/app'; do deny $r "$c"; done
+git -C "$proj" remote set-url origin git@github.com:acme/app.git; allow $r 'gh issue view 42 --repo acme/app'
+git -C "$proj" remote set-url origin "$tmp/origin.git"
 deny  $r 'gh issue close 42'
 deny  $r 'gh issue comment 42 --body x'
 deny  $r 'gh api repos/x/y'
@@ -444,7 +460,12 @@ for c in 'git push origin HEAD:refs/heads/main' 'git push origin HEAD:main' 'git
          'gh api repos/x/y/pulls/1/merge' 'gh repo delete' 'gh repo view --web'; do
   deny $p "$c"
 done
+deny_write $p "$gitdir/tdd-team/pr-body.md"   # in a linked worktree the app refuses it: it is in the main checkout
 allow_write $p "$body"
+if [ -d "$proj/.tdd-team" ] && [ -z "$(: >"$body"; git -C "$proj" status --porcelain -- .tdd-team)" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo 'FAIL  the folder for its file is there, and git ignores it'; fi
+rm -f "$body"
+deny_write implementer "$body"
+mv "$proj/.tdd-team" "$proj/.kept"; ln -s "$proj/src" "$proj/.tdd-team"; deny_write $p "$body"; rm "$proj/.tdd-team"; mv "$proj/.kept" "$proj/.tdd-team"
 deny_write  $p "$gitdir/tdd-team/other.md"
 deny_write  $p "$gitdir/hooks/pre-push"
 deny_write  $p "$gitdir/config"
@@ -552,7 +573,7 @@ if [ "$code" -eq 2 ] && [ ! -s "$tmp/guard-out" ] && [ "$(wc -l <"$tmp/guard-err
 else fail=$((fail + 1)); echo "FAIL  an unwritable log keeps the refusal and its one-line message (exit $code): $(cat "$tmp/guard-out" "$tmp/guard-err")"; fi
 
 # --- review-reader / review-replier (Address review on PR #N) -------------------------
-reply="$gitdir/tdd-team/reply.md"
+reply="$proj/.tdd-team/reply.md"
 for a in review-reader review-replier; do
   allow $a 'git status'
   allow $a 'git log --oneline -3'
@@ -583,16 +604,16 @@ deny  review-replier "$T/tdd-review reply 12"
 deny  review-replier "$T/tdd-review read 12"
 allow_write review-replier "$reply"
 check allow review-replier Edit "$reply"
-deny_write review-replier "$gitdir/tdd-team/reply.md.bak"
-deny_write review-replier "$gitdir/tdd-team/../tdd-team/reply.md"
+deny_write review-replier "$proj/.tdd-team/reply.md.bak"
+deny_write review-replier "$proj/.tdd-team/../.tdd-team/reply.md"
 deny_write review-replier "$proj/reply.md"
-mkdir -p "$gitdir/tdd-team" && ln -s "$proj/src/a.ts" "$gitdir/tdd-team/reply.md"
+mkdir -p "$proj/.tdd-team" && ln -s "$proj/src/a.ts" "$proj/.tdd-team/reply.md"
 deny_write review-replier "$reply"
-rm -f "$gitdir/tdd-team/reply.md"
+rm -f "$proj/.tdd-team/reply.md"
 for a in implementer test-writer git-publisher committer; do deny_write $a "$reply"; deny $a "$T/tdd-review reply 12 R1-1"; deny $a "$T/tdd-review read 12"; done
 
 # --- issue-filer (found items) and the analyst's read of them -------------------------
-issuef="$gitdir/tdd-team/issue.md"
+issuef="$proj/.tdd-team/issue.md"
 f=issue-filer
 allow $f "$T/tdd-issue list"
 allow $f "$T/tdd-issue file bug"
@@ -619,13 +640,13 @@ deny  $f 'git commit -m x'
 deny  $f "$T/tdd-review reply 12 R1-1"
 allow_write $f "$issuef"
 check allow $f Edit "$issuef"
-deny_write $f "$gitdir/tdd-team/issue.md.bak"
-deny_write $f "$gitdir/tdd-team/../tdd-team/issue.md"
+deny_write $f "$proj/.tdd-team/issue.md.bak"
+deny_write $f "$proj/.tdd-team/../.tdd-team/issue.md"
 deny_write $f "$proj/issue.md"
 deny_write $f "$proj/src/a.ts"
 deny_write $f "$body"
 deny_write $f "$reply"
-mkdir -p "$gitdir/tdd-team" && ln -s "$proj/src/a.ts" "$issuef"
+mkdir -p "$proj/.tdd-team" && ln -s "$proj/src/a.ts" "$issuef"
 deny_write $f "$issuef"
 rm -f "$issuef"
 allow requirements-analyst "$T/tdd-issue list"
@@ -640,7 +661,7 @@ mkdir -p "$proj/build/Test.xcresult" "$proj/build/ci/Run 1.xcresult" "$tmp/outsi
 ln -s "$tmp/outside.xcresult" "$proj/build/escape.xcresult"
 ln -s "$tmp" "$proj/build/up"
 xr='xcrun xcresulttool get test-results'
-for a in verifier test-writer test-reviewer tdd-team:verifier; do
+for a in verifier test-writer test-reviewer implementer refactorer tdd-team:verifier; do
   allow $a "$xr summary --path build/Test.xcresult"
   allow $a "$xr tests --path build/Test.xcresult --compact"
   allow $a "$xr test-details --test-id 'MyAppTests/testAverage()' --path build/Test.xcresult"
@@ -655,6 +676,10 @@ allow verifier "$xr summary --compact --path build/Missing.xcresult"
 mkdir -p "$proj/build/DerivedData/Logs/Test/Test-Shop-2026.12.19_15-00-00-+0100.xcresult"
 allow verifier 'ls -t build/DerivedData/Logs/Test'
 allow test-writer "$xr tests --compact --path build/DerivedData/Logs/Test/Test-Shop-2026.12.19_15-00-00-+0100.xcresult"
+for a in committer version-manager doc-writer; do deny $a "$xr summary --path build/Test.xcresult"; done
+# in double quotes a backslash is itself, unless $ ` " \\ follows: grep patterns need it
+allow verifier 'grep -nE "\*\* TEST|error:" package.json'; allow test-writer 'grep -n "enum Goal\|struct Goal" package.json'
+deny verifier 'grep -n "\$HOME" package.json'; deny verifier 'grep -n "a\\\\b" package.json'; deny verifier 'grep -n "a\"b" package.json'; deny verifier 'grep -n "\`id\`" package.json'
 # outside build/, outside the project, or through a symlink out
 deny  verifier "$xr summary --path Test.xcresult"
 deny  verifier "$xr summary --path DerivedData/Test.xcresult"
@@ -694,7 +719,7 @@ deny  verifier "TOOLCHAINS=x $xr summary --path build/Test.xcresult"
 deny  verifier "$xr summary --path build/Test.xcresult; rm -rf src"
 deny  verifier "$xr summary --path build/*.xcresult"
 deny  verifier 'xcrun simctl list'
-for a in implementer refactorer committer version-manager git-publisher code-reviewer orchestrator requirements-analyst; do
+for a in committer version-manager git-publisher code-reviewer orchestrator requirements-analyst; do
   deny $a "$xr summary --path build/Test.xcresult"
 done
 
@@ -805,7 +830,7 @@ cp "$proj/.claude/paths.json" "$tmp/paths.suites.json"
 suites() { jq --argjson s "$1" '.commands.test_suites = $s' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"; }
 says() {   # says AGENT CMD TEXT : the guard refuses CMD and its message contains TEXT
   local out
-  out=$(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" 2>&1 >/dev/null <<<"$(jq -cn --arg a "$1" --arg c "$2" --arg d "$proj" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}')")
+  out=$(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" 2>&1 >/dev/null <<<"$(jq -cn --arg a "$1" --arg c "$(quoted "$2")" --arg d "$proj" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}')")
   case "$out" in
     *"$3"*) pass=$((pass + 1)) ;;
     *) fail=$((fail + 1)); printf 'FAIL  message lacks "%s"  [%s] %s: %s\n' "$3" "$1" "$2" "$out" ;;

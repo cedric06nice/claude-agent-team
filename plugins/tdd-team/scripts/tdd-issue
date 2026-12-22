@@ -5,7 +5,7 @@
 #   tdd-issue list               the open found items as JSON: issues labelled tdd-team:found, and on a
 #                                public repository the draft and triage security advisories when your
 #                                gh may read them
-#   tdd-issue file KIND [SEV]    file <git dir>/tdd-team/issue.md (first line "# <title>", then the body)
+#   tdd-issue file KIND [SEV]    file .tdd-team/issue.md (first line "# <title>", then the body)
 #                                KIND: bug | debt | test | docs | question | security
 #                                SEV (security only): low | medium | high | critical
 #                                security on a public repository → a draft private security advisory,
@@ -43,9 +43,11 @@ gh() {
   return "$rc"
 }
 # words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
-ai_ref() {
-  printf '%s' "$1" | grep -Eiq '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' && return 0
-  printf '%s' "$1" | grep -Eq '(^|[^[:alnum:]])AI([^[:alnum:]]|$)'
+ai_ref() {   # prints the first one it finds
+  local w
+  w=$(printf '%s' "$1" | grep -Eio '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' | head -n 1)
+  [ -n "$w" ] || w=$(printf '%s' "$1" | grep -Eo '(^|[^[:alnum:]])AI([^[:alnum:]]|$)' | head -n 1)
+  [ -n "$w" ] && printf '%s' "$w" | sed 's/^[^[:alnum:]]*//; s/[^[:alnum:]]*$//'
 }
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
@@ -87,8 +89,8 @@ fi
 
 # --- file --------------------------------------------------------------------
 kind=$2 sev=${3:-}
-f="$gitdir/tdd-team/issue.md"
-[ -f "$f" ] && [ ! -L "$f" ] || die "no issue file: $f"
+f="$(git rev-parse --show-toplevel)/.tdd-team/issue.md"
+[ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "${f%/*}" ] || die "no issue file: $f"
 text=$(cat "$f") || die "cannot read $f"
 title=$(printf '%s\n' "$text" | sed -n '1{s/^#[[:space:]]*//;s/[[:space:]]*$//;p;}')
 body=$(printf '%s\n' "$text" | sed '1d')
@@ -96,8 +98,8 @@ body=$(printf '%s\n' "$text" | sed '1d')
 [ "${#title}" -le 100 ] || die "the title is longer than 100 characters"
 [ -n "${body//[[:space:]]/}" ] || die "the body is empty"
 [ "${#body}" -le 20000 ] || die "the body is longer than 20000 characters"
-ai_ref "$title
-$body" && die "the issue mentions an AI tool: rephrase it"
+found=$(ai_ref "$title
+$body") && die "the issue mentions an AI tool ($found; a path such as .claude/ counts): rephrase it"
 
 # the fingerprint: kind and title, case and spacing ignored
 norm=$(printf '%s %s' "$kind" "$title" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ')

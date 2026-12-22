@@ -222,7 +222,7 @@ Run before every push, and again whenever `origin/<default>` moves while the PR 
      Coverage: XX.XX%  |  Tests: N passed
    ```
 
-Then push **only** after the user approves: `git push -u origin <branch>` (never `--force`).
+Then push **only** after the user approves: `git push origin <branch>` (never `--force`).
 
 ## Release by CI (`"release": "ci"`)
 

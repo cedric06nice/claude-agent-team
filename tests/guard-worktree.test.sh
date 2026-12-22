@@ -151,21 +151,30 @@ drop /etc/hosts >/dev/null; is 1 $? 'nothing absolute outside'
 (cd "$wt" && "$shell" "$T/drop-file" >/dev/null 2>&1); is 2 $? 'usage'
 
 # --- the second refusal of the same rule stops the agent --------------------------------------------------
+# calls sent together are one try: the agent had not read the first refusal yet. later() makes the first ones old.
+later() { local f; for f in "$(git -C "$wt" rev-parse --absolute-git-dir)"/tdd-team/runs/*/events.jsonl; do jq -c '.t -= 60' "$f" >"$tmp/ev" && cp "$tmp/ev" "$f"; done; }
 fresh
-out=$(hook test-writer Bash 'rm a.swift'); is 2 $? 'first refusal: the agent may correct itself'
+hook verifier Bash 'npm install a' >/dev/null; out=$(hook verifier Bash 'npm install b'); is 2 $? 'sent together: refused, not stopped'
+later; out=$(hook verifier Bash 'npm install c'); is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'after it read them: stopped'
+# git told to work in the folder it is in already
+fresh
+for x in 'rev-parse HEAD' 'status --porcelain'; do hook verifier Bash "git -C '$wt' $x" >/dev/null; is 0 $? "git -C this worktree $x"; done
+for x in "git -C $main status" "git -C '$wt/src' status" "git -C .. status" "git -C '$wt' -c a.b=c status" "git -C '$wt' push origin main" "git -C '$wt'" "git --git-dir='$wt' status"; do fresh; hook verifier Bash "$x" >/dev/null; is 2 $? "still refused: $x"; done
+fresh
+out=$(hook test-writer Bash 'rm a.swift'); is 2 $? 'first refusal: the agent may correct itself'; later
 out=$(hook test-writer Bash 'rm b.swift'); is 0 $? 'second: answered in JSON'
 is deny "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" 'still refused'
 is false "$(jq -r .continue <<<"$out")" 'and the agent ends'
 r=$(jq -r .stopReason <<<"$out"); has 'rm b.swift' "$r" 'names the command'; has 'Rule:' "$r" 'the rule'; has 'Fix:' "$r" 'the fix'
 is "$r" "$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$out")" 'the agent reads the same text'
 fresh
-hook test-writer Bash 'rm a.swift' >/dev/null
+hook test-writer Bash 'rm a.swift' >/dev/null; later
 out=$(hook test-writer Write "$wt/src/a.swift"); is 2 $? 'another rule counts apart'
 AID=other-agent
 out=$(hook test-writer Bash 'rm c.swift'); is 2 $? 'another agent starts afresh'
-out=$(AID=third-agent; hook test-writer Bash 'rm a.swift'); is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'the exact command refused before stops the next agent too'
+later; out=$(AID=third-agent; hook test-writer Bash 'rm a.swift'); is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'the exact command refused before stops the next agent too'
 fresh
-hook verifier Bash 'git status | head' >/dev/null; out=$(hook verifier Bash 'git log | tail')
+hook verifier Bash 'git status | head' >/dev/null; later; out=$(hook verifier Bash 'git log | tail')
 is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'shell syntax twice'
 
 echo "guard-worktree tests: $pass passed, $fail failed"

@@ -27,7 +27,7 @@ Mutation testing (`commands.mutation`) runs on the changed source files; `mutati
 ## Versioning (facts for the application-versioning skill)
 <!-- Keep only your stack -->
 - **Flutter**: `pubspec.yaml` → `version: X.Y.Z+N` (one occurrence). Coverage % = sum of `LH` ÷ sum of `LF` in `coverage/lcov.info`.
-- **Swift / Xcode**: `MyApp.xcodeproj/project.pbxproj` → `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, **6 occurrences each** (3 targets × Debug/Release) — update all. The test command keeps DerivedData in `build/DerivedData` (ignored by git), so each run's result bundle is the newest `build/DerivedData/Logs/Test/*.xcresult`. Coverage % from `xcrun xccov view --report --only-targets <that bundle>`; why a test failed from `xcrun xcresulttool get test-results tests --path <that bundle> --compact`. Use Xcode 16 synchronized folders so new files need no pbxproj edits.
+- **Swift / Xcode**: `MyApp.xcodeproj/project.pbxproj` → `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, every occurrence of both (one per target and configuration) — update all. The test command keeps DerivedData in `build/DerivedData` (ignored by git), so each run's result bundle is the newest `build/DerivedData/Logs/Test/*.xcresult`. Coverage % from `xcrun xccov view --report --only-targets <that bundle>`; why a test failed from `xcrun xcresulttool get test-results tests --path <that bundle> --compact`. Use Xcode 16 synchronized folders so new files need no pbxproj edits.
 - **TypeScript / Bun**: `package.json` → `"version"`, no build number. Coverage % from the `bun test --coverage` summary (All files, % Lines).
 
 ## Release notes

@@ -18,7 +18,10 @@ split() {
     elif [ "$q" = '"' ]; then
       case "$ch" in
         '"') q="" ;;
-        '$'|'`'|\\) SPLIT_ERR="no \$, \` or \\ inside double quotes"; return 1 ;;
+        '$'|'`') SPLIT_ERR="no \$ or \` inside double quotes (single quotes keep them as they are)"; return 1 ;;
+        \\)   # the shell keeps it, except before one of these
+          case "${s:$i:1}" in '$'|'`'|'"'|\\|'') SPLIT_ERR="no \\ before \$, \`, \" or \\ inside double quotes (use single quotes)"; return 1 ;; esac
+          cur="$cur$ch" ;;
         *) cur="$cur$ch" ;;
       esac
     else

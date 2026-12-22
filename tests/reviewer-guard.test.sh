@@ -35,8 +35,17 @@ ln -s "$tmp/elsewhere.json" "$gitdir/reviewer-team/pr-7/review.json"
 sha=0123456789abcdef0123456789abcdef01234567
 
 # --- harness -------------------------------------------------------------------
+quoted() {   # quoted COMMAND : a plugin script's path as one quoted word, where the path has a space
+  local p rest
+  case "$1" in
+    "$repo/plugins/"*" "*|"$repo/plugins/"*) [[ $repo == *' '* ]] || { printf '%s' "$1"; return; }
+      p=${1#"$repo"}; rest=${p#"${p%%[ ]*}"}; printf '"%s%s"%s' "$repo" "${p%%[ ]*}" "$rest" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 run() {   # run AGENT TOOL ARG [CWD] → guard exit code
   local agent=$1 tool=$2 arg=$3 cwd=${4:-$proj} payload
+  arg=$(quoted "$arg")
   case "$tool" in
     Bash) payload=$(jq -cn --arg a "$agent" --arg c "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c},cwd:$d}') ;;
     *)    payload=$(jq -cn --arg a "$agent" --arg t "$tool" --arg p "$arg" --arg d "$cwd" '{agent_type:$a,tool_name:$t,tool_input:{file_path:$p},cwd:$d}') ;;
@@ -84,6 +93,7 @@ check deny  reviewer-team:pr-scout Bash "$R/review-gh prs" "$tmp"   # no git rep
 # --- the Bash sandbox ------------------------------------------------------------------
 sandbox() {   # sandbox allow|deny AGENT FLAG COMMAND
   local want=$1 agent=$2 flag=$3 c=$4 payload code expect=2
+  c=$(quoted "$c")
   payload=$(jq -cn --arg a "$agent" --arg c "$c" --arg d "$proj" --argjson f "$flag" \
     '{agent_type:$a,tool_name:"Bash",tool_input:{command:$c,dangerouslyDisableSandbox:$f},cwd:$d}')
   (cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" <<<"$payload" 2>/dev/null); code=$?

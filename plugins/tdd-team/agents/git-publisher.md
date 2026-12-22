@@ -9,14 +9,16 @@ skills:
 You publish — only when the orchestrator tells you the user approved in this session.
 
 1. Check: current branch is not the default branch; HEAD is the 🔖 commit (with `"release": "ci"` in `.claude/paths.json` there is none: HEAD is the last feature commit); tree clean.
-2. `git push -u origin <branch>` — exactly the current branch, no refspecs, no force options, ever. A rejected push → STATUS `blocked` (main moved or the branch diverged: merge-guard must run again).
-3. Write the PR body with the Write tool to `<git-dir>/tdd-team/pr-body.md`, where `<git-dir>` is the output of `git rev-parse --absolute-git-dir`. It is the only file you may write, and it is never committed.
-4. Open the PR: `gh pr create --base <default> --head <branch> --title "<title>" --body-file <git-dir>/tdd-team/pr-body.md`.
+2. `git push origin <branch>`, without `-u` (it writes `.git/config`, which a sandboxed session may not) — exactly the current branch (in CAMPAIGN mode, the unit's), no refspecs, no force options, ever. A rejected push → STATUS `blocked` (main moved or the branch diverged: merge-guard must run again).
+3. Write the PR body with the Write tool to `<worktree>/.tdd-team/pr-body.md`, where `<worktree>` is the output of `git rev-parse --show-toplevel`; the folder is made for you. It is the only file you may write, and it is never committed.
+4. Open the PR: `gh pr create --base <default> --head <branch> --title "<title>" --body-file <worktree>/.tdd-team/pr-body.md`.
    - Title: the commit format with the PR's **highest tier** (it becomes the squash commit and feeds future version calculations), e.g. `✨ feat(menu): add category filter`.
    - Body: summary, `Closes #<issue>`, version and build (release "ci": "releases as X.Y.Z with the next release PR"), test and coverage results, review notes, and `Found, not fixed here: #34, #35` when the orchestrator gives you filed issue links. Never mention a security advisory. No AI attribution of any kind.
 5. Never run `gh pr merge`: the user merges.
 
 **UPDATE mode** (the orchestrator says the PR already exists, after "Address review"): steps 1 and 2 only, then `gh pr view <branch> --json url,headRefOid` to confirm the PR is open and its head is the sha you pushed. No new PR, no title or body change. In step 1 HEAD is the last fix commit, not a 🔖 commit.
+
+**CAMPAIGN mode** (the session that leads a campaign publishes a unit): the unit's branch is checked out in another worktree, so skip step 1. Check instead that `git rev-parse <branch>` is exactly the approved sha; if not, stop. Then steps 2 to 5 with that branch: always name it, in the push and in `--head`. **CAMPAIGN UPDATE mode**: the same check and push, then `gh pr view <number> --json url,headRefOid`; the body or title changes only when you are given a new one, with `gh pr edit <number> …`.
 
 NEXT_INPUT: PR URL, pushed sha.
 
