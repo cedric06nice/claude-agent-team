@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tdd-team guard — PreToolUse hook enforcing least privilege per agent.
-# Applies only inside tdd-team agents; the main session and other agents pass through.
+# Applies only inside tdd-team agents; the main session and other agents pass through, except the session that took
+# a campaign unit (unit start), which leaves the work to its agents.
 # Rules come from the project's .claude/paths.json. Exit 2 blocks the tool call.
 #
 # Commands are split into words the way the shell would, and refused if the shell would do
@@ -22,25 +23,39 @@ input=$(cat)
 command -v jq >/dev/null 2>&1 || { echo "tdd-team guard: jq is required (brew install jq)" >&2; exit 2; }
 
 agent=$(jq -r '.agent_type // empty' <<<"$input")
-[ -z "$agent" ] && exit 0
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "${BASH_SOURCE[0]%/*}/root-lib.sh"
+cwd=$(jq -r '.cwd // empty' <<<"$input")
+if [ -z "$agent" ]; then
+  # only a linked worktree can be a unit's; the marker names the session, so a person who opens the same
+  # worktree in another one is left alone
+  gd=$(git -C "${cwd:-.}" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+  [ "$gd" != "$(git_common "${cwd:-.}")" ] || exit 0
+  session=$(jq -r '.session_id // empty' <<<"$input")
+  [ -n "$session" ] || exit 0
+  start_re="/scripts/unit\"? start "
+  if [[ $(jq -r '.tool_input.command // empty' <<<"$input") =~ $start_re ]]; then
+    mkdir -p "$gd/tdd-team" && printf '%s\n' "$session" >"$gd/tdd-team/unit-session" || exit 2
+  fi
+  [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ] || exit 0
+  agent=unit-session
+fi
 role=${agent##*:}
 
 case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
   committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
-  simulator-runner|campaign|campaign-planner|worktree-manager|session-launcher) ;;
+  simulator-runner|campaign|campaign-planner|worktree-manager|session-launcher|unit-session) ;;
   *) exit 0 ;;
 esac
 
 tool=$(jq -r '.tool_name // empty' <<<"$input")
-# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
-. "${BASH_SOURCE[0]%/*}/root-lib.sh"
-cwd=$(jq -r '.cwd // empty' <<<"$input")
 root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$cwd")
 cfg="$root/.claude/paths.json"
 
-run_log="${BASH_SOURCE[0]%/*}/run-log.sh"
+run_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+run_log="$run_dir/run-log.sh"
 # every refusal also goes to the run report; the logger can neither fail nor print, so the decision stands
 # The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
 # that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
@@ -55,6 +70,9 @@ Refused: $what
 Rule: $*
 Fix: do what the rule names, or have the person change the plan, .claude/paths.json or the role. Do not retry or work around it: report BLOCKED with these lines."
     { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
+    # a campaign's conductor reads this: the unit did not finish, it was stopped
+    (cd "$root" && "$BASH" "$run_dir/unit" stopped-here --command "${what:0:1000}" --rule "$*" \
+      --fix "do what the rule names, or change the plan, .claude/paths.json or the role") >/dev/null 2>&1 || true
     # exit 0 with the JSON answer: only that form also ends the agent. Without the JSON, block as usual.
     jq -cn --arg r "$said" '{continue: false, stopReason: $r,
       hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}' && exit 0
@@ -165,6 +183,8 @@ if [ "$tool" != Bash ]; then
     deny "issue-filer writes only the issue file: $issue_file"
   fi
 
+  [ "$role" != unit-session ] || deny "this session runs a campaign unit: its agents write the files (start the agent of that step)"
+
   [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
   rel=${fp#"$root/"}
   [[ $rel == .claude/* || $rel == .git/* || $rel == .git || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
@@ -228,7 +248,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit|settings|drop-file) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit|settings|drop-file|unit) return 0 ;;
   esac
   return 1
 }
@@ -333,6 +353,41 @@ is_cmd() {
   done
   W=("${mine[@]}")
   return 1
+}
+
+linked() { [ -n "$gitdir" ] && [ "$gitdir" != "$(git_common "$root")" ]; }
+# said_by_person TEXT : a user message of this session's transcript holds TEXT. Tool results and what agents were
+# told are user entries too, and do not count.
+said_by_person() {
+  local t; t=$(jq -r '.transcript_path // empty' <<<"$input")
+  [ -n "$1" ] && [ -f "$t" ] || return 1
+  jq -Rne --arg w "$1" 'any(inputs | fromjson? | select(.type == "user" and .isSidechain != true and .isMeta != true)
+    | .message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end
+    | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"); contains($w))' "$t" >/dev/null 2>&1
+}
+
+# gate_start : the verifier starts a gate as paths.json spells it, whole. evidence.sh records how it ends.
+gate_start() {
+  local k i=1 id key="" keys=() mine=("${W[@]}") dir="$gitdir/tdd-team/gates"
+  id=$(jq -r '.tool_use_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+  [ -n "$id" ] && [ -n "$gitdir" ] || return 0
+  case "${W[0]}" in
+    diff-coverage) [ "${W[1]:-}" = --base ] || keys=(diff_coverage) ;;   # against another base it proves less
+    device-run)
+      [ "${W[1]:-}" != --timeout ] || i=3
+      key=${W[$i]:-}
+      case "$key" in test|coverage) keys=("$key") ;; suite:*) keys=("test_suites:${key#suite:}") ;; esac
+      [ ${#W[@]} -eq $((i + 1)) ] || keys=() ;;
+    *)
+      while IFS= read -r k; do
+        [ -n "$k" ] && split "$(cfgcmd "$k")" && [ ${#W[@]} -gt 0 ] && [ "$(printf '%s\n' "${W[@]}")" = "$(printf '%s\n' "${mine[@]}")" ] && keys[${#keys[@]}]=$k
+        W=("${mine[@]}")
+      done < <(printf 'test\ncoverage\nlint\nformat_check\n'; suite_names | sed 's/^/test_suites:/') ;;
+  esac
+  [ ${#keys[@]} -gt 0 ] || return 0
+  mkdir -p "$dir" && find "$dir" -name '*.json' -mtime +1 -delete
+  printf '%s\n' "${keys[@]}" | jq -R . | jq -s --arg c "$(in_git rev-parse HEAD)" --arg cmd "$c" \
+    --argjson clean "$([ -z "$(in_git status --porcelain)" ] && echo true || echo false)" '{commit: $c, clean: $clean, command: $cmd, gates: .}' >"$dir/$id.json"
 }
 
 # optional extra test suites: paths.json → commands.test_suites (and top-level test_suites, which wins on a
@@ -477,6 +532,8 @@ safe_ref() {   # a plain branch/ref name: no refspec syntax, no option, no reflo
   return 0
 }
 
+[ "$role" != verifier ] || gate_start
+
 case "${W[0]} ${W[1]:-}" in
   "rm "*|"git rm"|"git clean"|"unlink "*)
     case "$role" in test-writer|implementer|refactorer)
@@ -569,7 +626,7 @@ if [ "${W[0]}" = git ]; then
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
     committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
-    campaign-planner|worktree-manager)
+    campaign-planner|worktree-manager|unit-session)
       git_read ;;
   esac
 fi
@@ -689,7 +746,7 @@ search_ls() {
 }
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|worktree-manager)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|worktree-manager|unit-session)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
@@ -827,13 +884,24 @@ case "${W[0]}" in
   campaign)
     case "$role" in
       worktree-manager)
+        [ "${W[1]:-}" != approve ] || ! linked || deny "an approval is recorded by the conductor, in the main checkout: a unit never approves itself"
         case "${W[1]:-}" in check|new|unit|set|ready|approve|approved|status|sync|doctor) allow ;; esac
         deny "unknown campaign subcommand: ${W[1]:-}" ;;
-      session-launcher|campaign-planner)
+      session-launcher|campaign-planner|unit-session)
         case "${W[1]:-}" in check|status|doctor) [ "${#W[@]}" -le 3 ] && allow ;; esac
         deny "$role only reads a campaign: campaign check | status <id> | doctor <id>" ;;
       *) deny "$role does not keep campaign records" ;;
     esac ;;
+  unit)
+    case "$role:${W[1]:-}" in
+      worktree-manager:status|worktree-manager:set|worktree-manager:ask|worktree-manager:answered|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|unit-session:start) allow ;;
+      unit-session:answer|worktree-manager:answer)
+        [ "$role" = unit-session ] || ! linked || deny "an agent of the unit never answers its question: the session the person writes in records it"
+        for ((j = 2; j < ${#W[@]} - 1; j++)); do [ "${W[$j]}" != --words ] || break; done
+        said_by_person "${W[$((j + 1))]:-}" || deny "--words must be the person's own words, exactly as they wrote them in this session"
+        allow ;;
+    esac
+    deny "$role may not run 'unit ${W[1]:-}': worktree-manager reports with unit status | set | ask | answered" ;;
   launch-unit)
     [ "$role" = session-launcher ] || deny "only session-launcher starts unit sessions"
     [ "${#W[@]}" -eq 3 ] || { [ "${#W[@]}" -eq 5 ] && [ "${W[3]}" = --backend ]; } || deny "only 'launch-unit <campaign> <unit> [--backend manual|headless|terminal]'"

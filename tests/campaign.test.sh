@@ -35,7 +35,7 @@ git init -q --bare -b main "$tmp/origin.git"
 proj="$tmp/app"
 git clone -q "$tmp/origin.git" "$proj" 2>/dev/null
 git -C "$proj" config user.email t@example.com; git -C "$proj" config user.name t
-mkdir -p "$proj/.claude"; echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"]}' >"$proj/.claude/paths.json"
+mkdir -p "$proj/.claude"; echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "bun test"}}' >"$proj/.claude/paths.json"
 git -C "$proj" add -A && git -C "$proj" commit -qm init && git -C "$proj" push -q origin main 2>/dev/null
 run() { (cd "${CWD:-$proj}" && "$shell" "$cmp" "$@" 2>&1); }
 cdir="$proj/.git/tdd-team/campaigns/c1"
@@ -75,6 +75,9 @@ hasnt 'GHSA-xxxx' "$out" 'advisory id never in state.md'
 # --- approval record ---------------------------------------------------------------------------------------------
 git -C "$proj" switch -q -c feat/12-cart; echo x >"$proj/x"; git -C "$proj" add x; git -C "$proj" commit -qm x
 head=$(git -C "$proj" rev-parse HEAD)
+out=$(run ready c1 u1 --head "$head" --found 2); [ $? -eq 1 ] && ok || ko "ready without a verified commit: $out"
+[ "$(jq -r '.[] | select(.unit == "u1") | .state' "$cdir/units.json")" = running ] && ok || ko 'and nothing waits for approval'
+mkdir -p "$proj/.git/tdd-team/evidence"; echo '{"checks": {"test": {"result": "passed"}}}' >"$proj/.git/tdd-team/evidence/$head.json"
 out=$(run ready c1 u1 --head "$head" --found 2); [ $? -eq 0 ] && ok || ko "ready: $out"
 [ "$(jq -r '.[] | select(.unit == "u1") | .state' "$cdir/units.json")" = approval ] && ok || ko 'ready → approval'
 out=$(run approved c1 u1 --head "$head" --found 2); [ $? -eq 1 ] && ok || ko "not approved yet: $out"

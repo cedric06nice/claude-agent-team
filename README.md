@@ -420,6 +420,8 @@ claude-agent-team/
 │   ├── scripts/tdd-review               reads a reviewer-team review and posts replies ("Address review on PR #N")
 │   ├── scripts/worktree                 one git worktree per campaign unit
 │   ├── scripts/campaign                 the campaign record: units, order, states, approvals
+│   ├── scripts/unit                     what a unit reports: status, questions, answers, the finished check
+│   ├── scripts/evidence.sh              hook: which gates passed on which commit
 │   ├── scripts/launch-unit              starts a unit's orchestrator session (manual, headless, terminal)
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
@@ -513,7 +515,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/`, `scripts/wait-result`, `scripts/artifact add` |
 | campaign (conductor) | — | — (no Bash; it works through the three agents below) |
 | campaign-planner | — | git read, `gh issue view/list`, `scripts/campaign check / status / doctor`, `scripts/tdd-issue list` |
-| worktree-manager | the unit's approval record (`<git common dir>/tdd-team/campaigns/<id>/<unit>/approval.md`) | `scripts/worktree`, `scripts/campaign`, `scripts/devices clone / delete`, `scripts/artifact clean [--branch b] [--yes]` |
+| worktree-manager | the unit's approval record (`<git common dir>/tdd-team/campaigns/<id>/<unit>/approval.md`) | `scripts/worktree`, `scripts/campaign` and `scripts/unit` (approvals and answers only in the main checkout), `scripts/devices clone / delete`, `scripts/artifact clean [--branch b] [--yes]` |
 | session-launcher | — | `scripts/launch-unit`, `scripts/campaign check / status / doctor` |
 | git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites and `scripts/test-select` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
@@ -544,6 +546,7 @@ tests/run-log.test.sh          # run log lines, hand-back capture, never blocks 
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 tests/tdd-issue.test.sh        # found items: issues, dedupe, private advisories on public repos
 tests/worktree.test.sh         # unit worktrees: add, copy_untracked, refusals, safe remove
+tests/unit.test.sh             # a unit's status, questions, answers, evidence per commit, and who may write each
 tests/campaign.test.sh         # campaign record: units, order, state machine, approvals, security units
 tests/launch-unit.test.sh      # unit sessions: manual, headless and terminal back-ends against stubs
 ```

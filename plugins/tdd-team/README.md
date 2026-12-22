@@ -37,6 +37,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `worktree` | worktree-manager | one git worktree per campaign unit, next to the repository; copies the untracked files `campaign.copy_untracked` lists; removes a worktree only when it is clean and pushed | none | `<repo>.worktrees/<unit>` (or `campaign.worktree_root`) |
 | `campaign` | worktree-manager; planner and session-launcher read (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`check`, `sync`: `gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/` |
 | `launch-unit` | session-launcher | starts one unit's orchestrator session in its worktree: prints the command (manual), runs `claude -p` in the background (headless), or opens a terminal window | none itself; the session it starts reaches what a pipeline run reaches | `<git common dir>/tdd-team/campaigns/<id>/<unit>.log` (headless) |
+| `unit` | worktree-manager (`answer` only from the main checkout), a unit's session | a campaign unit's status, questions and answers, and the check that its commit is finished | none | `<git common dir>/tdd-team/campaigns/<id>/<unit>/` |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
 
 ## Settings: shared, local and calculated
@@ -90,11 +91,26 @@ A campaign works several issues at once, one git worktree and one orchestrator s
 
 1. **Plan.** campaign-planner reads the issues, splits them into units, and orders them: a unit that touches what another one changes runs `--after` it. Units that need a simulator are marked, so the device pool (above) holds them to its slots. You see the plan and say yes before anything starts.
 2. **Start.** For each unit that can start, up to `campaign.max_parallel` at once, worktree-manager adds the worktree (`scripts/worktree add`), clones the unit's simulators when it needs them, and session-launcher starts its session with the prompt `Campaign unit <id>/<unit>`.
-3. **Unit sessions never ask.** In that mode the orchestrator runs steps 1 to 10 on its own. Anything it would ask you stops the unit instead (state `stopped`, with the question as the note). It ends before step 11: it writes an approval record (HEAD sha, found items) and the unit waits in state `approval`.
+3. **Units report through files.** In that mode the orchestrator runs steps 1 to 10 on its own and says where it is with `scripts/unit`. A question goes to you through the conductor, and your reply back to the unit, word for word. A unit that cannot go on is `blocked`, with the reason. It ends before step 11: `campaign ready` checks the commit (below), and the unit waits in state `approval`.
 4. **You approve in the campaign session.** The conductor shows each unit waiting for approval, with its run report. Your yes is recorded against that exact HEAD and found count; a publish session (`Campaign publish <id>/<unit>`) then pushes and opens the PR only if `campaign approved` matches the branch as it is. A unit that moved since is refused.
 5. **After merge.** `campaign sync` marks merged units; worktree-manager removes their worktrees (only clean and pushed ones), their clones, and the artifacts recorded for their branch.
 
 `campaign status <id>` (or asking the conductor) prints `state.md`: one row per unit with its issue, branch, state, PR and note. `campaign doctor <id>` lists what needs you: stopped or failed units, missing worktrees, units waiting for approval.
+
+### What a unit writes
+
+In `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, one JSON file each, always written whole:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `status.json` | the unit; the guard, when it stops an agent for a repeated refusal | `state` (`running`, `waiting`, `blocked`, `ready`), `step`, `reason`, `commit`, `updated_at`; after a refusal also `command`, `rule`, `fix` |
+| `questions/q1.json` | the unit | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
+| `answers/q1.json` | the session you reply in | `words` (exactly yours, they win over `choice`), `choice`, `source` (a link), `question_sha256`; written once, never replaced |
+| `evidence/<commit>.json` | copied by `campaign ready` | each gate's result, command and time |
+
+**Finished is checked.** `campaign ready` accepts a commit only when it exists beyond the default branch, everything is committed, no question is open, and coverage (or `test`), every suite, lint, `format_check` and diff coverage passed on that exact commit. The passes come from a hook that watches the verifier's commands, not from what an agent says. Overall coverage and the mutation score are read by the verifier and shown to you; the hook does not judge them.
+
+**Answers and approvals are yours.** The guard refuses both from any agent inside a unit's worktree, and compares an answer's words with what you wrote in the session. A session that took a unit with `unit start` writes no code itself and runs only the reporting commands; another session you open in that worktree is not limited.
 
 Security units (`--security`, from a GitHub security advisory) work in the advisory's temporary private fork. Their branch, worktree and unit names are neutral, `state.md` shows `security` instead of the advisory id, and they are never published through a pull request on the public repository: you finish them in the advisory.
 

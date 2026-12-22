@@ -5,7 +5,7 @@
 #   campaign new ID                                  start a campaign
 #   campaign unit ID UNIT (--issue N | --advisory GHSA-…) --branch B [--after U[,U]] [--needs-device] [--security]
 #   campaign set ID UNIT STATE [--note TEXT] [--pr N]
-#   campaign ready ID UNIT --head SHA --found N      the unit stopped before approval (state: approval)
+#   campaign ready ID UNIT --head SHA --found N      the unit is finished (unit check) and waits for approval
 #   campaign approve ID UNIT --head SHA --found N    the person said yes to exactly that HEAD and found count
 #   campaign approved ID UNIT --head SHA --found N   exit 0 only when that approval is on record
 #   campaign status ID                               print state.md
@@ -116,6 +116,16 @@ write_state() {
     echo "| unit | issue | branch | state | after | device | PR | note |"
     echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
     jq -r '.[] | "| \(.unit) | \(if .security then "security" else "#\(.issue)" end) | \(.branch) | \(.state) | \(.after | join(", ")) | \(if .needs_device then "yes" else "" end) | \(if .pr then "#\(.pr)" else "" end) | \(.note // "") |"' "$units"
+    for d in "$cdir"/*/status.json; do   # what each unit says of itself (scripts/unit)
+      [ -f "$d" ] || continue
+      d=${d%/status.json}
+      echo
+      jq -r --arg u "${d##*/}" '"**\($u)** \(.state)" + (if .step != "" then " at \(.step)" else "" end) + (if .reason != "" then ": \(.reason)" else "" end) + (if .fix then ". Rule: \(.rule). Fix: \(.fix)" else "" end)' "$d/status.json"
+      for q in "$d"/questions/q*.json; do
+        [ -f "$q" ] && [ ! -f "$d/answers/${q##*/}" ] || continue
+        jq -r '"- \(.id): \(.question) (\([.options[] | "\(.key): \(.label)"] | join(", ")))"' "$q"
+      done
+    done
   } >"$cdir/state.md"
 }
 default_branch() {
@@ -166,6 +176,9 @@ case "$cmd" in
   ready)
     need_unit
     case "$(field "$unit" state)" in running|approval) ;; *) die "$unit is $(field "$unit" state), not running" ;; esac
+    self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+    # finished is checked, not claimed: commits, a clean tree, and every gate passed on that commit
+    checked=$("$BASH" "$(dirname "$self")/unit" check "$id" "$unit" --head "$head" 2>&1) || { write_state; die "${checked#unit: }"; }
     save 'map(if .unit == $u then .state = "approval" | .head = $h | .found = ($f | tonumber) | .approved = false else . end)' \
       --arg u "$unit" --arg h "$head" --arg f "$found"
     write_state; echo "$unit waits for approval at ${head:0:7} with $found found item(s)"; exit 0 ;;
