@@ -121,6 +121,9 @@ sandbox_want() {
         writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
       done ;;
   esac
+  # device-run's turns (simulators, the one mutation job) are shared by every session on this computer
+  d="~/Library/Caches/tdd-team"; [ "$(uname)" = Darwin ] || d="${XDG_CACHE_HOME:-~/.cache}/tdd-team"
+  writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
   # GitHub Enterprise: gh talks to GH_HOST when it is set, so the sandbox lets that host through too
   case "${GH_HOST:-}" in
     ''|github.com) ;;
@@ -365,7 +368,10 @@ lit_sub() {   # lit_sub FILE OLD NEW : replace OLD with NEW where a quote or the
   printf '%s\n' "$out" >"$1"
 }
 if [ "$stack" = swift ]; then
-  dest=$(jq -r '.commands.test // ""' "$cfg" 2>/dev/null | grep -o "platform=iOS Simulator[^'\"]*" | head -n 1)
+  # the simulators are the "devices" list, or, in an older file, the destination written in the test command
+  spec=$(jq -r '.devices | arrays | .[0] // empty | strings' "$cfg" 2>/dev/null)
+  if [ -n "$spec" ]; then dest="platform=iOS Simulator,name=$spec"
+  else dest=$(jq -r '.commands.test // ""' "$cfg" 2>/dev/null | grep -o "platform=iOS Simulator[^'\"]*" | head -n 1); fi
   if [ -n "$dest" ]; then
     case ",$dest," in
       *,OS=*)
@@ -391,7 +397,8 @@ if [ "$stack" = swift ]; then
           fi
         fi
         if [ -n "$os" ]; then
-          lit_sub "$cfg" "$dest" "$dest,OS=$os" || die "cannot write $cfg"
+          if [ -n "$spec" ]; then lit_sub "$cfg" "\"$spec" "\"$spec,OS=$os" || die "cannot write $cfg"
+          else lit_sub "$cfg" "$dest" "$dest,OS=$os" || die "cannot write $cfg"; fi
           dest="$dest,OS=$os"
           say "pinned the simulator in $cfg: $dest"
         fi ;;

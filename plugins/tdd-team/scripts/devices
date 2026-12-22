@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # devices — one set of iOS simulators per unit of work, so parallel runs never share a simulator.
 #
-#   devices clone [--unit U]          clone each base device in paths.json "devices" for the unit
+#   devices clone [--unit U]          make a new simulator of each device in paths.json "devices" for the unit
 #   devices destinations [--unit U]   the -destination words for the unit (its clones, else the base devices)
+#   devices destination [--unit U]    the same for its first simulator only
 #   devices udid BASE [--unit U]      the udid of the unit's clone of one base device
 #   devices list                      every recorded clone: unit, base, name, udid
 #   devices delete [--unit U]         delete the unit's clones (only simulators this script made)
 #   devices doctor [--fix]            base devices present? recorded clones gone? clones nobody recorded?
 #
-# paths.json "devices" lists base devices as "<name>" or "<name>,OS=<version>"; without OS the newest
-# runtime that has that name is used. A unit is a branch name (default: the current branch). Clones are named
+# paths.json "devices" lists devices as "<name>" or "<name>,OS=<version>"; without OS the newest runtime that
+# has that name is used. A new simulator is made of the same model and iOS version, never a copy: copying would
+# mean shutting down a simulator someone may be using. "Clone" stays the word for one of these simulators. A unit is a branch name (default: the current branch). Clones are named
 # "tdd-team <unit, / as -> <base name>" and recorded in <git common dir>/tdd-team/devices.json, shared by every
 # worktree. delete removes a simulator only when its udid still carries the recorded name; doctor --fix only
 # drops records of simulators that are gone, and never deletes a simulator.
@@ -18,7 +20,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: devices clone|destinations|delete [--unit U] | udid BASE [--unit U] | list | doctor [--fix]" >&2; exit 2; }
+usage() { echo "usage: devices clone|destinations|destination|delete [--unit U] | udid BASE [--unit U] | list | doctor [--fix]" >&2; exit 2; }
 die() { echo "devices: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
@@ -26,7 +28,7 @@ cmd=$1; shift
 unit="" base="" fix=0
 case "$cmd" in
   udid) [ $# -ge 1 ] && [ -n "$1" ] || usage; base=$1; shift ;;
-  clone|destinations|delete|list|doctor) ;;
+  clone|destinations|destination|delete|list|doctor) ;;
   *) usage ;;
 esac
 while [ $# -gt 0 ]; do
@@ -49,34 +51,46 @@ common=$(cd "$common" && pwd -P)
 cfg="$root/.claude/paths.json"
 # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
 . "$here/settings-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
+. "$here/lock-lib.sh"
 manifest="$common/tdd-team/devices.json"
 mkdir -p "$common/tdd-team" || die "cannot write $common/tdd-team"
 [ -s "$manifest" ] || echo '[]' >"$manifest"
 jq -e 'type == "array"' "$manifest" >/dev/null 2>&1 || die "$manifest is not a JSON array"
 if [ -z "$unit" ]; then
-  case "$cmd" in clone|destinations|delete|udid) unit=$(git symbolic-ref -q --short HEAD) || die "not on a branch: pass --unit" ;; esac
+  case "$cmd" in clone|destinations|destination|delete|udid) unit=$(git symbolic-ref -q --short HEAD) || die "not on a branch: pass --unit" ;; esac
 fi
 tag=${unit//\//-}
 
-save() { local f=$1; shift
-  if ! { jq "$@" "$f" "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest"; }; then die "cannot update $manifest"; fi
+save() { local f=$1 done=1; shift   # units run at the same time: one writer at a time, or a record is lost
+  lock_take "$manifest.lock" || die "$manifest is locked by another run"
+  jq "$@" "$f" "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest" || done=0
+  lock_drop "$manifest.lock"
+  [ $done = 1 ] || die "cannot update $manifest"
 }
 bases() {   # the base device specs from paths.json, one per line
   [ -f "$cfg" ] || die "no .claude/paths.json"
   settings_load "$root" || die "$cfg_err"
   jq -r '.devices // empty | if type == "array" then .[] else error("devices is not a list") end | strings' <<<"$cfg_json" 2>/dev/null
 }
-sims() { xcrun simctl list devices available -j 2>/dev/null; }
-# find_base SPEC: "<udid>\t<state>" of the base device (newest runtime when OS is not given), or nothing
+# read once; when simctl does not answer (inside the sandbox it cannot), nothing may be concluded about what exists
+SIMS=""
+load_sims() {
+  SIMS=$(xcrun simctl list devices -j 2>/dev/null) && jq -e '.devices | type == "object"' <<<"$SIMS" >/dev/null 2>&1 \
+    || die "xcrun simctl list failed: the simulator service is out of reach (inside the sandbox it always is)"
+}
+sims() { printf '%s\n' "$SIMS"; }
+exists() { jq -e --arg u "$1" 'any(.devices[][]; .udid == $u)' <<<"$SIMS" >/dev/null; }
+# find_base SPEC: "<device type>\t<runtime>" of the base device (newest runtime when OS is not given), or nothing
 find_base() {
   local spec=$1 name os rt
   name=${spec%%,OS=*}; os=""
   case "$spec" in *,OS=*) os=${spec#*,OS=} ;; esac
   rt=""; [ -n "$os" ] && rt="iOS-${os//./-}"
   sims | jq -r --arg n "$name" --arg rt "$rt" '
-    [.devices | to_entries[] | .key as $k | .value[] | select(.name == $n)
+    [.devices | to_entries[] | .key as $k | .value[] | select(.name == $n and .isAvailable != false)
       | select($rt == "" or ($k | endswith($rt))) | . + {rt: $k}]
-    | sort_by(.rt | [scan("[0-9]+") | tonumber]) | last // empty | "\(.udid)\t\(.state)"'
+    | sort_by(.rt | [scan("[0-9]+") | tonumber]) | last // empty | "\(.deviceTypeIdentifier)\t\(.rt)"'
 }
 sim_name() { sims | jq -r --arg u "$1" '[.devices[][] | select(.udid == $u) | .name] | first // empty'; }
 
@@ -87,7 +101,11 @@ case "$cmd" in
     exit 0 ;;
 
   clone)
-    specs=$(bases); [ -n "$specs" ] || die "paths.json has no \"devices\" list"
+    specs=$(bases) || exit 1; [ -n "$specs" ] || die "paths.json has no \"devices\" list"
+    load_sims
+    while IFS= read -r u; do   # deleted by hand: forget it, so it is made again
+      [ -z "$u" ] || exists "$u" || save 'map(select(.udid != $id))' --arg id "$u"
+    done < <(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .udid' "$manifest")
     rc=0
     while IFS= read -r spec; do
       [ -n "$spec" ] || continue
@@ -95,23 +113,27 @@ case "$cmd" in
         echo "already cloned $spec for $unit"; continue
       fi
       found=$(find_base "$spec")
-      [ -n "$found" ] || { echo "devices: no simulator named $spec (xcrun simctl list devices available)" >&2; rc=1; continue; }
-      udid=${found%%$'\t'*} state=${found#*$'\t'}
-      [ "$state" = Shutdown ] || xcrun simctl shutdown "$udid" >/dev/null 2>&1
       name="tdd-team $tag ${spec%%,OS=*}"
-      new=$(xcrun simctl clone "$udid" "$name" 2>&1) || { echo "devices: clone of $spec failed: $new" >&2; rc=1; continue; }
+      if [ -n "$found" ]; then set -- "${found%%$'\t'*}" "${found#*$'\t'}"
+      else   # no simulator of that name here: the name may still be a model Xcode knows
+        set -- "${spec%%,OS=*}"
+        case "$spec" in *,OS=*) os=${spec#*,OS=}; set -- "$1" "com.apple.CoreSimulator.SimRuntime.iOS-${os//./-}" ;; esac
+      fi
+      new=$(xcrun simctl create "$name" "$@" 2>&1) || { echo "devices: cannot make a simulator of $spec: $new" >&2; rc=1; continue; }
       new=$(tail -n 1 <<<"$new")
       save '. + [{unit: $u, base: $b, name: $n, udid: $id}]' --arg u "$unit" --arg b "$spec" --arg n "$name" --arg id "$new"
       echo "cloned $spec → $name ($new)"
     done <<<"$specs"
     exit $rc ;;
 
-  destinations)
+  destinations|destination)
     mine=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .udid' "$manifest")
+    [ "$cmd" = destinations ] || mine=${mine%%$'\n'*}
     if [ -n "$mine" ]; then
       while IFS= read -r u; do printf -- "-destination 'platform=iOS Simulator,id=%s'\n" "$u"; done <<<"$mine"
     else
-      specs=$(bases); [ -n "$specs" ] || die "paths.json has no \"devices\" list"
+      specs=$(bases) || exit 1; [ -n "$specs" ] || die "paths.json has no \"devices\" list"
+      [ "$cmd" = destinations ] || specs=${specs%%$'\n'*}
       while IFS= read -r s; do [ -n "$s" ] && printf -- "-destination 'platform=iOS Simulator,name=%s'\n" "$s"; done <<<"$specs"
     fi
     exit 0 ;;
@@ -124,6 +146,7 @@ case "$cmd" in
   delete)
     entries=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | "\(.udid)\t\(.name)"' "$manifest")
     [ -n "$entries" ] || { echo "no clones recorded for $unit"; exit 0; }
+    load_sims
     rc=0
     while IFS=$'\t' read -r u n; do
       [ -n "$u" ] || continue
@@ -142,7 +165,7 @@ case "$cmd" in
 
   doctor)
     bad=0
-    all=$(sims) || die "xcrun simctl list failed"
+    load_sims; all=$SIMS
     specs=$(bases)
     if [ -z "$specs" ]; then echo "devices: none configured in paths.json"; fi
     while IFS= read -r s; do

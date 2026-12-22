@@ -76,6 +76,17 @@ case "$gate" in
       esac
     fi
     [ -n "$v" ] || skip "$gate is not configured in .claude/paths.json"
+    if [[ $v == *'{'* ]]; then
+      # calculated values and the project's simulators are tdd-team's to fill in
+      rel=$(tdd_release) || die "commands.$gate uses {…} values: install the tdd-team plugin, which fills them in"
+      # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+      . "${rel%/*}/settings-lib.sh"
+      # the local file of this checkout: one the pull request brings could name a program of its own
+      settings_load "$ws/wt" "$cfg" "$(git rev-parse --show-toplevel)" || die "$cfg_err"
+      v=$(jq -r --arg k "$gate" '.commands[$k] // empty | strings' <<<"$cfg_json")
+      [[ $v != *'{destination'* ]] || v=$(jq -r --arg v "$v" --arg q "'" '[(.devices // [])[] | "-destination " + $q + "platform=iOS Simulator,name=" + . + $q] as $d
+        | $v | split("{destinations}") | join($d | join(" ")) | split("{destination}") | join($d[0] // "")' <<<"$cfg_json")
+    fi
     SPLIT_ERR=""
     split "$v" || die "commands.$gate in .claude/paths.json is not a plain command ($SPLIT_ERR): $v"
     cmd=("${W[@]}")

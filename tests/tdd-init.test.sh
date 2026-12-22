@@ -407,7 +407,8 @@ run; expect_code 'sandbox: symlinked settings refused' 1 $?
 expect_same 'sandbox: symlink target untouched' '{}' "$(cat "$tmp/elsewhere.json")"
 
 fresh; touch "$proj/pubspec.yaml"
-run; sb 'sandbox: flutter binds no local port' '.sandbox.network | has("allowLocalBinding") | not'
+run; sb 'sandbox: the turns shared by every session are writable' '.sandbox.filesystem.allowWrite | any(test("/tdd-team$"))'
+sb 'sandbox: flutter binds no local port' '.sandbox.network | has("allowLocalBinding") | not'
 sb 'sandbox: flutter hosts and cache' '(.sandbox.network.allowedDomains | index("pub.dev") and index("storage.googleapis.com")) and (.sandbox.filesystem.allowWrite | index("~/.pub-cache"))'
 
 fresh; mkdir -p "$proj/Shop.xcodeproj"
@@ -610,7 +611,7 @@ esac
 STUB
 chmod +x "$xbin/xcrun"
 xrun() { PATH="$xbin:$stub:$PATH" run "$@"; }
-dest_of() { jq -r '.commands.test' "$proj/.claude/paths.json" | grep -o "platform=iOS Simulator[^']*"; }
+dest_of() { jq -r 'if .devices then "platform=iOS Simulator,name=" + .devices[0] else .commands.test end' "$proj/.claude/paths.json" | grep -o "platform=iOS Simulator[^']*"; }
 
 fresh; mkdir -p "$proj/Shop.xcodeproj"
 xrun; expect_code 'simulator os: succeeds' 0 $?
@@ -651,9 +652,15 @@ fresh; mkdir -p "$proj/Shop.xcodeproj"; mkdir -p "$proj/.claude"
 sed "s/name=iPhone 16'/name=iPhone 16,OS=17.4'/" "$tpl/swift/.claude/paths.json" | sed 's/MyApp/Shop/g' >"$proj/.claude/paths.json"
 xrun; expect_code 'simulator os: missing runtime still succeeds' 0 $?
 expect_out 'simulator os: missing runtime, says so' 'the iOS 17.4 simulator runtime is not installed'
-sed -i.bak "s/OS=17.4'/OS=18.5.1'/" "$proj/.claude/paths.json"
+sed -i.bak "s/OS=17.4/OS=18.5.1/" "$proj/.claude/paths.json"
 xrun
 expect_out 'simulator os: no prefix match (18.5 is not 18.5.1)' 'the iOS 18.5.1 simulator runtime is not installed'
+
+# with a "devices" list, the list is pinned
+fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude"
+jq '.devices = ["iPhone 16", "iPad Pro"] | .commands.test |= sub("-destination .*iPhone 16."; "{destinations}")' "$tpl/swift/.claude/paths.json" | sed 's/MyApp/Shop/g' >"$proj/.claude/paths.json"
+xrun
+expect_same 'simulator os: the devices list is pinned' 'platform=iOS Simulator,name=iPhone 16,OS=26.0' "$(dest_of)"
 
 # the Bash sandbox refuses writes to Claude Code's settings files: init finishes the rest, then exit 5
 fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude/settings.local.json"

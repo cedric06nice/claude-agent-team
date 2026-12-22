@@ -63,9 +63,9 @@ ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
 
 # --- the shared word splitter has not drifted from tdd-team's guard ---------------
 fn() { sed -n '/^split() {$/,/^}$/p' "$1"; }
-if [ -n "$(fn "$repo/plugins/tdd-team/scripts/guard.sh")" ] && \
-   [ "$(fn "$repo/plugins/tdd-team/scripts/guard.sh")" = "$(fn "$repo/plugins/reviewer-team/lib/shell-words.sh")" ]; then ok
-else ko "lib/shell-words.sh split() differs from tdd-team's guard"; fi
+if [ -n "$(fn "$repo/plugins/tdd-team/scripts/words-lib.sh")" ] && \
+   [ "$(fn "$repo/plugins/tdd-team/scripts/words-lib.sh")" = "$(fn "$repo/plugins/reviewer-team/lib/shell-words.sh")" ]; then ok
+else ko "lib/shell-words.sh split() differs from tdd-team's words-lib.sh"; fi
 
 # --- scope: only reviewer-team agents ------------------------------------------------
 allow ''                          'rm -rf /'

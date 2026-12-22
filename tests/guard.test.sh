@@ -288,9 +288,14 @@ deny_write verifier src/a.ts
 # mutation testing: the verifier runs paths.json → commands.mutation on the changed source files
 # pinned to @stryker-mutator/core: a bare `bunx stryker` without it installed fetches the dead stryker 0.x
 mut='bunx --package @stryker-mutator/core stryker'
-allow verifier "$mut run --mutate src/a.ts"
-allow verifier "$mut run --mutate src/a.ts,src/b.ts"
-allow verifier "$mut run --mutate src/features/temperature/domain/average.ts"
+# through device-run only: it lets one mutation job run at a time on the whole computer
+deny  verifier "$mut run --mutate src/a.ts"
+allow verifier "\"$T/device-run\" mutation src/a.ts"
+allow verifier "\"$T/device-run\" --timeout 9 mutation src/a.ts src/features/temperature/domain/average.ts"
+for c in 'mutation' 'mutation test/a.test.ts' 'mutation README.md' 'mutation /etc/hosts' 'mutation ../x.ts' 'mutation -r'; do
+  deny verifier "\"$T/device-run\" $c"
+done
+for r in test-writer implementer refactorer committer; do deny $r "\"$T/device-run\" mutation src/a.ts"; done
 deny  verifier "$mut run --mutate src/a.ts; rm -rf src"
 deny  verifier "$mut init"
 deny  verifier 'bunx stryker run --mutate src/a.ts'
@@ -954,6 +959,13 @@ says  verifier "$T/artifact clean --yes" 'the person runs artifact clean'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 
 # --- simulator pool: devices (read-only for agents) and device-run (needs_device) ---------------------------------
+# Swift mutation: without a devices list muter runs directly; with one, only through device-run
+jq '.stack = "swift" | .commands.mutation = "muter run --files-to-mutate"' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+allow verifier 'muter run --files-to-mutate src/a.ts'
+deny  implementer 'muter run --files-to-mutate src/a.ts'
+jq '.stack = "swift" | .devices = ["iPhone 16"] | .commands.mutation = "muter run --files-to-mutate"' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+deny  verifier 'muter run --files-to-mutate src/a.ts'
+allow verifier "\"$T/device-run\" mutation src/a.ts"
 jq '.devices = ["iPhone 16,OS=26.0"] | .commands.test = "xcodebuild test -scheme App {destinations} -quiet" | .commands.test_targeted = "xcodebuild test -scheme App {destinations} -only-testing:{tests}" | .commands.test_suites = {"ui": {"command": "xcodebuild test -scheme UI {destinations}", "paths": ["UI/*"]}}' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
 for a in test-writer test-reviewer implementer refactorer verifier committer version-manager merge-guard; do
   allow $a "$T/device-run test"

@@ -91,7 +91,9 @@ run "$tmp/old"; expect_stale 'stale swift sandbox: names the missing TestReport 
 if [ "$before" = "$(snapshot "$tmp/old")" ] && [ "$hb" = "$(snapshot "$HOME")" ]; then ok; else ko 'stale check: wrote something (repo or home)'; fi
 if grep -qF 'xcodebuild' "$tmp/out"; then ko 'stale check: lists entries already there'; else ok; fi
 # on macOS init also wants the per-user temp and cache dirs, as getconf names them (none on Linux)
-darwin_dirs='[]'
+# and the folder device-run's turns are kept in, everywhere
+turns="~/Library/Caches/tdd-team"; [ "$(uname)" = Darwin ] || turns="${XDG_CACHE_HOME:-~/.cache}/tdd-team"   # shellcheck disable=SC2088  # written as is in the settings
+darwin_dirs=$(jq -nc --arg d "$turns" '[$d]')
 for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
   d=$(getconf "$v" 2>/dev/null) || continue
   d=$(cd "$d" 2>/dev/null && pwd -P) || continue

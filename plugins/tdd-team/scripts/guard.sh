@@ -216,44 +216,8 @@ if [ "$tool" != Bash ]; then
 fi
 
 # --- shell commands: split into words ----------------------------------------
-# split CMD → W (array). Single quotes are literal; double quotes may not contain $ ` \.
-# Unquoted, only letters, digits, non-ASCII and _ . / : = @ % + , - are allowed (and ~ mid-word, as in HEAD~1).
-split() {
-  local s=$1 n=${#1} i=0 ch q="" cur="" have=0
-  W=()
-  while [ "$i" -lt "$n" ]; do
-    ch=${s:$i:1}
-    i=$((i + 1))
-    if [ "$q" = "'" ]; then
-      if [ "$ch" = "'" ]; then q=""; else cur="$cur$ch"; fi
-    elif [ "$q" = '"' ]; then
-      case "$ch" in
-        '"') q="" ;;
-        '$'|'`'|\\) SPLIT_ERR="no \$, \` or \\ inside double quotes"; return 1 ;;
-        *) cur="$cur$ch" ;;
-      esac
-    else
-      case "$ch" in
-        ' ') [ $have = 1 ] && W[${#W[@]}]=$cur; cur=""; have=0 ;;
-        "'"|'"') q=$ch; have=1 ;;
-        [A-Za-z0-9_./:@%+,-]) cur="$cur$ch"; have=1 ;;
-        '=') [ $have = 1 ] || { SPLIT_ERR="no word may start with ="; return 1; }; cur="$cur$ch" ;;
-        '~')   # tilde expands at word start and after = or : ; elsewhere (HEAD~1) it is literal
-          case "$have:${cur: -1}" in 0:*|*:=|*::) SPLIT_ERR="no ~ expansion"; return 1 ;; esac
-          cur="$cur$ch" ;;
-        *)
-          case "$ch" in [[:print:]]|[[:cntrl:]]|[[:space:]])
-            SPLIT_ERR="no chaining, pipes, redirects, globs, expansions or substitutions (found '$ch')"; return 1 ;;
-          esac
-          cur="$cur$ch"; have=1 ;;   # non-ASCII byte (emoji, accents)
-      esac
-    fi
-  done
-  [ -n "$q" ] && { SPLIT_ERR="unterminated quote"; return 1; }
-  [ $have = 1 ] && W[${#W[@]}]=$cur
-  return 0
-}
-
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "${BASH_SOURCE[0]%/*}/words-lib.sh"
 c=$(jq -r '.tool_input.command // empty' <<<"$input")
 [[ $c == *$'\n'* || $c == *$'\r'* ]] && deny "one command per call, no newlines"
 c=${c#"${c%%[![:space:]]*}"}; c=${c%"${c##*[![:space:]]}"}
@@ -752,7 +716,7 @@ base_opt() {   # base_opt K : W[K] W[K+1] is "--base <ref>"
 # needs_device: with a "devices" list in paths.json, simulator tests run only through device-run, which picks
 # this branch's clones and holds a slot; simulator-runner keeps its own targeted xcodebuild runs.
 if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
-  deny "this project lists simulators under \"devices\": run tests with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
+  deny "this project lists simulators under \"devices\": run it with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
 fi
 case "${W[0]}" in
   drop-file)   # one replaced file, of a kind the role may write; the script checks nothing can be lost
@@ -802,7 +766,7 @@ case "${W[0]}" in
     # read-only views for every role; clone, delete and doctor --fix change simulators: not for agents
     case "${W[1]:-}" in
       list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"; allow ;;
-      destinations) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' (this branch's devices)"; allow ;;
+      destinations|destination) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' or 'devices destination' (this branch's devices)"; allow ;;
       udid) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} != -* ]] || deny "only 'devices udid <base device name>'"; allow ;;
       clone|delete)
         [ "$role" = worktree-manager ] || deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run"
@@ -838,7 +802,17 @@ case "${W[0]}" in
         [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
         [[ ${dkey#suite:} =~ ^[a-z0-9_-]+$ ]] && [ -n "$(cfgcmd "test_suites:${dkey#suite:}")" ] || deny "device-run: no such suite: ${dkey#suite:}"
         allow ;;
-      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name>'" ;;
+      mutation)
+        [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
+        [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run mutation needs the changed source files, one word each"
+        for ((j = k + 1; j < ${#W[@]}; j++)); do
+          f=${W[$j]}
+          [[ $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f" \
+            || deny "device-run mutation takes source files of this project (paths.json → src), one word each: $f"
+        done
+        [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
+        allow ;;
+      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> | mutation <files>'" ;;
     esac ;;
   worktree)
     [ "$role" = worktree-manager ] || deny "only worktree-manager manages worktrees"
@@ -1121,7 +1095,12 @@ case "$role" in
     is_exact format_check && allow ;;
 
   verifier)
-    is_cmd test coverage coverage_report lint mutation && allow
+    is_cmd test coverage coverage_report lint && allow
+    # one mutation job at a time on the whole computer: device-run holds the turn and removes the copies
+    # without a "devices" list device-run is not needed for Swift, and it may not reach the simulator service:
+    # it runs inside the sandbox, which only plain xcodebuild and muter commands are let out of
+    if jq -e '.stack == "swift" and (.devices | type) != "array"' <<<"$cfg_json" >/dev/null; then is_cmd mutation && allow; fi
+    is_cmd mutation && deny "run mutation testing as: \"$plugin_root/scripts/device-run\" mutation <file> <file>…"
     is_suite && allow
     is_targeted && allow
     is_exact format_check && allow ;;

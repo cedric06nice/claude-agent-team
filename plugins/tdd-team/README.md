@@ -32,8 +32,8 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
-| `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `udid`, `doctor`) | one set of simulator clones per branch (`xcrun simctl clone`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
-| `device-run` | agents that run tests, when `devices` is set | runs `test`, `coverage`, `test_targeted` or a suite on the branch's clones, holding one of N machine-wide slots | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
+| `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `destination`, `udid`, `doctor`) | one set of simulators per branch (`xcrun simctl create`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
+| `device-run` | agents that run tests, when `devices` is set; verifier, for mutation testing | runs `test`, `coverage`, `test_targeted`, a suite or `mutation` on the branch's simulators, within the computer's limit, one mutation job at a time | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
 | `worktree` | worktree-manager | one git worktree per campaign unit, next to the repository; copies the untracked files `campaign.copy_untracked` lists; removes a worktree only when it is clean and pushed | none | `<repo>.worktrees/<unit>` (or `campaign.worktree_root`) |
 | `campaign` | worktree-manager; planner and session-launcher read (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`check`, `sync`: `gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/` |
 | `launch-unit` | session-launcher | starts one unit's orchestrator session in its worktree: prints the command (manual), runs `claude -p` in the background (headless), or opens a terminal window | none itself; the session it starts reaches what a pipeline run reaches | `<git common dir>/tdd-team/campaigns/<id>/<unit>.log` (headless) |
@@ -68,20 +68,21 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 
 ## Simulator pool
 
-Two branches testing on the same simulator at once fail in confusing ways. List the simulators a project tests on in `paths.json`, and put `{destinations}` (or `{device:<name>}` for one udid) in the commands instead of a fixed `-destination`:
+Two branches testing on the same simulator at once fail in confusing ways. List the simulators a project tests on in `paths.json`, and put `{destinations}` (`{destination}` for the first one only, `{device:<name>}` for one udid) in the commands instead of a fixed `-destination`:
 
 ```json
 "devices": ["iPhone 16,OS=26.0", "iPad Pro 13-inch (M4)"],
-"campaign": { "max_devices_running": 2 },
+"campaign": { "max_simulators": 4 },
 "commands": {
   "test": "xcodebuild test -scheme MyApp {destinations} -enableCodeCoverage YES -derivedDataPath build/DerivedData -quiet",
   "test_targeted": "xcodebuild test -scheme MyApp {destinations} -derivedDataPath build/DerivedData -only-testing:{tests} -quiet"
 }
 ```
 
-- `"$TDD/scripts/devices" clone` (on the branch) makes one clone of each listed simulator for that branch, named `tdd-team <branch> <device>`. `devices delete` removes them after the merge, and `devices doctor` reports missing base devices, records of clones that are gone, and `tdd-team` clones nobody recorded (it never deletes those).
-- With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name>`. It fills in the branch's clones (the base devices by name when the branch has none), waits for one of N machine-wide slots, and runs the command. N is `campaign.max_devices_running`, else one per 8 GiB of memory. The guard refuses `xcodebuild` run directly, except for simulator-runner's own targeted runs, and test-select prints the device-run form as its `COMMAND:`.
-- Agents may read the pool (`devices list`, `destinations`, `udid`, `doctor`); creating and deleting clones is yours, or the campaign's worktree-manager for its units.
+- `"$TDD/scripts/devices" clone` (on the branch) makes a new simulator of each listed device for that branch, same model and iOS version, named `tdd-team <branch> <device>`. In a linked worktree `device-run` does it on the first run. Nothing is copied, so a simulator you have open is never shut down. `devices delete` removes them after the merge, and `devices doctor` reports missing base devices, records of clones that are gone, and `tdd-team` clones nobody recorded (it never deletes those).
+- With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name>`. It fills in the branch's simulators (the listed devices by name when the branch has none), waits for its turn, runs the command without a shell, and shuts down only the branch's own simulators afterwards. The limit, `campaign.max_simulators` (else one per 8 GiB of memory), counts simulators: two worktrees testing on two devices each use 4, and the ones you have open count too. A run always goes ahead when no other one is going, even above the limit.
+- On a Swift project `device-run` runs `xcodebuild test`, `xcodebuild build` and `muter run`, and nothing else. The guard refuses `xcodebuild` run directly, except for simulator-runner's own targeted runs, and test-select prints the device-run form as its `COMMAND:`.
+- Agents may read the pool (`devices list`, `destinations`, `destination`, `udid`, `doctor`); creating and deleting clones is yours, or the campaign's worktree-manager for its units.
 
 ## Campaigns
 
@@ -119,7 +120,7 @@ Result bundles, coverage reports and screenshots pile up in `build/` and `covera
 "$TDD/scripts/artifact" clean --yes     # remove it
 ```
 
-Only recorded paths are removed, only for branches whose pull request `gh` reports as MERGED, and only while they are still untracked and inside their worktree. No agent may run `clean`.
+Only recorded paths are removed, only for branches whose pull request `gh` reports as MERGED, and only while they are still untracked and inside their worktree. A mutation run removes its own project copies; one that was interrupted leaves them recorded, for `clean`. No agent may run `clean`.
 
 Agents also run the project's own commands from `.claude/paths.json` (tests, lint, format, coverage, mutation) and `git`/`gh`, inside Claude Code's Bash sandbox; the guard limits each agent to its own.
 

@@ -73,6 +73,21 @@ git -C "$proj" rev-parse -q --verify refs/heads/feat/12-cart >/dev/null && ok ||
 out=$(run remove u4); [ $? -eq 0 ] && ok || ko "no commits beyond origin: removed ($out)"
 out=$(run remove nope); [ $? -eq 1 ] && ok || ko "unknown unit: $out"
 
+# --- a squash merge: the commits are on main under another sha, and GitHub says which head it merged ----------
+mkdir -p "$tmp/bin"
+printf '#!/usr/bin/env bash\n[ "$1 $2" = "pr view" ] || exit 9\ncat "$GH_PR" 2>/dev/null || exit 1\n' >"$tmp/bin/gh"; chmod +x "$tmp/bin/gh"
+export GH_PR="$tmp/pr.json"
+sq() { PATH="$tmp/bin:$PATH" run remove u7; }
+run add u7 feat/7-sq >/dev/null; echo q >"$home/u7/src/q.ts"; git -C "$home/u7" add -A; git -C "$home/u7" commit -qm q
+head=$(git -C "$home/u7" rev-parse HEAD)
+out=$(sq); [ $? -eq 1 ] && ok || ko "no pull request: kept ($out)"
+echo "{\"state\": \"OPEN\", \"headRefOid\": \"$head\"}" >"$GH_PR"; out=$(sq); [ $? -eq 1 ] && ok || ko "open: kept ($out)"
+echo '{"state": "MERGED", "headRefOid": "0000000000000000000000000000000000000000"}' >"$GH_PR"; out=$(sq); [ $? -eq 1 ] && ok || ko "merged before the last commit: kept ($out)"
+echo "{\"state\": \"MERGED\", \"headRefOid\": \"$head\"}" >"$GH_PR"
+echo dirty >"$home/u7/src/d.ts"; out=$(sq); [ $? -eq 1 ] && ok || ko "merged but dirty: kept ($out)"; rm "$home/u7/src/d.ts"
+out=$(sq); [ $? -eq 0 ] && ok || ko "merged at this commit: removed ($out)"
+[ ! -d "$home/u7" ] && ok || ko 'u7 folder gone'
+
 # --- usage ---------------------------------------------------------------------------------------------------
 for a in '' 'add' 'add U1 feat/x' 'add ../x feat/x' 'add u5 "-b x"' 'add u5 "a b"' 'path' 'remove' 'list x' 'nope'; do
   eval "set -- $a"

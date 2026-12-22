@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # settings-lib.sh — sourced by the plugin's scripts: the project's settings with their final values.
 #
-# settings_load ROOT reads ROOT/.claude/paths.json (shared, in git), overlays .claude/paths.local.json (one
+# settings_load ROOT [JSON LOCAL-ROOT] reads ROOT/.claude/paths.json (shared, in git; or takes JSON, and the
+# local file of LOCAL-ROOT, when ROOT holds code nobody has reviewed yet), overlays .claude/paths.local.json (one
 # person's computer, never in git; a linked worktree without one uses the main checkout's), fills in the
 # calculated values of the commands, and sets:
 #   cfg_json   the resolved settings, for jq … <<<"$cfg_json"
@@ -67,17 +68,19 @@ SETTINGS_CHECK='
   end'
 
 settings_load() {
-  local root=${1%/} file common main local_json bad ph map name val branch
+  local root=${1%/} lroot=${3:-$1} file common main local_json bad ph map name val branch
   cfg_json="" cfg_err="" cfg_gaps="" cfg_local=""
   file="$root/.claude/paths.json"
-  [ -f "$file" ] || { cfg_err="missing $file"; return 1; }
-  jq -e 'type == "object"' "$file" >/dev/null 2>&1 || { cfg_err="$file is not valid JSON"; return 1; }
-  cfg_json=$(cat "$file")
+  if [ $# -ge 2 ]; then cfg_json=$2; else
+    [ -f "$file" ] || { cfg_err="missing $file"; return 1; }
+    cfg_json=$(cat "$file")
+  fi
+  jq -e 'type == "object"' <<<"$cfg_json" >/dev/null 2>&1 || { cfg_err="$file is not valid JSON"; return 1; }
 
-  cfg_local="$root/.claude/paths.local.json"
+  lroot=${lroot%/}; cfg_local="$lroot/.claude/paths.local.json"
   if [ ! -e "$cfg_local" ] && [ ! -L "$cfg_local" ]; then
     cfg_local=""
-    common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null)
+    common=$(git -C "$lroot" rev-parse --git-common-dir 2>/dev/null)
     case "$common" in
       ""|.git) ;;
       */.git) main=${common%/.git}; [ -e "$main/.claude/paths.local.json" ] || [ -L "$main/.claude/paths.local.json" ] && cfg_local="$main/.claude/paths.local.json" ;;

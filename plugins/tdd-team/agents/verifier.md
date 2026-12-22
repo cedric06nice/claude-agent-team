@@ -27,7 +27,7 @@ Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bu
 
 ## Mutation testing
 - Mutate only the source files this branch changed: `git diff --name-only origin/<default>...HEAD`, keeping files that match `src` and not `test` in `paths.json`. None → skip it and say `MUTATION: skipped (no changed source files)`.
-- Run `commands.mutation` exactly as spelled, followed by the files: joined with commas when the command ends in an option such as `--mutate` or `--files-to-mutate`, as separate words otherwise. One call, no retries.
+- Run `"${CLAUDE_PLUGIN_ROOT}/scripts/device-run" mutation <file> <file>…`, one word per file: it adds them to `commands.mutation`, waits for its turn (one mutation job at a time on the computer), uses this branch's simulator and removes the copies afterwards. A Swift project without a `devices` list is the exception: there run `commands.mutation` itself, the files joined with commas. Exit 5 means another job is still running: call it again. Otherwise one call, no retries.
 - Read the mutation score (killed ÷ valid mutants) and every surviving mutant: file, line, mutator, and the changed code.
 - Add `MUTATION: XX.XX%` to NEXT_INPUT, then the survivors one per line as `file:line mutator: original → mutant`, grouped by layer.
 - `mutation_min` in `paths.json` is the gate: a score below it is a failure. Without `mutation_min` the run is report-only: survivors never make you fail.
