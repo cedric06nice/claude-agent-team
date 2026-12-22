@@ -38,12 +38,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 command -v jq >/dev/null 2>&1 || die "jq is required"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root" || die "cannot enter $root"
 cfg=.claude/paths.json
 [ -f "$cfg" ] || die "no $cfg: set the project up with /tdd-team:init first"
-jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || die "$cfg is not valid JSON"
-stack=$(jq -r '.stack // empty' "$cfg")
+settings_load "$root" || die "$cfg_err"
+stack=$(jq -r '.stack // empty' <<<"$cfg_json")
 
 if [ -z "$base" ]; then
   base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=origin/main
@@ -51,7 +55,7 @@ fi
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "unknown base: $base"
 mb=$(git merge-base "$base" HEAD) || die "no merge base between $base and HEAD"
 
-globs() { jq -r --arg k "$1" '(.[$k] // [])[] | strings' "$cfg"; }
+globs() { jq -r --arg k "$1" '(.[$k] // [])[] | strings' <<<"$cfg_json"; }
 matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match across /)
   local p
   while IFS= read -r p; do
@@ -64,7 +68,7 @@ matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match
 }
 # extra suites: commands.test_suites and top-level test_suites; the object form may list `paths`
 suites_json=$(jq -c '((.commands.test_suites // {}) | if type == "object" then . else {} end)
-  + ((.test_suites // {}) | if type == "object" then . else {} end)' "$cfg")
+  + ((.test_suites // {}) | if type == "object" then . else {} end)' <<<"$cfg_json")
 suite_paths() { jq -r --arg n "$1" '.[$n] | objects | (.paths // [])[] | strings' <<<"$suites_json"; }
 suite_list() { jq -r 'keys[]' <<<"$suites_json"; }
 
@@ -183,7 +187,7 @@ while IFS= read -r f; do
 done <<<"$changed"
 
 # --- the targeted command --------------------------------------------------------------------------
-tpl=$(jq -r '.commands.test_targeted // empty | strings' "$cfg")
+tpl=$(jq -r '.commands.test_targeted // empty | strings' <<<"$cfg_json")
 cmdline="none"
 TESTS=${TESTS# } SUITES=${SUITES# }
 if [ -z "$tpl" ]; then
@@ -213,9 +217,8 @@ fi
 
 # with a simulator pool ("devices" in paths.json) the run goes through device-run, which fills in the
 # destinations and holds a slot; the guard refuses xcodebuild run directly there
-if [ "$(jq -r '.devices // [] | length' "$cfg" 2>/dev/null)" != 0 ] && [ -n "$tpl" ] && [ -n "$TESTS" ] && [[ $cmdline != none* ]]; then
-  self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
-  cmdline="\"$(cd "$(dirname "$self")" && pwd -P)/device-run\" test_targeted $TESTS"
+if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [ -n "$tpl" ] && [ -n "$TESTS" ] && [[ $cmdline != none* ]]; then
+  cmdline="\"$here/device-run\" test_targeted $TESTS"
 fi
 
 echo "test-select: $n changed file(s) since ${mb:0:7} ($base)"

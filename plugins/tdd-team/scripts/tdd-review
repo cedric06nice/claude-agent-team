@@ -5,7 +5,7 @@
 #   tdd-review read N            the open reviewer-team items on PR N, as JSON: each open thread the
 #                                reviewer opened, plus the items of its last review that only live in
 #                                the review body (lines outside the diff)
-#   tdd-review reply N ITEM      post <git dir>/tdd-team/reply.md as the answer to ITEM (R2-1): a reply
+#   tdd-review reply N ITEM      post .tdd-team/reply.md as the answer to ITEM (R2-1): a reply
 #                                in its thread, or a PR comment for a body-only item; the file is
 #                                removed once posted
 #
@@ -36,11 +36,13 @@ gh() {
   return "$rc"
 }
 # words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
-ai_ref() {
-  printf '%s' "$1" | grep -Eiq '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' && return 0
-  printf '%s' "$1" | grep -Eq '(^|[^[:alnum:]])AI([^[:alnum:]]|$)'
+ai_ref() {   # prints the first one it finds
+  local w
+  w=$(printf '%s' "$1" | grep -Eio '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' | head -n 1)
+  [ -n "$w" ] || w=$(printf '%s' "$1" | grep -Eo '(^|[^[:alnum:]])AI([^[:alnum:]]|$)' | head -n 1)
+  [ -n "$w" ] && printf '%s' "$w" | sed 's/^[^[:alnum:]]*//; s/[^[:alnum:]]*$//'
 }
-gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+git rev-parse --absolute-git-dir >/dev/null 2>&1 || die "not inside a git repository"
 
 # load N : the open items of PR N → $items (JSON), $pr (JSON)
 load() {
@@ -94,12 +96,12 @@ case "$1" in
       '{number: $pr.number, branch: $pr.headRefName, head: $pr.headRefOid, base: $pr.baseRefName} + $r' ;;
 
   reply)
-    f="$gitdir/tdd-team/reply.md"
-    [ -f "$f" ] && [ ! -L "$f" ] || die "no reply file: $f"
+    f="$(git rev-parse --show-toplevel)/.tdd-team/reply.md"
+    [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "${f%/*}" ] || die "no reply file: $f"
     text=$(cat "$f") || die "cannot read $f"
     [ -n "${text//[[:space:]]/}" ] || die "the reply is empty"
     [ "${#text}" -le 4000 ] || die "the reply is longer than 4000 characters"
-    ai_ref "$text" && die "the reply mentions an AI tool: rephrase it"
+    found=$(ai_ref "$text") && die "the reply mentions an AI tool ($found): rephrase it"
     load "$2"
     item=$(jq -c --arg id "$3" '.items[] | select(.id == $id)' <<<"$items")
     [ -n "$item" ] || die "no open reviewer-team item $3 on PR #$2"

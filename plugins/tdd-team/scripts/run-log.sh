@@ -4,7 +4,7 @@
 # agent's hand-back block beside it (the checkpoint a resumed run reads), and rewrites
 # <git dir>/tdd-team/report.md and resume.md after every stop.
 #   run-log.sh                      hook mode: event read from the hook payload on stdin
-#   run-log.sh refusal ROLE REASON  guard mode: stdin is the PreToolUse payload the guard refused
+#   run-log.sh refusal ROLE REASON RULE PROGRAM  guard mode: stdin is the PreToolUse payload the guard refused
 # A logger must never change what happens: on SubagentStop, exit 2 or JSON on stdout would keep
 # the agent running. So this always exits 0, prints nothing, and gives up silently on any error
 # (stderr is silenced per command rather than for the whole script, so xtrace coverage still works).
@@ -31,8 +31,9 @@ esac
 # only the team's own agents: the guard already filters, the hooks see every subagent
 [ "$kind" = refusal ] || [[ $agent == tdd-team:?* ]] || exit 0
 
-cwd=$(field cwd)
-root=${CLAUDE_PROJECT_DIR:-$cwd}
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "${BASH_SOURCE[0]%/*}/root-lib.sh"
+root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$(field cwd)")
 { [ -n "$root" ] && [ -d "$root" ]; } || exit 0
 gitdir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 branch=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=""
@@ -62,7 +63,8 @@ case "$kind" in
     # with the refused command or path, so a reason that does not quote it can still be traced
     what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input" 2>/dev/null)
     line=$(jq -c --arg tool "$(field tool_name)" --arg reason "${3:-}" --arg what "$what" \
-      '. + {tool: $tool, input: ($what | .[0:300]), reason: ($reason | .[0:300])}' <<<"$line") ;;
+      --arg rule "${4:-}" --arg program "${5:-}" \
+      '. + {tool: $tool, rule: $rule, program: $program, input: ($what | .[0:300]), reason: ($reason | .[0:300])}' <<<"$line") ;;
   stop)
     transcript=$(field agent_transcript_path)
     handback=$(field last_assistant_message)

@@ -91,7 +91,9 @@ run "$tmp/old"; expect_stale 'stale swift sandbox: names the missing TestReport 
 if [ "$before" = "$(snapshot "$tmp/old")" ] && [ "$hb" = "$(snapshot "$HOME")" ]; then ok; else ko 'stale check: wrote something (repo or home)'; fi
 if grep -qF 'xcodebuild' "$tmp/out"; then ko 'stale check: lists entries already there'; else ok; fi
 # on macOS init also wants the per-user temp and cache dirs, as getconf names them (none on Linux)
-darwin_dirs='[]'
+# and the folder device-run's turns are kept in, everywhere
+turns='~'/Library/Caches/tdd-team; [ "$(uname)" = Darwin ] || turns="${XDG_CACHE_HOME:-~/.cache}/tdd-team"   # written as is in the settings
+darwin_dirs=$(jq -nc --arg d "$turns" '[$d]')
 for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
   d=$(getconf "$v" 2>/dev/null) || continue
   d=$(cd "$d" 2>/dev/null && pwd -P) || continue
@@ -106,6 +108,18 @@ rm -f "$HOME/.claude/settings.json"
 git init -q "$tmp/oldts"; mkdir -p "$tmp/oldts/.claude"; echo '{"stack": "typescript"}' >"$tmp/oldts/.claude/paths.json"
 echo '{"sandbox": {"enabled": true}}' >"$tmp/oldts/.claude/settings.local.json"
 run "$tmp/oldts"; expect_stale 'stale typescript sandbox: names the missing host' $? 'registry.npmjs.org'
+
+# a name in CLAUDE.md that is not true here
+git init -q "$tmp/name"; mkdir -p "$tmp/name/.claude" "$tmp/name/Tally.xcodeproj"; touch "$tmp/name/Tally.xcodeproj/project.pbxproj"
+echo '{"stack": "swift"}' >"$tmp/name/.claude/paths.json"; cp "$tmp/old/.claude/settings.local.json" "$tmp/name/.claude/"
+jq --arg w "$tr_cache" '.sandbox.filesystem.allowWrite += [$w]' "$tmp/name/.claude/settings.local.json" >"$tmp/s.json" && mv "$tmp/s.json" "$tmp/name/.claude/settings.local.json"
+printf '## Versioning\n- **Swift / Xcode**: `MyApp.xcodeproj/project.pbxproj` → `MARKETING_VERSION`\n' >"$tmp/name/CLAUDE.md"
+before=$(cat "$tmp/name/CLAUDE.md"; snapshot "$tmp/name")
+run "$tmp/name"; code=$?
+if [ "$code" -eq 0 ] && jq -e '(.systemMessage | contains("write Tally")) and (.hookSpecificOutput.additionalContext | contains("write Tally"))' "$tmp/out" >/dev/null 2>&1; then ok; else ko "placeholder in CLAUDE.md: exit $code, out '$(cat "$tmp/out")'"; fi
+if [ "$before" = "$(cat "$tmp/name/CLAUDE.md"; snapshot "$tmp/name")" ]; then ok; else ko 'name check: wrote something'; fi
+rm "$tmp/name/.claude/settings.local.json"; run "$tmp/name"; expect_sandbox_nudge 'with the sandbox off too: both are said' $?
+if grep -qF 'write Tally' "$tmp/out" && jq -e . "$tmp/out" >/dev/null; then ok; else ko "both: '$(cat "$tmp/out")'"; fi
 
 echo "init-nudge tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

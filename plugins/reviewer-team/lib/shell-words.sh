@@ -1,6 +1,6 @@
 # reviewer-team shell words — split a command the way the shell would, refusing anything beyond
 # plain word splitting. Sourced by scripts/guard.sh (to vet a command) and scripts/review-run (to run a
-# paths.json command without eval). The split function is a copy of tdd-team's guard; tests/
+# paths.json command without eval). The split function is a copy of tdd-team's words-lib.sh; tests/
 # reviewer-guard.test.sh fails if the two drift apart. Written for bash 3.2 (macOS /bin/bash).
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # W and SPLIT_ERR are read by the caller
@@ -18,7 +18,10 @@ split() {
     elif [ "$q" = '"' ]; then
       case "$ch" in
         '"') q="" ;;
-        '$'|'`'|\\) SPLIT_ERR="no \$, \` or \\ inside double quotes"; return 1 ;;
+        '$'|'`') SPLIT_ERR="no \$ or \` inside double quotes (single quotes keep them as they are)"; return 1 ;;
+        \\)   # the shell keeps it, except before one of these
+          case "${s:$i:1}" in '$'|'`'|'"'|\\|'') SPLIT_ERR="no \\ before \$, \`, \" or \\ inside double quotes (use single quotes)"; return 1 ;; esac
+          cur="$cur$ch" ;;
         *) cur="$cur$ch" ;;
       esac
     else

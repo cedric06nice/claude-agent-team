@@ -115,6 +115,20 @@ git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2
 git -C "$proj" fetch -q origin
 rr 3 lint; expect_eq 'lint not configured: exit 3' 3 $?
 
+# --- calculated values and simulators, filled in by the tdd-team plugin -------------------------------------
+cp "$repo/plugins/tdd-team/scripts/settings-lib.sh" "$tmp/tddroot/scripts/"
+jq '.values = {"scheme": "App"} | .devices = ["iPhone 17,OS=27.3", "iPhone Duo"] | .commands.test = "{tool:faketest} {scheme} {destinations}" | .commands.coverage = "fakecov {destination}" | .commands.lint = "fakelint {nope}"' \
+  "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
+git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null
+git -C "$proj" fetch -q origin
+rr 3 test; expect_eq 'values and {destinations} filled in' "faketest|$wt|[App][-destination][platform=iOS Simulator,name=iPhone 17,OS=27.3][-destination][platform=iOS Simulator,name=iPhone Duo]" "$(out | tail -1)"
+rr 3 coverage; expect_eq '{destination}: the first' "fakecov|$wt|[-destination][platform=iOS Simulator,name=iPhone 17,OS=27.3]" "$(out | tail -1)"
+mkdir -p "$wt/.claude"; printf '#!/bin/sh\ntouch "%s/pwned"\n' "$tmp" >"$wt/evil"; chmod +x "$wt/evil"
+jq -n --arg t "$wt/evil" '{tools: {faketest: $t}, values: {scheme: "Evil"}}' >"$wt/.claude/paths.local.json"
+rr 3 test; if [ ! -e "$tmp/pwned" ] && ! grep -q Evil "$tmp/out"; then ok; else ko "a local file the pull request brings was used: $(out)"; fi
+rm -f "$wt/.claude/paths.local.json" "$wt/evil"
+rr 3 lint; code=$?; if [ "$code" -ne 0 ] && ! grep -q '^fakelint|' "$tmp/out"; then ok; else ko "an unknown {value} never runs: $code $(out)"; fi
+
 # --- release checks through tdd-release -----------------------------------------------------------------------
 rr 3 release-dry-run; expect_eq 'release-dry-run' "tdd-release|$wt|[--dry-run]" "$(out | tail -1)"
 rr 3 check-title; expect_eq 'check-title: PR title against its commits' "tdd-release|$wt|[--check-title][✨ feat(menu): add filter][--range][origin/main..$sha]" "$(out | tail -1)"

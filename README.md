@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace (`cedric06nice-tools`) with two plugins:
 
-- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 25 least-privilege agents.
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 22 least-privilege agents.
 - **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). Details: [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 The setup guide below goes from a bare Mac to a repository where the tdd-team opens PRs, CI cuts releases, and reviewer-team reviews (and optionally merges) every night. Steps 1 to 3 are needed once per Mac; steps 4 to 9 once per repository. Every command is meant to be copied as is, after setting the variables in step 4.
@@ -70,6 +70,16 @@ Agents, hooks and skills call every plugin script by its full path, `"${CLAUDE_P
 ```
 
 It never writes outside your home folder, prints each link it makes, and leaves an existing file of the same name alone. The links point at the installed version: run it again after a plugin update.
+
+### Upgrading from 2.x (campaigns)
+
+3.0.0 changes how a campaign runs. A project worked one issue at a time needs nothing new: its `paths.json` stays valid.
+
+- **Finish or drop a running 2.x campaign first.** Its record has no list of files per unit, so 3.0.0 cannot take it over. Remove its worktrees with 2.x (`scripts/worktree remove`) before you update.
+- **Start a campaign with `/tdd-team:campaign`**, in a normal session of the repository. The `campaign`, `worktree-manager` and `session-launcher` agents and the `worktree` and `launch-unit` scripts are gone: `claude --agent campaign` no longer works. The app now makes each unit's worktree and session.
+- **`campaign.worktree_root` and `campaign.copy_untracked` are no longer read.** `campaign.max_parallel` and `campaign.max_simulators` are (`max_devices_running` still works as the latter's old name).
+- **Values of one computer go in `.claude/paths.local.json`**, which git ignores, and `paths.json` keeps what everyone shares.
+- **If you call `scripts/campaign` yourself:** a unit now needs `--files`, and an approval needs your words and where you wrote them.
 
 ### Upgrading from 1.x (`bin/` → `scripts/`)
 
@@ -155,7 +165,7 @@ It runs `scripts/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it 
 
 Then finish what it asks for, in the same session:
 
-- Check `.claude/paths.json`: `src` and `test` folders exist, every command runs, `coverage_min` ≥ 75. Swift: replace every `MyApp` (scheme from `xcodebuild -list`, simulator from `xcrun simctl list devices available`). A SwiftPM package needs `--disable-sandbox` after `swift build` / `swift test`.
+- Check `.claude/paths.json`: `src` and `test` folders exist, every command runs, `coverage_min` ≥ 75. Swift: replace every `MyApp` init could not fill in, here and in `CLAUDE.md` (it lists them; scheme from `xcodebuild -list`, simulator from `xcrun simctl list devices available`). A SwiftPM package needs `--disable-sandbox` after `swift build` / `swift test`.
 - Extra test runners (optional): `commands.test_suites` maps a suite name (`[a-z0-9_-]+`) to a command, for tests the main `test` command does not run, such as shell tests next to `xcodebuild`:
   ```json
   "commands": {
@@ -411,21 +421,25 @@ claude-agent-team/
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json       manifest: version, network hosts, icon
 │   ├── .claude-plugin/icon.png          the directory listing icon
-│   ├── agents/                          orchestrator, campaign conductor + 24 agents
+│   ├── agents/                          orchestrator, campaign planner + 21 agents
 │   ├── scripts/tdd-changelog            writes CHANGELOG.md from git history
 │   ├── scripts/tdd-issue                files found problems as issues, or private security advisories on public repos
 │   ├── scripts/tdd-init                 writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
 │   ├── scripts/tdd-release              computes and writes the next release (CI; --dry-run for agents)
 │   ├── scripts/tdd-report               the run report: time, tokens, loops and refusals per role
 │   ├── scripts/tdd-review               reads a reviewer-team review and posts replies ("Address review on PR #N")
-│   ├── scripts/worktree                 one git worktree per campaign unit
-│   ├── scripts/campaign                 the campaign record: units, order, states, approvals
-│   ├── scripts/launch-unit              starts a unit's orchestrator session (manual, headless, terminal)
+│   ├── skills/campaign, skills/unit     the campaign conductor, and one unit of it, each a session of its own
+│   ├── scripts/campaign                 the campaign record: units, order (wait or stack), states, approvals, clean-up
+│   ├── scripts/unit                     what a unit reports: status, questions, answers, the finished check
+│   ├── scripts/evidence.sh              hook: which gates passed on which commit
+│   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
+│   ├── scripts/unit-stop.sh             hook: a unit's session never stops without saying how the unit stands
+│   ├── scripts/outside.sh               starts the simulator scripts outside the sandbox, for a call the guard allowed
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
 │   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   ├── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
-│   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json
+│   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json; says which names in CLAUDE.md are not true
 │   ├── skills/
 │   │   ├── application-versioning/      commit, version, release-notes workflow
 │   │   ├── fix-build/                   manual build-fix loop (/tdd-team:fix-build)
@@ -484,7 +498,7 @@ Two settings decide whether it can finish without you at the keyboard:
 
 ## Mutation testing
 
-`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `scripts/tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
+`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier runs it as `scripts/device-run mutation <files>`: one mutation job at a time on the computer, on the branch's own simulator whatever device `muter.conf.yml` names, and the project copies muter leaves are removed. A Swift project without a `devices` list runs `muter` directly. The verifier reports `MUTATION: XX.XX%` and every surviving mutant. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `scripts/tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
 
 ## Run report
 
@@ -503,47 +517,50 @@ Two modes, set by `release` in `.claude/paths.json`:
 
 | Agent | May write | May run |
 |---|---|---|
-| test-writer | `test` globs | git read, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/artifact add` |
-| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/artifact add` |
+| test-writer | `test` globs | git read, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `test` files |
+| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `src` and `deps` files |
 | doc-writer | `docs` globs | — |
 | version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `scripts/tdd-changelog [--check]`, `scripts/tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, test_suites, coverage |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test, test_suites |
-| issue-filer | its issue file (`<git-dir>/tdd-team/issue.md`) | git read, `scripts/tdd-issue list`, `scripts/tdd-issue file <kind> [<severity>]` |
+| issue-filer | its issue file (`.tdd-team/issue.md`, never committed) | git read, `scripts/tdd-issue list`, `scripts/tdd-issue file <kind> [<severity>]` |
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/`, `scripts/wait-result`, `scripts/artifact add` |
-| campaign (conductor) | — | — (no Bash; it works through the three agents below) |
+| a session leading a campaign (`/tdd-team:campaign`) | nothing in the repository | git read, `gh issue view/list`, `scripts/campaign`, `scripts/preflight`, `scripts/unit status / answered / answer`, `scripts/settings`; answers and approvals only in words you wrote to it, after the question or the finished commit. Started from it, git-publisher, issue-filer and review-replier act only for an approved unit of its campaign, at the approved commit |
 | campaign-planner | — | git read, `gh issue view/list`, `scripts/campaign check / status / doctor`, `scripts/tdd-issue list` |
-| worktree-manager | the unit's approval record (`<git common dir>/tdd-team/campaigns/<id>/<unit>/approval.md`) | `scripts/worktree`, `scripts/campaign`, `scripts/devices clone / delete`, `scripts/artifact clean [--branch b] [--yes]` |
-| session-launcher | — | `scripts/launch-unit`, `scripts/campaign check / status / doctor` |
-| git-publisher | its PR body file (`<git-dir>/tdd-team/pr-body.md`) | git read, `git push -u origin <current-branch>` (never the default branch), gh pr create/view/edit/list |
+| a session working a unit (`/tdd-team:unit`) | — | git read, `scripts/unit`, `scripts/campaign ready / may-push / approve / set <id> <unit> published --pr <n>`; answers and approvals as above |
+| git-publisher | its PR body file (`.tdd-team/pr-body.md`, never committed) | git read, `git push origin <current-branch>`, or an approved unit's branch in a session leading a campaign (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites and `scripts/test-select` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
 
-With a `devices` list in `paths.json` (see [Simulator pool](plugins/tdd-team/README.md#simulator-pool)), every agent above that may run tests runs them only through `scripts/device-run`, and `xcodebuild` run directly is refused for all but simulator-runner. Agents may read the pool with the devices script's `list`, `destinations`, `udid` and `doctor`; creating and deleting clones stays with you and the campaign's worktree-manager.
+With a `devices` list in `paths.json` (see [Simulator pool](plugins/tdd-team/README.md#simulator-pool)), every agent above that may run tests runs them only through `scripts/device-run`, and `xcodebuild` run directly is refused for all but simulator-runner. Agents may read the pool with the devices script's `list`, `destinations`, `udid` and `doctor`; creating and deleting them stays with you, `device-run` and the campaign's clean-up.
 
 Every agent that has Bash may also search: on native macOS and Linux builds Claude Code gives such an agent no Glob or Grep tool (it searches with `find` and `grep`, run as embedded bfs and ugrep), so the guard allows read-only `find`, `grep` and `ls` inside the project. `find` takes only tests such as `-name`, `-path`, `-type` and `-maxdepth` (never `-exec`, `-ok`, `-delete`, `-fprint`, `-L`); `grep` takes the usual read flags but not `-R`, `-f` or `-z`; any path, and any symlink on the way to it, must stay in the project. Agents without Bash (architect, the four reviewers, doc-writer, the orchestrator) keep the Glob and Grep tools and get no shell.
 
-On Swift, test-writer, test-reviewer and the verifier may also read why a test failed from its result bundle, without asking you: `xcrun xcresulttool get test-results summary|tests|test-details [--test-id <id>] --path build/<name>.xcresult [--compact]`. Only those three read-only queries (never `export`, `merge`, `compare` or `metadata`, which write), and only on a bundle under `build/` in the project, symlinks included. The Swift template's test command passes `-derivedDataPath build/DerivedData`, so every run leaves its bundle in `build/DerivedData/Logs/Test/`, and `/tdd-team:init` adds `/build/` to `.git/info/exclude` unless git already ignores it.
+On Swift, test-writer, test-reviewer, implementer, refactorer and the verifier may also read why a test failed from its result bundle, without asking you: `xcrun xcresulttool get test-results summary|tests|test-details [--test-id <id>] --path build/<name>.xcresult [--compact]`. Only those three read-only queries (never `export`, `merge`, `compare` or `metadata`, which write), and only on a bundle under `build/` in the project, symlinks included. The Swift template's test command passes `-derivedDataPath build/DerivedData`, so every run leaves its bundle in `build/DerivedData/Logs/Test/`, and `/tdd-team:init` adds `/build/` to `.git/info/exclude` unless git already ignores it.
 
-Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. The main session and other agents are not affected.
+Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. In a linked worktree of the repository, that worktree is the project: an agent working there cannot write to the main checkout or to another unit's worktree. Outside the project an agent may read two things only: the output the app saved for its own session, and the Xcode DerivedData folder built from its own checkout. The second refusal of the same rule for the same agent (or of a call already refused to another agent of its role) ends that agent, with the refused call, the rule and the fix as its last words. The guard compares against the final commands, after [calculated values](plugins/tdd-team/README.md#settings-shared-local-and-calculated) are filled in. The main session and other agents are not affected, except a session that took a campaign unit or leads a campaign. A branch that belongs to a campaign is pushed only at the exact commit you approved.
 
-The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Seatbelt on macOS), which `/tdd-team:init` turns on in the project's `.claude/settings.local.json` (kept out of git: its paths are per machine): `enabled`, `failIfUnavailable`, `allowUnsandboxedCommands: false`, the stack's package hosts plus GitHub under `network.allowedDomains`, its package cache under `filesystem.allowWrite`, and `enableWeakerNetworkIsolation` so `gh` can verify GitHub's certificate. On Swift it also lists under `excludedCommands` the commands that cannot work inside Seatbelt: `xcodebuild test`/`build` and `muter run` (xctest needs a pseudo-terminal), `xcrun simctl list`/`ui`/`boot` (the simulator service is out of reach) and `swiftlint` (it fails there, so lint never exited 0); the guard still holds each agent to its own commands. When the repository's commits are signed through 1Password (`commit.gpgsign`, `gpg.format ssh`, `gpg.ssh.program` = `op-ssh-sign`), init also adds the 1Password agent socket, by its real path and nothing else, to `network.allowUnixSockets`, so committer can sign inside the sandbox; 1Password still asks you to approve signatures as it is set to. Other signers are not opened: init says so, and those commits have to be made outside the sandbox. The guard refuses any agent call that sets `dangerouslyDisableSandbox`, and the SessionStart hook warns when a repo with `paths.json` has the sandbox off, or has it on but lacks entries the installed init would add (settings written by an older plugin): it runs `scripts/tdd-init --check-sandbox`, which writes nothing, and names the missing entries so you know to rerun `/tdd-team:init`. Swift is the exception: `xcodebuild test` cannot run sandboxed (xctest needs a pseudo-terminal), so init excludes `xcodebuild test *` and `xcodebuild build *` and the guard's bare-command rule is the only control on them; it also allows writes to the per-user temp and cache folders (`getconf DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`) for xccov and SwiftPM, and to `~/Library/Caches/com.apple.dt.Xcode/TestReport`, where `xcresulttool` leaves an empty folder per read (it finds that cache through `~/Library`, not `TMPDIR`). Rerun init in an existing Swift repo to pick up a new entry: it merges into the settings already there. A SwiftPM package's own `swift build` / `swift test` need `--disable-sandbox` in `paths.json`, since SwiftPM's sandbox cannot nest. The sandbox is not a full security boundary either: sandboxed commands can still read most files, so add `sandbox.credentials` entries for anything sensitive.
+The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Seatbelt on macOS), which `/tdd-team:init` turns on in the project's `.claude/settings.local.json` (kept out of git: its paths are per machine): `enabled`, `failIfUnavailable`, `allowUnsandboxedCommands: false`, the stack's package hosts plus GitHub under `network.allowedDomains`, its package cache under `filesystem.allowWrite`, and `enableWeakerNetworkIsolation` so `gh` can verify GitHub's certificate. On Swift with a `devices` list, the guard itself starts two of the plugin's scripts outside the sandbox, because a script cannot be excluded by its path: `device-run`, which runs only `xcodebuild test`, `xcodebuild build` and `muter run` as `paths.json` has them, and `devices`, which lists simulators and makes and deletes the campaign's own. It does so only for a call every rule has allowed, once per call, and the run ends when the call does. On Swift it also lists under `excludedCommands` the commands that cannot work inside Seatbelt: `xcodebuild test`/`build` and `muter run` (xctest needs a pseudo-terminal), `xcrun simctl list`/`ui`/`boot` (the simulator service is out of reach) and `swiftlint` (it fails there, so lint never exited 0); the guard still holds each agent to its own commands. When the repository's commits are signed through 1Password (`commit.gpgsign`, `gpg.format ssh`, `gpg.ssh.program` = `op-ssh-sign`), init also adds the 1Password agent socket, by its real path and nothing else, to `network.allowUnixSockets`, so committer can sign inside the sandbox; 1Password still asks you to approve signatures as it is set to. Other signers are not opened: init says so, and those commits have to be made outside the sandbox. The guard refuses any agent call that sets `dangerouslyDisableSandbox`, and the SessionStart hook warns when a repo with `paths.json` has the sandbox off, or has it on but lacks entries the installed init would add (settings written by an older plugin): it runs `scripts/tdd-init --check-sandbox`, which writes nothing, and names the missing entries so you know to rerun `/tdd-team:init`. Swift is the exception: `xcodebuild test` cannot run sandboxed (xctest needs a pseudo-terminal), so init excludes `xcodebuild test *` and `xcodebuild build *` and the guard's bare-command rule is the only control on them; it also allows writes to the per-user temp and cache folders (`getconf DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`) for xccov and SwiftPM, and to `~/Library/Caches/com.apple.dt.Xcode/TestReport`, where `xcresulttool` leaves an empty folder per read (it finds that cache through `~/Library`, not `TMPDIR`). Rerun init in an existing Swift repo to pick up a new entry: it merges into the settings already there. A SwiftPM package's own `swift build` / `swift test` need `--disable-sandbox` in `paths.json`, since SwiftPM's sandbox cannot nest. The sandbox is not a full security boundary either: sandboxed commands can still read most files, so add `sandbox.credentials` entries for anything sensitive.
 
 ## Tests
 
 ```
 tests/guard.test.sh            # 690+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
+tests/guard-worktree.test.sh   # guard in a linked worktree, corrected commands, drop-file, stop after a repeated refusal
+tests/settings.test.sh         # paths.json with paths.local.json: calculated values, gates the local file cannot lower
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
-tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --release ci, sandbox block, mutation config, hints and the muter install
+tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --check-facts, --release ci, sandbox block, mutation config, hints and the muter install
 tests/tdd-release.test.sh      # version, build and files per stack, --pending-tag, --check-title
 tests/release-action.test.sh   # the release workflow script against a local origin and a stub gh
-tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, with the sandbox off, or with stale sandbox entries
+tests/init-nudge.test.sh       # SessionStart reminder: a git repo without paths.json, with the sandbox off, with stale sandbox entries, or with a wrong name in CLAUDE.md
 tests/run-log.test.sh          # run log lines, hand-back capture, never blocks or prints
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 tests/tdd-issue.test.sh        # found items: issues, dedupe, private advisories on public repos
-tests/worktree.test.sh         # unit worktrees: add, copy_untracked, refusals, safe remove
-tests/campaign.test.sh         # campaign record: units, order, state machine, approvals, security units
-tests/launch-unit.test.sh      # unit sessions: manual, headless and terminal back-ends against stubs
+tests/preflight.test.sh        # every gap in one list, each with its fix, and nothing left behind
+tests/lock.test.sh             # locks between sessions: one holder at a time, a dead holder's lock taken over once
+tests/unit.test.sh             # a unit's status, questions, answers, evidence per commit, who may write each, and a silent stop
+tests/campaign.test.sh         # campaign record: wait or stack, what may start, approvals, restack, clean-up after a merge
+tests/outside.test.sh          # simulator scripts started outside the sandbox: only for an allowed call, once, stopped with it
 ```
 
 
@@ -577,3 +594,7 @@ claude plugin validate plugins/reviewer-team
 ```
 
 After the PR is merged, tag the merge commit and push the tag (the repositories' workflows pin the actions to it): `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`. Users then follow [step 11](#11-update-the-plugins).
+
+## Licence and contributing
+
+[MIT](LICENSE). Suggestions, bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -1,82 +1,98 @@
 #!/usr/bin/env bash
-# campaign — the record of a campaign: several issues worked in parallel, one worktree per unit.
+# campaign — the record of a campaign: several issues worked at once, one unit, one app worktree and one session each.
 #
 #   campaign check                                   git 2.20+, gh logged in, jq
-#   campaign new ID                                  start a campaign
-#   campaign unit ID UNIT (--issue N | --advisory GHSA-…) --branch B [--after U[,U]] [--needs-device] [--security]
+#   campaign new ID | lead ID                        start a campaign, or take one over in a new session
+#   campaign unit ID UNIT (--issue N[,N] | --advisory GHSA-…) --branch B --files PATH[,PATH] [--after U[,U]] [--stack U]
+#                    [--needs-device] [--security]
+#   campaign next ID                                 what may start or move now, and what waits for what
+#   campaign ready ID UNIT --head SHA --found N      the unit is finished (unit check) and waits for approval
+#   campaign approve ID UNIT --head SHA --found N --words TEXT --source WHERE   the person's yes, for that very commit
+#   campaign may-push [ID UNIT]                      exit 0 when the branch checked out here, or that unit's, may be pushed
 #   campaign set ID UNIT STATE [--note TEXT] [--pr N]
-#   campaign ready ID UNIT --head SHA --found N      the unit stopped before approval (state: approval)
-#   campaign approve ID UNIT --head SHA --found N    the person said yes to exactly that HEAD and found count
-#   campaign approved ID UNIT --head SHA --found N   exit 0 only when that approval is on record
-#   campaign status ID                               print state.md
-#   campaign sync ID                                 published units whose PR merged become merged (gh)
-#   campaign doctor ID                               what needs attention, per unit
+#   campaign status|sync|doctor ID
+#   campaign clean ID UNIT                           after its merge: remove what the unit made; exit 3 while the app
+#                                                    still has its worktree
+#   campaign close ID                                forget a campaign whose units are all cleaned
+#   campaign take|restacked …                        for scripts/unit only
 #
-# Files: <git common dir>/tdd-team/campaigns/ID/units.json (the record) and state.md (rewritten on each
-# change). States: planned → worktree → running → approval → published → merged → cleaned; approval may go
-# back to running; any state may go to failed or stopped, and those back to running. A unit leaves planned
-# only when every unit it comes --after is merged or cleaned. published needs a matching approval.
+# Two units may touch the same files only when one comes --after the other: it then waits for the merge. A unit that
+# needs another's work but not its files may --stack on it: it starts from that unit's finished commit, and is pushed
+# only once that one is merged and its own commits have moved onto the default branch (unit restack).
+# Files: <git common dir>/tdd-team/campaigns/ID/units.json (the record), state.md (rewritten on each change) and
+# UNIT/approval.json. States: planned → running → approval → published → merged → cleaned; approval and published
+# may go back to running, which voids the approval; any may go to failed or stopped, and those back to running.
 # Security units keep their advisory id in units.json only: state.md shows "security", never the id.
-# Exit 0 done, 1 refused or error, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+# Exit 0 done, 1 refused or error, 2 usage, 3 see clean. Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2015,SC2016  # "check && check || usage" chains (usage exits); jq $names via --arg
 set -u
 export LC_ALL=C
 
 usage() {
-  echo "usage: campaign check | new ID | unit ID UNIT (--issue N | --advisory ID) --branch B [--after U,U] [--needs-device] [--security]" >&2
-  echo "       | set ID UNIT STATE [--note TEXT] [--pr N] | ready|approve|approved ID UNIT --head SHA --found N | status|sync|doctor ID" >&2
+  echo "usage: campaign check | may-push [ID UNIT] | new|lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
+  echo "       | unit ID UNIT (--issue N[,N] | --advisory ID) --branch B --files P[,P] [--after U[,U]] [--stack U] [--needs-device] [--security]" >&2
+  echo "       | set ID UNIT STATE [--note TEXT] [--pr N] | ready ID UNIT --head SHA --found N" >&2
+  echo "       | approve ID UNIT --head SHA --found N --words TEXT --source WHERE" >&2
   exit 2
 }
 die() { echo "campaign: $*" >&2; exit 1; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
 ref_ok() { [[ $1 =~ ^[A-Za-z0-9._/-]+$ ]] && [[ $1 != -* ]] && [[ $1 != *..* ]]; }
+files_ok() { [[ $1 =~ ^[^,/-][^,]*(,[^,/-][^,]*)*$ ]] && [[ ",$1," != *[,/]..[,/]* ]] && [[ $1 != *[$'\n\t']* ]]; }
 GHSA_RE='^GHSA(-[a-z0-9]{4}){3}$'
-STATES="planned worktree running approval published merged cleaned failed stopped"
+STATES="planned running approval published merged cleaned failed stopped"
 
 [ $# -ge 1 ] || usage
 cmd=$1; shift
-id="" unit="" state="" issue="" adv="" branch="" after="" dev=false sec=false note="" pr="" head="" found=""
+id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app=""
 case "$cmd" in
   check) [ $# -eq 0 ] || usage ;;
-  new|status|sync|doctor) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1 ;;
-  unit)
+  may-push) if [ $# -gt 0 ]; then [ $# -eq 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2; fi ;;
+  new|lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
+  unit|set|ready|approve|clean|take|restacked)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --issue) [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage; issue=$2; shift 2 ;;
-        --advisory) [ $# -ge 2 ] && [[ $2 =~ $GHSA_RE ]] || usage; adv=$2; shift 2 ;;
-        --branch) [ $# -ge 2 ] && ref_ok "$2" || usage; branch=$2; shift 2 ;;
-        --after) [ $# -ge 2 ] && [[ $2 =~ ^[a-z0-9][a-z0-9._,-]*$ ]] || usage; after=$2; shift 2 ;;
-        --needs-device) dev=true; shift ;;
-        --security) sec=true; shift ;;
-        *) usage ;;
-      esac
-    done
-    [ -n "$branch" ] && { [ -n "$issue" ] || [ -n "$adv" ]; } || usage
-    [ -z "$adv" ] || sec=true ;;
-  set)
-    [ $# -ge 3 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2 state=$3; shift 3
-    case " $STATES " in *" $state "*) ;; *) usage ;; esac
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --note) [ $# -ge 2 ] || usage; note=$(tr -d '\n|`<>' <<<"$2" | cut -c1-120); shift 2 ;;
-        --pr) [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage; pr=$2; shift 2 ;;
-        *) usage ;;
-      esac
-    done ;;
-  ready|approve|approved)
-    [ $# -eq 6 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2; shift 2 ;;
-        --found) [[ $2 =~ ^[0-9]{1,3}$ ]] || usage; found=$2; shift 2 ;;
-        *) usage ;;
-      esac
-    done
-    [ -n "$head" ] && [ -n "$found" ] || usage ;;
+    if [ "$cmd" = set ]; then
+      [ $# -ge 1 ] || usage; state=$1; shift
+      case " $STATES " in *" $state "*) ;; *) usage ;; esac
+    fi ;;
   *) usage ;;
 esac
+while [ $# -gt 0 ]; do
+  case "$cmd:$1" in
+    unit:--needs-device) dev=true; shift; continue ;;
+    unit:--security) sec=true; shift; continue ;;
+  esac
+  [ $# -ge 2 ] || usage
+  case "$cmd:$1" in
+    unit:--issue) [[ $2 =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || usage; issue=$2 ;;
+    unit:--advisory) [[ $2 =~ $GHSA_RE ]] || usage; adv=$2 sec=true ;;
+    unit:--branch) ref_ok "$2" || usage; branch=$2 ;;
+    unit:--files) files_ok "$2" || usage; files=$2 ;;
+    unit:--after) [[ $2 =~ ^[a-z0-9][a-z0-9._,-]*$ ]] || usage; after=$2 ;;
+    unit:--stack) name_ok "$2" || usage; stack=$2 ;;
+    set:--note) note=$(tr -d '\n|`<>' <<<"$2" | cut -c1-120) ;;
+    set:--pr) [[ $2 =~ ^[1-9][0-9]*$ ]] || usage; pr=$2 ;;
+    ready:--head|approve:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2 ;;
+    ready:--found|approve:--found) [[ $2 =~ ^[0-9]{1,3}$ ]] || usage; found=$2 ;;
+    approve:--words) [ -n "$2" ] && [ ${#2} -le 4000 ] || usage; words=$2 ;;
+    approve:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
+    take:--worktree) tree=$2 ;;
+    take:--app-branch) app=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+case "$cmd" in
+  unit) [ -n "$branch" ] && [ -n "$files" ] && { [ -n "$issue" ] || [ -n "$adv" ]; } || usage ;;
+  ready) [ -n "$head" ] && [ -n "$found" ] || usage ;;
+  approve) [ -n "$head" ] && [ -n "$found" ] && [ -n "$words" ] && [ -n "$src" ] || usage ;;
+  take) [ -n "$tree" ] || usage ;;
+esac
 command -v jq >/dev/null 2>&1 || die "needs jq"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
+. "$here/lock-lib.sh"
 
 if [ "$cmd" = check ]; then
   bad=0
@@ -93,18 +109,31 @@ fi
 
 common=$(git rev-parse --git-common-dir 2>/dev/null) || die "not inside a git repository"
 common=$(cd "$common" && pwd -P)
+if [ "$cmd" = may-push ] && [ -z "$id" ]; then   # which unit is this branch?
+  branch=$(git symbolic-ref -q --short HEAD) || die "no branch is checked out"
+  for f in "$common"/tdd-team/campaigns/*/units.json; do
+    [ -f "$f" ] || continue
+    unit=$(jq -r --arg b "$branch" '[.[] | select(.branch == $b and .state != "cleaned")][0].unit // empty' "$f")
+    [ -z "$unit" ] || { id=${f%/units.json}; id=${id##*/}; break; }
+  done
+  [ -n "$unit" ] || { echo "$branch belongs to no campaign"; exit 0; }
+fi
 cdir="$common/tdd-team/campaigns/$id"
 units="$cdir/units.json"
 if [ "$cmd" = new ]; then
-  [ ! -e "$cdir" ] || die "campaign $id already exists"
-  mkdir -p "$cdir" && echo '[]' >"$units" || die "cannot write $cdir"
-else
-  [ -f "$units" ] || die "no campaign $id"
+  mkdir -p "${cdir%/*}" && mkdir "$cdir" 2>/dev/null || die "campaign $id already exists, or $cdir cannot be written"
+  echo '[]' >"$units" || die "cannot write $cdir"
 fi
+[ -f "$units" ] || die "no campaign $id"
+# several sessions share the record; every read-then-write holds the lock
+lock_take "$cdir/.lock" 30 || die "another session is writing campaign $id: try again"
+trap 'lock_drop "$cdir/.lock"' EXIT
 
 save() { local f=$1; shift
   if ! { jq "$@" "$f" "$units" >"$units.tmp" && mv "$units.tmp" "$units"; }; then die "cannot update $units"; fi
 }
+change() { local f=$1; shift; save "map(if .unit == \$u then $f else . end)" --arg u "$unit" "$@"; }   # change FILTER ARGS : on $unit
+void_approval() { rm -f "${cdir:?}/${unit:?}/approval.json"; }
 field() { jq -r --arg u "$1" --arg k "$2" '.[] | select(.unit == $u) | .[$k] // empty | tostring' "$units"; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 write_state() {
@@ -113,9 +142,19 @@ write_state() {
     echo
     echo "Updated $(now). The record is units.json next to this file; this page is rewritten on every change."
     echo
-    echo "| unit | issue | branch | state | after | device | PR | note |"
+    echo "| unit | issue | branch | state | order | device | PR | note |"
     echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
-    jq -r '.[] | "| \(.unit) | \(if .security then "security" else "#\(.issue)" end) | \(.branch) | \(.state) | \(.after | join(", ")) | \(if .needs_device then "yes" else "" end) | \(if .pr then "#\(.pr)" else "" end) | \(.note // "") |"' "$units"
+    jq -r '.[] | "| \(.unit) | \(if .security then "security" else (.issues | map("#\(.)") | join(", ")) end) | \(.branch) | \(.state) | \([(.after[] | "after " + .), (.stack // empty | "on " + .)] | join(", ")) | \(if .needs_device then "yes" else "" end) | \(if .pr then "#\(.pr)" else "" end) | \(.note // "") |"' "$units"
+    for d in "$cdir"/*/status.json; do   # what each unit says of itself (scripts/unit)
+      [ -f "$d" ] || continue
+      d=${d%/status.json}
+      echo
+      jq -r --arg u "${d##*/}" '"**\($u)** \(.state)" + (if .step != "" then " at \(.step)" else "" end) + (if .reason != "" then ": \(.reason)" else "" end) + (if .fix then ". Rule: \(.rule). Fix: \(.fix)" else "" end)' "$d/status.json"
+      for q in "$d"/questions/q*.json; do
+        [ -f "$q" ] && [ ! -f "$d/answers/${q##*/}" ] || continue
+        jq -r '"- \(.id): \(.question) (\([.options[] | "\(.key): \(.label)"] | join(", ")))"' "$q"
+      done
+    done
   } >"$cdir/state.md"
 }
 default_branch() {
@@ -124,81 +163,188 @@ default_branch() {
   [ -n "$d" ] || d=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/{sub("refs/heads/", "", $2); print $2; exit}')
   echo "${d:-main}"
 }
-need_unit() { [ -n "$(field "$unit" unit)" ] || die "no unit $unit in campaign $id"; }
+# `git branch -D` also rewrites .git/config, which the app's sandbox forbids, so it warns on every branch. A unit's
+# branch has no settings there (it is pushed without -u). Like git, never a branch some worktree has checked out.
+drop_branch() {   # drop_branch BRANCH COMMIT
+  if git worktree list --porcelain | grep -qxF "branch refs/heads/$1"; then return 1; fi
+  git update-ref -d "refs/heads/$1" "$2" || return 1
+  [ -z "$(git config --local --get-regexp "^branch\\.$1\\." 2>/dev/null)" ] || git config --local --remove-section "branch.$1" 2>/dev/null \
+    || echo "git's settings for $1 stay in .git/config: harmless"
+}
+is_merged() { case "$(field "$1" state)" in merged|cleaned) ;; *) return 1 ;; esac; }
+unseen=""
+sync_units() {   # published units whose pull request is merged become merged, with the commit GitHub merged
+  local u b j
+  while IFS=$'\t' read -r u b; do
+    [ -n "$u" ] || continue
+    j=$(gh pr view "$b" --json state,headRefOid 2>/dev/null) || { unseen="$unseen $u"; continue; }
+    [ "$(jq -r .state <<<"$j")" = MERGED ] || continue
+    save 'map(if .unit == $n then .state = "merged" | .merged_head = $h else . end)' --arg n "$u" --arg h "$(jq -r .headRefOid <<<"$j")"
+  done < <(jq -r '.[] | select(.state == "published") | "\(.unit)\t\(.branch)"' "$units")
+}
+waits_for() {   # waits_for UNIT : the units it cannot start without
+  local d
+  for d in $(jq -r --arg u "$1" '.[] | select(.unit == $u) | .after[]' "$units"); do is_merged "$d" || echo "$d (to merge, now $(field "$d" state))"; done
+  d=$(field "$1" stack); [ -n "$d" ] || return 0
+  case "$(field "$d" state)" in approval|published|merged|cleaned) ;; *) echo "$d (finished commits to stack on, now $(field "$d" state))" ;; esac
+}
+[ -z "$unit" ] || [ "$cmd" = unit ] || [ -n "$(field "$unit" unit)" ] || die "no unit $unit in campaign $id"
 
 case "$cmd" in
-  new) write_state; echo "campaign $id: $cdir"; exit 0 ;;
-  status) write_state; cat "$cdir/state.md"; exit 0 ;;
+  new) write_state; echo "campaign $id: $cdir" ;;
+  lead|status) write_state; cat "$cdir/state.md" ;;
 
   unit)
     [ -z "$(field "$unit" unit)" ] || die "unit $unit already exists"
     jq -e --arg b "$branch" 'any(.[]; .branch == $b)' "$units" >/dev/null && die "branch $branch already belongs to a unit"
     [ "$branch" != "$(default_branch)" ] || die "never a unit on the default branch"
     IFS=, read -r -a deps <<<"$after"
-    for d in ${deps[@]+"${deps[@]}"}; do [ -n "$(field "$d" unit)" ] || die "unknown unit in --after: $d"; done
-    save '. + [{unit: $u, issue: (if $i == "" then null else ($i | tonumber) end), advisory: (if $a == "" then null else $a end),
-               branch: $b, after: ($af | split(",") | map(select(. != ""))), needs_device: ($dv == "true"),
-               security: ($s == "true"), state: "planned", note: "", pr: null, head: null, found: null, approved: false}]' \
-      --arg u "$unit" --arg i "$issue" --arg a "$adv" --arg b "$branch" --arg af "$after" --arg dv "$dev" --arg s "$sec"
-    write_state; echo "unit $unit planned on $branch"; exit 0 ;;
+    for d in ${deps[@]+"${deps[@]}"} ${stack:+"$stack"}; do [ -n "$(field "$d" unit)" ] || die "unknown unit: $d"; done
+    # the same file in two units is a conflict waiting to happen, unless one of them starts after the other merged
+    clash=$(jq -r --arg f "$files" --arg af "$after" '
+      . as $all
+      | def norm: sub("/?[*]+$"; "") | sub("/$"; "");
+        def before($n): [$all[] | select(.unit == $n) | .after[]] | . + (map(before(.)) | add // []);
+        ($af | split(",") | map(select(. != ""))) as $after
+      | ($after + ($after | map(before(.)) | add // [])) as $ordered
+      | ($f | split(",") | map(norm)) as $mine
+      | [.[] | select(.unit as $u | $ordered | index([$u]) | not)
+         | . as $o | [$o.files[] | norm as $t | $mine[] | select(. as $m | $m == $t or ($m | startswith($t + "/")) or ($t | startswith($m + "/")))]
+         | select(length > 0) | "\($o.unit) (\(unique | join(", ")))"] | join("; ")' "$units") || die "cannot compare the files"
+    [ -z "$clash" ] || die "$unit touches the same files as $clash: make it wait with --after, it cannot run beside or stack on it"
+    save '. + [{unit: $u, issues: ($i | split(",") | map(tonumber)), advisory: (if $a == "" then null else $a end),
+               branch: $b, files: ($f | split(",")), after: ($af | split(",") | map(select(. != ""))), stack: (if $st == "" then null else $st end),
+               needs_device: ($dv == "true"), security: ($s == "true"), state: "planned", note: "", pr: null, head: null, found: null,
+               approved: false, worktree: null, stacked_on: null}]' \
+      --arg u "$unit" --arg i "$issue" --arg a "$adv" --arg b "$branch" --arg f "$files" --arg af "$after" --arg st "$stack" --arg dv "$dev" --arg s "$sec"
+    write_state; echo "unit $unit planned on $branch" ;;
+
+  next)
+    # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+    . "$here/settings-lib.sh"
+    settings_load "$(git rev-parse --show-toplevel)" || die "$cfg_err"
+    sync_units
+    max=$(settings_max_parallel) busy=$(jq '[.[] | select(.state == "running")] | length' "$units")
+    for u in $(jq -r '.[].unit' "$units"); do
+      s=$(field "$u" state)
+      if [ "$s" = running ] && [ -n "$(field "$u" stacked_on)" ] && is_merged "$(field "$u" stack)"; then
+        echo "RESTACK $u: $(field "$u" stack) is merged, so tell its session: Restack campaign unit $id/$u"
+      fi
+      [ "$s" = merged ] && echo "CLEAN $u: its pull request is merged, so tell its session: Clean up campaign unit $id/$u"
+      [ "$s" = planned ] || continue
+      w=$(waits_for "$u" | paste -sd ',' - | sed 's/,/, /g')
+      if [ -n "$w" ]; then echo "WAIT $u: $w"
+      elif [ "$busy" -ge "$max" ]; then echo "FULL $u: $busy units are running, the most at once here ($max)"
+      else busy=$((busy + 1)); echo "START $u: a new session in its own worktree, told: Use the tdd-team:unit skill to work campaign unit $id/$u"; fi
+    done
+    write_state ;;
+
+  take)
+    sync_units
+    cur=$(field "$unit" state) old=$(field "$unit" worktree) base=$(field "$unit" stacked_on)
+    other=$(jq -r --arg u "$unit" --arg w "$tree" '[.[] | select(.unit != $u and .worktree == $w and .state != "cleaned")][0].unit // empty' "$units")
+    [ -z "$other" ] || die "this worktree is $other's: $unit needs its own"
+    [ -z "$old" ] || [ "$old" = "$tree" ] || [ ! -d "$old" ] || die "$unit is already at work in $old"
+    case "$cur" in merged|cleaned) die "$unit is $cur" ;; esac
+    if [ "$cur" = planned ]; then
+      w=$(waits_for "$unit" | paste -sd ',' -); [ -z "$w" ] || die "$unit waits for $w"
+      st=$(field "$unit" stack); [ -z "$st" ] || is_merged "$st" || base=$(field "$st" head)
+    fi
+    [ -n "$app" ] || app=$(field "$unit" app_branch)
+    change '.worktree = $w | .app_branch = $a | .stacked_on = (if $b == "" then null else $b end) | (if .state | IN("planned", "failed", "stopped") then .state = "running" else . end)' \
+      --arg w "$tree" --arg a "$app" --arg b "$base"
+    write_state; echo "$base" ;;
+
+  restacked) void_approval; change '.stacked_on = null | .state = "running" | .approved = false'; write_state ;;
 
   set)
-    need_unit
     cur=$(field "$unit" state)
-    ok=0
     case "$cur:$state" in
-      planned:worktree|worktree:running|approval:running|published:merged|merged:cleaned|failed:running|stopped:running) ok=1 ;;
-      *:failed|*:stopped) ok=1 ;;
-      approval:published) [ "$(field "$unit" approved)" = true ] && ok=1 || die "$unit has no approval on record" ;;
-      "$state:$state") ok=1 ;;
+      approval:running|published:running|failed:running|stopped:running|"$state:$state"|*:failed|*:stopped) ;;
+      approval:published) [ "$(field "$unit" approved)" = true ] || die "$unit has no approval on record" ;;
+      *) die "$unit cannot go from $cur to $state" ;;
     esac
-    [ $ok = 1 ] || die "$unit cannot go from $cur to $state"
-    if [ "$cur:$state" = planned:worktree ]; then
-      for d in $(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .after[]' "$units"); do
-        case "$(field "$d" state)" in merged|cleaned) ;; *) die "$unit waits for $d (now $(field "$d" state))" ;; esac
-      done
-    fi
-    save 'map(if .unit == $u then .state = $s | (if $n != "" then .note = $n else . end) | (if $p != "" then .pr = ($p | tonumber) else . end)
-              | (if $s == "running" then .approved = false else . end) else . end)' \
-      --arg u "$unit" --arg s "$state" --arg n "$note" --arg p "$pr"
-    write_state; echo "$unit: $cur → $state"; exit 0 ;;
+    [ "$state" != running ] || void_approval
+    change '.state = $s | (if $n != "" then .note = $n else . end) | (if $p != "" then .pr = ($p | tonumber) else . end)
+            | (if $s == "running" then .approved = false else . end)' --arg s "$state" --arg n "$note" --arg p "$pr"
+    write_state; echo "$unit: $cur → $state" ;;
 
   ready)
-    need_unit
     case "$(field "$unit" state)" in running|approval) ;; *) die "$unit is $(field "$unit" state), not running" ;; esac
-    save 'map(if .unit == $u then .state = "approval" | .head = $h | .found = ($f | tonumber) | .approved = false else . end)' \
-      --arg u "$unit" --arg h "$head" --arg f "$found"
-    write_state; echo "$unit waits for approval at ${head:0:7} with $found found item(s)"; exit 0 ;;
+    st=$(field "$unit" stack)
+    if [ -n "$(field "$unit" stacked_on)" ]; then
+      sync_units
+      is_merged "$st" || die "$unit is stacked on $st, which is not merged yet: it can be approved only after that"
+      die "$st is merged: move $unit onto the default branch first (unit restack $id $unit)"
+    fi
+    # finished is checked, not claimed: commits, a clean tree, and every gate passed on that commit
+    checked=$("$BASH" "$here/unit" check "$id" "$unit" --head "$head" 2>&1) || { write_state; die "${checked#unit: }"; }
+    void_approval
+    change '.state = "approval" | .head = $h | .found = ($f | tonumber) | .approved = false | .ready_at = $t' --arg h "$head" --arg f "$found" --arg t "$(now)"
+    write_state; echo "$unit waits for approval at ${head:0:7} with $found found item(s)" ;;
 
   approve)
-    need_unit
     [ "$(field "$unit" state)" = approval ] || die "$unit is not waiting for approval"
-    [ "$(field "$unit" head)" = "$head" ] || die "$unit's approval record is for $(field "$unit" head | cut -c1-7), not ${head:0:7}"
-    [ "$(field "$unit" found)" = "$found" ] || die "$unit's approval record has $(field "$unit" found) found item(s), not $found"
-    save 'map(if .unit == $u then .approved = true | .approved_at = $t else . end)' --arg u "$unit" --arg t "$(now)"
-    write_state; echo "$unit approved at ${head:0:7}"; exit 0 ;;
+    [ "$(field "$unit" head)" = "$head" ] || die "$unit waits for approval of $(field "$unit" head | cut -c1-7), not ${head:0:7}"
+    [ "$(field "$unit" found)" = "$found" ] || die "$unit has $(field "$unit" found) found item(s), not $found"
+    mkdir -p "$cdir/$unit" && jq -n --arg u "$unit" --arg h "$head" --arg f "$found" --arg w "$words" --arg s "$src" --arg t "$(now)" \
+      '{schema: 1, unit: $u, commit: $h, found: ($f | tonumber), words: $w, source: $s, approved_at: $t}' >"$cdir/$unit/approval.json.tmp" \
+      && mv "$cdir/$unit/approval.json.tmp" "$cdir/$unit/approval.json" || die "cannot write the approval"
+    change '.approved = true'
+    write_state; echo "$unit approved at ${head:0:7}" ;;
 
-  approved)
-    need_unit
-    [ "$(field "$unit" approved)" = true ] || die "$unit is not approved"
-    [ "$(field "$unit" head)" = "$head" ] || die "$unit was approved at $(field "$unit" head | cut -c1-7), HEAD is ${head:0:7}"
-    [ "$(field "$unit" found)" = "$found" ] || die "$unit was approved with $(field "$unit" found) found item(s), not $found"
-    echo "$unit approved at ${head:0:7}"; exit 0 ;;
+  may-push)
+    [ -z "$(field "$unit" advisory)" ] || die "$unit fixes a security advisory: the person publishes it from the advisory page"
+    [ "$(field "$unit" approved)" = true ] || die "$unit has no approval on record: campaign ready, then the person's yes"
+    branch=$(field "$unit" branch); tip=$(git rev-parse -q --verify "refs/heads/$branch") || die "there is no branch $branch"
+    [ "$tip" = "$(field "$unit" head)" ] || die "$unit was approved at $(field "$unit" head | cut -c1-7), and $branch is at ${tip:0:7}: ask again"
+    echo "$unit: ${branch} may be pushed" ;;
 
   sync|doctor)
-    rc=0
-    while IFS=$'\t' read -r u b s; do
-      [ -n "$u" ] || continue
+    sync_units; rc=0
+    while IFS=$'\t' read -r u s w; do
       line="$u: $s"
-      if [ "$s" = published ]; then
-        st=$(gh pr view "$b" --json state -q .state 2>/dev/null) || st=""
-        if [ "$st" = MERGED ]; then
-          if [ "$cmd" = sync ]; then save 'map(if .unit == $u then .state = "merged" else . end)' --arg u "$u"; line="$u: merged"
-          else line="$u: pull request merged: run cleanup (campaign sync, then the worktree, devices and artifact cleanup)"; fi
-        elif [ -z "$st" ]; then line="$u: published, but gh cannot see its pull request"; rc=1; fi
-      fi
+      case " $unseen " in *" $u "*) line="$line, but gh cannot see its pull request"; rc=1 ;; esac
+      [ "$s" != running ] || [ -z "$w" ] || [ -d "$w" ] || { line="$line, but its worktree is gone: start it again in a new session"; rc=1; }
       echo "$line"
-    done < <(jq -r '.[] | "\(.unit)\t\(.branch)\t\(.state)"' "$units")
-    write_state
-    exit $rc ;;
+    done < <(jq -r '.[] | "\(.unit)\t\(.state)\t\(.worktree // "")"' "$units")
+    write_state; exit $rc ;;
+
+  clean)
+    sync_units
+    case "$(field "$unit" state)" in merged) ;; cleaned) echo "$unit is cleaned"; exit 0 ;; *) die "$unit is $(field "$unit" state), not merged: nothing removed" ;; esac
+    branch=$(field "$unit" branch) tree=$(field "$unit" worktree) app=$(field "$unit" app_branch) merged=$(field "$unit" merged_head)
+    # Its folder is the unit's only while it is on the unit's branch. The app keeps the folder of an archived session for
+    # a later one, so afterwards nothing in there is this unit's to judge or to delete.
+    own=0; [ "$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null)" != "$branch" ] || own=1
+    if [ $own = 1 ]; then
+      left=$(git -C "$tree" status --porcelain 2>/dev/null) || die "cannot read $tree: nothing removed"
+      [ -z "$left" ] || die "$unit has uncommitted work in $tree: nothing removed"
+    fi
+    tip=$(git rev-parse -q --verify "refs/heads/$branch") || tip=""
+    [ -z "$tip" ] || [ "$tip" = "$merged" ] || die "$branch has commits that were not merged (${tip:0:7}, merged ${merged:0:7}): nothing removed"
+    if jq -e --arg b "$branch" 'any(.[]; .unit == $b)' "$common/tdd-team/devices.json" >/dev/null 2>&1; then
+      "$BASH" "$here/devices" delete --unit "$branch" || die "$unit's simulators are still there"
+    fi
+    if [ $own = 1 ]; then   # the conductor's sandbox cannot delete in another worktree, and need not
+      echo "$unit: tell its session: Clean up campaign unit $id/$unit (or archive the session), then run this again"; exit 3
+    fi
+    if jq -e --arg b "$branch" 'any(.[]; .branch == $b)' "$common/tdd-team/artifacts.json" >/dev/null 2>&1; then
+      "$BASH" "$here/artifact" forget --branch "$branch" || die "$unit's files are still recorded"
+    fi
+    git worktree prune 2>/dev/null || true
+    if [ -n "$tip" ]; then drop_branch "$branch" "$tip" || die "cannot delete the branch $branch: is it open in another worktree?"; fi
+    # the branch the app made for the worktree holds nothing once the unit left it for its own
+    if [ -n "$app" ] && [ "$app" != "$branch" ] && git merge-base --is-ancestor "refs/heads/$app" "refs/remotes/origin/$(default_branch)" 2>/dev/null; then
+      drop_branch "$app" "$(git rev-parse "refs/heads/$app")" 2>/dev/null || true
+    fi
+    for f in "$cdir/$unit"/evidence/*.json; do [ ! -f "$f" ] || rm -f "${common:?}/tdd-team/evidence/${f##*/}"; done
+    change '.state = "cleaned"'
+    write_state; echo "$unit: cleaned" ;;
+
+  close)
+    open=$(jq -r '[.[] | select(.state | IN("cleaned", "planned") | not) | "\(.unit) (\(.state))"] | join(", ")' "$units")
+    [ -z "$open" ] || die "still open: $open"
+    rm -rf "${common:?}/tdd-team/campaigns/${id:?}"; echo "campaign $id: closed" ;;
 esac
+exit 0

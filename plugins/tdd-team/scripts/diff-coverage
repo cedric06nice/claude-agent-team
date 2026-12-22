@@ -28,18 +28,23 @@ while [ $# -gt 0 ]; do
 done
 { [ -n "$lcov" ] && [ -z "$xcr" ]; } || { [ -z "$lcov" ] && [ -n "$xcr" ]; } || { echo "$usage" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "jq is required"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root" || die "cannot enter $root"
 cfg=.claude/paths.json
 [ -f "$cfg" ] || die "no $cfg"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
 if [ -z "$base" ]; then base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=origin/main; fi
 mb=$(git merge-base "$base" HEAD 2>/dev/null) || die "no merge base between $base and HEAD"
-min=$(jq -r '.coverage_changed_min // .coverage_min // empty' "$cfg")
+min=$(jq -r '.coverage_changed_min // .coverage_min // empty' <<<"$cfg_json")
 [ -n "$min" ] || die "no coverage_changed_min or coverage_min in $cfg"
 if [ -n "$lcov" ]; then [ -f "$lcov" ] || die "no lcov report at $lcov"
 else [ -d "$xcr" ] || die "no result bundle at $xcr"; command -v xcrun >/dev/null 2>&1 || die "xcrun not found (macOS only)"; fi
 
-globs() { jq -r --arg k "$1" '(.[$k] // [])[] | strings' "$cfg"; }
+globs() { jq -r --arg k "$1" '(.[$k] // [])[] | strings' <<<"$cfg_json"; }
 matches() {
   local p
   while IFS= read -r p; do

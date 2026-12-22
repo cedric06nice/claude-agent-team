@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # tdd-team SessionStart hook: in a git repository without .claude/paths.json, suggest /tdd-team:init;
 # in one set up for the team but with the Bash sandbox off, say so; with it on but missing entries the
-# installed init would add (settings from an older plugin), say which.
+# installed init would add (settings from an older plugin), say which. Names in CLAUDE.md or paths.json that are
+# not true here are said too.
 # Only ever prints: it writes nothing and always exits 0, so it can never block a session.
 # Written for bash 3.2 (macOS /bin/bash).
 set -u
@@ -13,8 +14,11 @@ command -v jq >/dev/null 2>&1 && cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/
 if [ -z "$cwd" ] || [ ! -d "$cwd" ]; then cwd=$PWD; fi
 
 root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
+init="${BASH_SOURCE[0]%/*}/tdd-init"
 if [ -f "$root/.claude/paths.json" ]; then
   command -v jq >/dev/null 2>&1 || exit 0
+  user="" claude=""
+  add() { user="$user${user:+ }$1" claude="$claude${claude:+ }$2"; }
   # sandbox.enabled from the first file that sets it, in settings precedence: local, project, user
   on=""
   for f in "$root/.claude/settings.local.json" "$root/.claude/settings.json" "${HOME:-/nonexistent}/.claude/settings.json"; do
@@ -25,19 +29,25 @@ if [ -f "$root/.claude/paths.json" ]; then
   if [ "$on" = true ]; then
     # settings written by an older plugin miss entries this one needs (a new cache folder, host or
     # socket): the installed init says which, and writes nothing while it checks
-    init="${BASH_SOURCE[0]%/*}/tdd-init"
-    [ -f "$init" ] || exit 0
     missing=$(cd "$root" && "$BASH" "$init" --check-sandbox 2>/dev/null </dev/null); code=$?
-    [ "$code" -eq 4 ] && [ -n "$missing" ] || exit 0
-    missing=$(printf '%s' "$missing" | head -n 1 | cut -c1-300)
-    user="tdd-team: this repository's sandbox settings are older than the installed plugin and lack: $missing. Run /tdd-team:init to add them, then restart the session."
-    claude="This repository's Bash sandbox settings were written by an older tdd-team and lack entries the installed plugin needs ($missing), so some agent commands will be refused by the sandbox. Suggest the user run /tdd-team:init (it merges the missing entries into .claude/settings.local.json) and then restart the session."
-    jq -nc --arg u "$user" --arg c "$claude" '{systemMessage: $u, hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $c}}'
-    exit 0
+    if [ "$code" -eq 4 ] && [ -n "$missing" ]; then
+      missing=$(printf '%s' "$missing" | head -n 1 | cut -c1-300)
+      add "tdd-team: this repository's sandbox settings are older than the installed plugin and lack: $missing. Run /tdd-team:init to add them, then restart the session." \
+        "This repository's Bash sandbox settings were written by an older tdd-team and lack entries the installed plugin needs ($missing), so some agent commands will be refused by the sandbox. Suggest the user run /tdd-team:init (it merges the missing entries into .claude/settings.local.json) and then restart the session."
+    fi
+  else
+    add 'tdd-team: the Bash sandbox is off in this repository, so the team runs project commands unconfined. Run /tdd-team:init to turn it on.' \
+      'The Bash sandbox is off in this repository, so the tdd-team agents would run test, lint and format commands unconfined. Suggest the user run /tdd-team:init, which turns it on in .claude/settings.local.json.'
   fi
-  user='tdd-team: the Bash sandbox is off in this repository, so the team runs project commands unconfined. Run /tdd-team:init to turn it on.'
-  claude='The Bash sandbox is off in this repository, so the tdd-team agents would run test, lint and format commands unconfined. Suggest the user run /tdd-team:init, which turns it on in .claude/settings.local.json.'
-  printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$user" "$claude"
+  # names in CLAUDE.md and paths.json that are not true here (a placeholder of the template, a file that is not there)
+  wrong=$(cd "$root" && "$BASH" "$init" --check-facts 2>/dev/null </dev/null); code=$?
+  if [ "$code" -eq 4 ] && [ -n "$wrong" ]; then
+    wrong=$(printf '%s\n' "$wrong" | head -n 3 | sed "s/$(printf '\t')/: /" | paste -sd ';' - | sed 's/;/; /g' | cut -c1-600)
+    add "tdd-team: the project's facts need correcting. $wrong." \
+      "Facts the tdd-team agents rely on are wrong in this repository ($wrong). Offer the user to correct them, and change these files only on their yes."
+  fi
+  [ -n "$user" ] || exit 0
+  jq -nc --arg u "$user" --arg c "$claude" '{systemMessage: $u, hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $c}}'
   exit 0
 fi
 

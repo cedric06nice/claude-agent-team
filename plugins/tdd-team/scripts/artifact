@@ -6,9 +6,11 @@
 #   artifact clean [--branch B] [--yes]
 #                                     for each branch whose pull request is MERGED (gh pr view), list what
 #                                     would go and the space freed; with --yes remove it and drop the entries
+#   artifact forget --branch B        drop the records of a branch and remove nothing: its work tree is someone else's now
 #
 # The manifest is <git common dir>/tdd-team/artifacts.json, shared by every work tree of the repository:
-# [{"path": <physical path>, "root": <work tree>, "branch": <branch>, "added": <UTC time>}].
+# [{"path": <physical path>, "root": <work tree>, "branch": <branch>, "added": <UTC time>}], plus
+# "kind": "mutation" for the copy device-run records.
 # Only recorded paths are ever removed, and only when, at clean time, they are still inside their work tree,
 # are not the work tree or .git, and hold no file tracked by git. A branch with no pull request, an open
 # or closed one, or a gh error keeps everything.
@@ -17,7 +19,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: artifact add PATH... | list [--branch B] | clean [--branch B] [--yes]" >&2; exit 2; }
+usage() { echo "usage: artifact add PATH... | list [--branch B] | forget --branch B | clean [--branch B] [--yes]" >&2; exit 2; }
 die() { echo "artifact: $*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "needs jq"
 
@@ -26,14 +28,15 @@ cmd=$1; shift
 branch="" yes=0
 case "$cmd" in
   add) [ $# -ge 1 ] || usage ;;
-  list|clean)
+  list|clean|forget)
     while [ $# -gt 0 ]; do
       case "$1" in
         --branch) [ $# -ge 2 ] && [ -n "$2" ] && [ -z "$branch" ] || usage; branch=$2; shift 2 ;;
         --yes) [ "$cmd" = clean ] && [ $yes = 0 ] || usage; yes=1; shift ;;
         *) usage ;;
       esac
-    done ;;
+    done
+    [ "$cmd" != forget ] || [ -n "$branch" ] || usage ;;
   *) usage ;;
 esac
 
@@ -46,9 +49,16 @@ mkdir -p "$common/tdd-team" || die "cannot write $common/tdd-team"
 [ -s "$manifest" ] || echo '[]' >"$manifest"
 jq -e 'type == "array"' "$manifest" >/dev/null 2>&1 || die "$manifest is not a JSON array"
 
-save() {   # save JQ-FILTER [jq args...]: rewrite the manifest through a filter
-  local f=$1; shift
-  if ! { jq "$@" "$f" "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest"; }; then die "cannot update $manifest"; fi
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
+. "$here/lock-lib.sh"
+save() {   # save JQ-FILTER [jq args...]: rewrite the manifest through a filter, one writer at a time
+  local f=$1 done=1; shift
+  lock_take "$manifest.lock" || die "$manifest is locked by another run"
+  jq "$@" "$f" "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest" || done=0
+  lock_drop "$manifest.lock"
+  [ $done = 1 ] || die "cannot update $manifest"
 }
 
 phys() {   # phys PATH: physical absolute path of an existing PATH, or nothing
@@ -66,8 +76,10 @@ phys() {   # phys PATH: physical absolute path of an existing PATH, or nothing
 }
 
 # safe ROOT PATH: why PATH may not be recorded or removed, or nothing when it may
+# device-run records what muter leaves beside the work tree (kind "mutation"): its copies and its logs, no other path
 safe() {
   local r=$1 p=$2 rel
+  if [ "${3:-}" = mutation ]; then case "$p" in "$r"_mutated|"$r"_muter_logs|"$r"_muter|"$r"_muter_mutated|"$r"_muter_muter_logs) return ;; esac; fi
   case "$p" in "$r"/?*) ;; *) echo "outside the work tree"; return ;; esac
   rel=${p#"$r"/}
   case "/$rel/" in */.git/*) echo "inside .git"; return ;; esac
@@ -97,6 +109,8 @@ case "$cmd" in
     n=$(jq --arg b "$branch" '[.[] | select($b == "" or .branch == $b)] | length' "$manifest")
     [ "$n" -gt 0 ] || echo "nothing recorded${branch:+ for $branch}"
     exit 0 ;;
+
+  forget) save 'map(select(.branch != $b))' --arg b "$branch"; exit 0 ;;
 esac
 
 # clean
@@ -114,8 +128,8 @@ while IFS= read -r b; do
     continue
   fi
   [ "$state" = MERGED ] || { echo "keep $b: pull request is ${state:-unknown}"; continue; }
-  entries=$(jq -r --arg b "$b" '.[] | select(.branch == $b) | [.path, .root] | @tsv' "$manifest")
-  while IFS="$(printf '\t')" read -r p r; do
+  entries=$(jq -r --arg b "$b" '.[] | select(.branch == $b) | [.path, .root, .kind // ""] | @tsv' "$manifest")
+  while IFS="$(printf '\t')" read -r p r k; do
     [ -n "$p" ] || continue
     rel=${p#"$r"/}
     if [ ! -e "$p" ] && [ ! -L "$p" ]; then
@@ -124,7 +138,7 @@ while IFS= read -r b; do
     fi
     rp=$(phys "$p") || rp=$p
     rr=$(phys "$r") || rr=$r
-    why=$(safe "$rr" "$rp")
+    why=$(safe "$rr" "$rp" "$k")
     if [ -z "$why" ] && [ "$rp" != "$p" ]; then why="moved by a symlink"; fi
     if [ -n "$why" ]; then
       echo "skip $rel: $why"

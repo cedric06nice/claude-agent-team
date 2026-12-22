@@ -1,28 +1,42 @@
 #!/usr/bin/env bash
-# device-run — run a paths.json test command on this unit's simulators, holding a machine-wide slot.
+# device-run — run a paths.json test command on this unit's simulators, within the computer's limit.
 #
-#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME
+#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation FILE...
 #
 # Reads the command from .claude/paths.json (commands.<key>, or the suite's command) and fills in:
-#   {destinations}   one -destination word per device of the unit (devices destinations: its clones, else the
-#                    base devices in paths.json "devices")
-#   {device:NAME}    the udid of the unit's clone of base device NAME
+#   {destinations}   one -destination word per simulator of the unit (devices destinations: its own set, else the
+#                    devices in paths.json by name); {destination} is the first one only
+#   {device:NAME}    the udid of the unit's simulator for the device NAME
 #   {tests}          test_targeted only, as in test-select: one word per test, or repeated with text around it
-# Test ids: letters, digits and _ . / - only, never an option or a .. segment.
-# Before running it takes one of N slots in $TDD_DEVICE_SLOTS (default ~/Library/Caches/tdd-team/device-slots
-# on macOS, ${XDG_CACHE_HOME:-~/.cache}/tdd-team/device-slots elsewhere), so parallel units never boot more
-# simulators than the machine holds. N is campaign.max_devices_running in paths.json, else one per 8 GiB of
-# memory (at least 1). A slot whose process is gone is taken over. --timeout is how many minutes to wait for a
-# slot (0 to 120, default 30); the command itself runs as long as it needs.
-# Exit: the command's own, 5 no slot in time (call again), 2 usage or refused, 1 error.
+# Test ids: letters, digits and _ . / - only, never an option or a .. segment. In a linked worktree the unit's
+# simulators are made the first time.
+#
+# The command is split into words and run without a shell. This script has to run outside the Bash sandbox on a
+# Swift project (the simulator service is out of reach inside; outside.sh has how it gets there), so there it runs
+# xcodebuild test, xcodebuild build and muter run, and nothing else.
+#
+# Limit: campaign.max_simulators, else one per 8 GiB of memory (at least 1). A run takes one slot per simulator it
+# uses, in $TDD_DEVICE_SLOTS (default ~/Library/Caches/tdd-team/device-slots on macOS,
+# ${XDG_CACHE_HOME:-~/.cache}/tdd-team/device-slots elsewhere), and waits while its simulators, those of other
+# runs and those the person has open would exceed it. With no other run it always goes ahead, or a small Mac would
+# never test. Its own simulators are shut down afterwards; nobody else's ever are.
+#
+# mutation: one job at a time on this computer. muter's configuration is copied with this unit's simulator in
+# place of the one it names, and the project copy and logs muter makes beside the checkout are removed when it ends.
+# --timeout is how many minutes to wait for a turn (0 to 120, default 30); the command runs as long as it needs.
+# Exit: the command's own, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2016  # jq programs use $names bound with --arg
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME" >&2; exit 2; }
+usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation FILE..." >&2; exit 2; }
 die() { echo "device-run: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "$here/outside.sh"
+outside_join device-run "$@"
 
 wait_min=30
 if [ "${1:-}" = --timeout ]; then
@@ -41,26 +55,61 @@ case "$key" in
     done
     ids=("$@") ;;
   suite:*) [ $# -eq 0 ] && [[ ${key#suite:} =~ ^[a-z0-9_-]+$ ]] || usage ;;
+  mutation)
+    [ $# -ge 1 ] || usage
+    for f in "$@"; do [[ $f =~ ^[A-Za-z0-9_./\ +@-]+$ ]] && [[ $f != -* && $f != /* && /$f/ != */../* ]] || { echo "device-run: not a source file: $f" >&2; exit 2; }; done
+    ids=("$@") ;;
   *) usage ;;
 esac
 command -v jq >/dev/null 2>&1 || die "needs jq"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
 cfg="$root/.claude/paths.json"
 [ -f "$cfg" ] || die "no .claude/paths.json"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
 
 case "$key" in
   suite:*) tpl=$(jq -r --arg n "${key#suite:}" '((.commands.test_suites // {}) + (.test_suites // {})) | .[$n] // empty
-             | if type == "object" then .command else . end | strings' "$cfg") ;;
-  *) tpl=$(jq -r --arg k "$key" '.commands[$k] // empty | strings' "$cfg") ;;
+             | if type == "object" then .command else . end | strings' <<<"$cfg_json") ;;
+  *) tpl=$(jq -r --arg k "$key" '.commands[$k] // empty | strings' <<<"$cfg_json") ;;
 esac
 [ -n "$tpl" ] || { echo "device-run: paths.json has no command for $key" >&2; exit 2; }
+why=$(settings_free_command "$tpl") && die "$why"
+
+# shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
+. "$here/lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "$here/words-lib.sh"
+gitdir=$(git rev-parse --absolute-git-dir) || die "no git directory"
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+unit=$(git symbolic-ref -q --short HEAD) || unit=""
+stack=$(jq -r '.stack // empty' <<<"$cfg_json")
+muter=0; case "$tpl" in "muter run"|"muter run "*) muter=1 ;; esac
+
+# --- this unit's simulators --------------------------------------------------------------------------------
+specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}
+case "$tpl" in
+  *'{destinations}'*) need=$specs ;;
+  *'{destination}'*|*'{device:'*|xcodebuild*) need=1 ;;
+  *) need=$muter ;;
+esac
+recorded() { jq -r --arg u "$unit" '.[] | select(.unit == $u) | .udid' "$common/tdd-team/devices.json" 2>/dev/null; }
+if [ "$need" -gt 0 ] && [ "$specs" -gt 0 ] && [ -n "$unit" ] && [ "$gitdir" != "$common" ]; then
+  # two runs of one unit must not both make its set
+  { mkdir -p "$common/tdd-team" && lock_take "$common/tdd-team/set-${unit//\//-}.lock" 120; } || die "another run is still making this unit's simulators"
+  made=$("$here/devices" clone 2>&1); rc=$?
+  lock_drop "$common/tdd-team/set-${unit//\//-}.lock"
+  [ $rc -eq 0 ] || die "this unit's simulators could not be made: $made"
+fi
 
 # --- fill in the placeholders ----------------------------------------------------------------------------
-if [[ $tpl == *'{destinations}'* ]]; then
-  d=$("$here/devices" destinations) || die "devices destinations failed"
+for ph in destinations destination; do
+  [[ $tpl == *"{$ph}"* ]] || continue
+  d=$("$here/devices" "$ph") || die "devices $ph failed"
   d=$(tr '\n' ' ' <<<"$d"); d=${d% }
-  tpl=${tpl//\{destinations\}/$d}
-fi
+  tpl=${tpl//\{$ph\}/$d}
+done
 dev_re='[{]device:([^}]+)[}]'
 while [[ $tpl =~ $dev_re ]]; do
   name=${BASH_REMATCH[1]}
@@ -80,18 +129,21 @@ if [ "$key" = test_targeted ]; then
     *) echo "device-run: commands.test_targeted has no {tests} placeholder" >&2; exit 2 ;;
   esac
 fi
-
-# --- take a slot -----------------------------------------------------------------------------------------
-max=$(jq -r '.campaign.max_devices_running // empty' "$cfg")
-if ! [[ $max =~ ^[1-9][0-9]?$ ]]; then
-  mem=${TDD_MEM_BYTES:-}
-  if [ -z "$mem" ]; then
-    if [ "$(uname)" = Darwin ]; then mem=$(sysctl -n hw.memsize 2>/dev/null)
-    else mem=$(awk '/^MemTotal:/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null); fi
-  fi
-  [[ ${mem:-} =~ ^[0-9]+$ ]] || mem=8589934592
-  max=$((mem / 8589934592)); [ "$max" -ge 1 ] || max=1
+SPLIT_ERR=""
+split "$tpl" || die "the command is not a plain command ($SPLIT_ERR): $tpl"
+[ ${#W[@]} -gt 0 ] || die "the command is empty"
+if [ "$stack" = swift ]; then
+  case "${W[0]} ${W[1]:-}" in "xcodebuild test"|"xcodebuild build"|"muter run") ;;
+    *) die "on a Swift project only xcodebuild test, xcodebuild build and muter run go through device-run; run this one directly: $tpl" ;;
+  esac
 fi
+if [ "$key" = mutation ]; then
+  if [[ ${W[${#W[@]}-1]} == -* ]]; then W[${#W[@]}]=$(IFS=,; echo "${ids[*]}")
+  else for f in "${ids[@]}"; do W[${#W[@]}]=$f; done; fi
+fi
+
+# --- wait for a turn -----------------------------------------------------------------------------------------
+max=$(settings_max_simulators)
 slots=${TDD_DEVICE_SLOTS:-}
 if [ -z "$slots" ]; then
   if [ "$(uname)" = Darwin ]; then slots="$HOME/Library/Caches/tdd-team/device-slots"
@@ -100,29 +152,107 @@ fi
 mkdir -p "$slots" || die "cannot write $slots"
 poll=${TDD_DEVICE_POLL:-15}; [[ $poll =~ ^[1-9][0-9]*$ ]] || poll=15
 
-held=""
-release() { [ -n "$held" ] && rm -rf "$held"; }
-trap release EXIT
-trap 'release; exit 130' INT TERM
-take() {
-  local i d p
-  for ((i = 1; i <= max; i++)); do
-    d="$slots/slot-$i"
-    if mkdir "$d" 2>/dev/null; then echo $$ >"$d/pid"; held=$d; slot=$i; return 0; fi
-    p=$(cat "$d/pid" 2>/dev/null)
-    if [[ ${p:-} =~ ^[0-9]+$ ]] && ! kill -0 "$p" 2>/dev/null; then
-      rm -rf "$d" && mkdir "$d" 2>/dev/null && { echo $$ >"$d/pid"; held=$d; slot=$i; return 0; }
-    fi
-  done
-  return 1
+held=() mutlock="" copies=() mine="" was_booted=""
+booted() { xcrun simctl list devices booted -j 2>/dev/null | jq -r '.devices[][] | select(.state == "Booted") | .udid' 2>/dev/null; }
+drop_copy() {   # the copies and the logs of a mutation run, and their records
+  local c
+  [ ${#copies[@]} -gt 0 ] || return 0
+  for c in "${copies[@]}"; do rm -rf -- "$c"; done
+  lock_take "$artifacts.lock" || return 0
+  jq '($ARGS.positional) as $p | map(select(.path | IN($p[]) | not))' "$artifacts" --args "${copies[@]}" >"$artifacts.tmp" && mv "$artifacts.tmp" "$artifacts"
+  lock_drop "$artifacts.lock"
 }
-start=$SECONDS slot=0 said=0
-until take; do
-  if [ $((SECONDS - start)) -ge $((wait_min * 60)) ]; then
-    echo "device-run: all $max simulator slots are busy after ${wait_min}m; call again"; exit 5
+release() {
+  local u d
+  cd "$common" || true   # the folder the run was in may be one of those removed below
+  for u in $mine; do
+    [[ " $was_booted " == *" $u "* ]] || xcrun simctl shutdown "$u" >/dev/null 2>&1
+  done
+  for d in ${held[@]+"${held[@]}"}; do rm -rf "$d"; done
+  drop_copy
+  [ -z "$mutlock" ] || lock_drop "$mutlock"
+}
+trap release EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+take() {   # take $need slots at once, or none: taking them one by one could leave two runs waiting for each other
+  local d p used=0 others=0 u i got=() own=() theirs=" $mine "
+  lock_take "$slots/.lock" 10 || return 1
+  for d in "$slots"/slot-*; do
+    [ -d "$d" ] || continue
+    p=$(cat "$d/pid" 2>/dev/null)
+    if pid_gone "$p"; then rm -rf "$d"; continue; fi
+    used=$((used + 1)); theirs="$theirs$(cat "$d/udid" 2>/dev/null) "
+  done
+  for u in $(booted); do [[ $theirs == *" $u "* ]] || others=$((others + 1)); done
+  if [ "$used" -gt 0 ] && [ $((used + others + need)) -gt "$max" ]; then lock_drop "$slots/.lock"; return 1; fi
+  i=1; for u in $mine; do own[${#own[@]}]=$u; done
+  while [ ${#got[@]} -lt "$need" ]; do
+    if mkdir "$slots/slot-$i" 2>/dev/null; then
+      echo $$ >"$slots/slot-$i/pid"; echo "${own[${#got[@]}]:-}" >"$slots/slot-$i/udid"
+      held[${#held[@]}]="$slots/slot-$i"; got[${#got[@]}]=$i
+    fi
+    i=$((i + 1))
+  done
+  lock_drop "$slots/.lock"
+  slot="${got[*]}"
+}
+start=$SECONDS
+wait_turn() {   # wait_turn "WHAT IS BUSY" COMMAND... : until COMMAND works, or exit 5 after --timeout
+  local what=$1 said=0; shift
+  until "$@"; do
+    if [ $((SECONDS - start)) -ge $((wait_min * 60)) ]; then echo "device-run: $what after ${wait_min}m; call again"; exit 5; fi
+    [ $said = 1 ] || { echo "device-run: waiting for a simulator slot or turn: $what"; said=1; }
+    sleep "$poll"
+  done
+}
+if [ "$key" = mutation ]; then
+  wait_turn "another mutation job is running" lock_try "$slots/mutation.lock"
+  mutlock="$slots/mutation.lock"
+fi
+slot=""
+if [ "$need" -gt 0 ]; then
+  mine=$(recorded | tr '\n' ' '); [ "$need" -gt 1 ] || mine=${mine%% *}
+  wait_turn "all $max simulator slots are busy" take
+  was_booted=$(booted | tr '\n' ' ')
+fi
+
+# --- mutation: this unit's simulator, and a copy that does not stay --------------------------------------------
+if [ $muter = 1 ]; then
+  conf=""; for f in muter.conf.yml muter.conf.json; do [ -f "$root/$f" ] && conf=$f && break; done
+  if [ -n "$conf" ] && [ "$specs" -gt 0 ]; then
+    d=$("$here/devices" destination) || die "devices destination failed"
+    d=${d#*\'}; d=${d%\'*}
+    mkdir -p "$gitdir/tdd-team" || die "cannot write $gitdir/tdd-team"
+    awk -v d="$d" '{ gsub(/platform=iOS Simulator,[^"\047]*|[{]destination[}]/, d); print }' "$root/$conf" >"$gitdir/tdd-team/$conf" || die "cannot copy $conf"
+    W=("${W[0]}" "${W[1]}" -c "$gitdir/tdd-team/$conf" "${W[@]:2}")
   fi
-  [ $said = 1 ] || { echo "device-run: waiting for a simulator slot (all $max busy)"; said=1; }
-  sleep "$poll"
-done
-echo "device-run: slot $slot of $max: $tpl"
-eval "$tpl"
+  artifacts="$common/tdd-team/artifacts.json"
+  mkdir -p "$common/tdd-team"; [ -s "$artifacts" ] || echo '[]' >"$artifacts"
+  r=$(cd "$root" && pwd -P)
+  # muter 17 skips part of a linked worktree when it copies the project (the .xcodeproj comes out empty, as if
+  # the .git file there ended the folder), so there it runs in a plain copy without .git and build output
+  if [ "$gitdir" != "$common" ]; then left=("${r}_muter" "${r}_muter_mutated" "${r}_muter_muter_logs")
+  else left=("${r}_mutated" "${r}_muter_logs"); fi
+  for c in "${left[@]}"; do
+    [ -e "$c" ] || [ -L "$c" ] || continue
+    jq -e --arg p "$c" 'any(.[]; .path == $p and .kind == "mutation")' "$artifacts" >/dev/null 2>&1 && [ ! -L "$c" ] \
+      || die "$c exists and no run of this plugin recorded it: look at it, then move or delete it"
+    rm -rf -- "$c"
+  done
+  lock_take "$artifacts.lock" || die "$artifacts is locked by another run"
+  jq --arg r "$r" --arg b "$unit" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '($ARGS.positional) as $new
+    | map(select(.path | IN($new[]) | not)) + ($new | map({path: ., root: $r, branch: $b, kind: "mutation", added: $t}))' \
+    "$artifacts" --args "${left[@]}" >"$artifacts.tmp" && mv "$artifacts.tmp" "$artifacts"
+  lock_drop "$artifacts.lock"
+  copies=("${left[@]}")
+  if [ "$gitdir" != "$common" ]; then
+    { mkdir "${r}_muter" && tar -C "$r" --exclude ./.git --exclude ./build --exclude ./.build --exclude ./DerivedData -cf - . | tar -C "${r}_muter" -xf -; } \
+      || die "cannot copy the checkout to ${r}_muter"
+    root="${r}_muter"
+  fi
+fi
+
+case "$slot" in "") echo "device-run: ${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
+cd "$root" || die "cannot enter $root"
+"${W[@]}"

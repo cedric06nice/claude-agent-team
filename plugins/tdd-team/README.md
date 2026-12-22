@@ -1,6 +1,6 @@
 # tdd-team
 
-An orchestrator plus 21 least-privilege agents that take a GitHub issue from a fresh branch to a pull request: requirements, Clean Architecture design by feature, strict TDD with separate test and code agents, a test review gate, parallel code, architecture, security and comment reviews, refactoring, docs, Gitmoji commits, a mergeability check, and a derived 🔖 release commit (semantic version from the latest tag, build = main + 1, release notes and `CHANGELOG.md` from commits), or with `"release": "ci"` a release PR that CI opens after each merge and tags when you merge it (`/tdd-team:init --release ci`). A PreToolUse guard hook limits every agent to its own files and commands, read from the project's `.claude/paths.json`, and those commands run inside Claude Code's Bash sandbox, which `/tdd-team:init` turns on and the guard never lets an agent leave. On Swift, `simulator-runner` runs a targeted simulator test (one test, a named simulator, a result bundle) in the background and reports failures and screenshots, so you can ask for one from anywhere instead of typing `xcodebuild test` on the Mac.
+An orchestrator plus 22 least-privilege agents that take a GitHub issue from a fresh branch to a pull request: requirements, Clean Architecture design by feature, strict TDD with separate test and code agents, a test review gate, parallel code, architecture, security and comment reviews, refactoring, docs, Gitmoji commits, a mergeability check, and a derived 🔖 release commit (semantic version from the latest tag, build = main + 1, release notes and `CHANGELOG.md` from commits), or with `"release": "ci"` a release PR that CI opens after each merge and tags when you merge it (`/tdd-team:init --release ci`). A PreToolUse guard hook limits every agent to its own files and commands, read from the project's `.claude/paths.json`, and those commands run inside Claude Code's Bash sandbox, which `/tdd-team:init` turns on and the guard never lets an agent leave. On Swift, `simulator-runner` runs a targeted simulator test (one test, a named simulator, a result bundle) in the background and reports failures and screenshots, so you can ask for one from anywhere instead of typing `xcodebuild test` on the Mac.
 
 Start it with `claude --agent orchestrator` and give it an issue number. Problems it finds but does not fix are filed after your yes as issues labelled `tdd-team:found` (security problems on a public repository as draft private security advisories), and each new run checks them first. To work a reviewer-team review, tell it `Address review on PR #12`: review-reader collects the open corrections and questions (threads, and findings on lines outside the diff that only live in the review body), corrections go through the same TDD loop, questions are answered from the issue, stories and contracts or left for you, and after your yes git-publisher pushes the branch and review-replier answers each item with its fixing commit. Nothing is resolved or merged: reviewer-team decides on its next run. Setup: follow the step-by-step guide in the [repository README](../../README.md).
 
@@ -18,7 +18,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `protect-xcode-files.sh` | PreToolUse hook | refuses edits to Xcode project files | none | nothing |
 | `git-commit-reminder.py` | PreToolUse hook | reminds the commit format on `git commit` | none | nothing |
 | `format-on-edit.sh` | PostToolUse hook | runs the project's own formatter on the edited file | none | the edited file |
-| `init-nudge.sh` | SessionStart hook | suggests `/tdd-team:init`, warns when the sandbox is off or stale (`tdd-init --check-sandbox`, read-only) | none | nothing |
+| `init-nudge.sh` | SessionStart hook | suggests `/tdd-team:init`, warns when the sandbox is off or stale (`tdd-init --check-sandbox`), and when `CLAUDE.md` or `paths.json` still has a template placeholder or names a version file that does not exist (`tdd-init --check-facts`); both only read | none | nothing |
 | `run-log.sh` | SubagentStart/Stop hooks | logs each agent run, rewrites the run report | none | `<git dir>/tdd-team/` |
 | `tdd-init` | `/tdd-team:init` | writes `.claude/paths.json`, merges `CLAUDE.md`, the sandbox block in `.claude/settings.local.json`, `.git/info/exclude`, the release workflows with `--release ci` | only with `--install-mutation` (Swift, after your yes): `brew install` muter, which downloads from formulae.brew.sh, ghcr.io and github.com and installs it | the repository's `.claude/`, `CLAUDE.md`, `.github/workflows/`; `~/Library/Caches/com.apple.dt.Xcode/TestReport` (Swift) |
 | `tdd-issue` | issue-filer, analyst | lists and files found problems through `gh` | GitHub API | its own temp files |
@@ -26,16 +26,36 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tdd-release` | version-manager (`--dry-run`), CI | computes the next version; outside `--dry-run` writes the version files | none | version files (CI only) |
 | `tdd-changelog` | version-manager | rewrites `CHANGELOG.md` from git history | none | `CHANGELOG.md` |
 | `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
+| `settings` | you, every agent with Bash | prints the project's settings with their final values on this computer, and lists the ones it cannot resolve (read-only) | none | nothing |
+| `drop-file` | test-writer, implementer, refactorer | deletes one file the agent replaced, only when git can bring it back or an agent created it here | none | deletes that file |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
-| `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `udid`, `doctor`) | one set of simulator clones per branch (`xcrun simctl clone`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
-| `device-run` | agents that run tests, when `devices` is set | runs `test`, `coverage`, `test_targeted` or a suite on the branch's clones, holding one of N machine-wide slots | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
-| `worktree` | worktree-manager | one git worktree per campaign unit, next to the repository; copies the untracked files `campaign.copy_untracked` lists; removes a worktree only when it is clean and pushed | none | `<repo>.worktrees/<unit>` (or `campaign.worktree_root`) |
-| `campaign` | worktree-manager; planner and session-launcher read (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`check`, `sync`: `gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/` |
-| `launch-unit` | session-launcher | starts one unit's orchestrator session in its worktree: prints the command (manual), runs `claude -p` in the background (headless), or opens a terminal window | none itself; the session it starts reaches what a pipeline run reaches | `<git common dir>/tdd-team/campaigns/<id>/<unit>.log` (headless) |
+| `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `destination`, `udid`, `doctor`) | one set of simulators per branch (`xcrun simctl create`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
+| `device-run` | agents that run tests, when `devices` is set; verifier, for mutation testing | runs `test`, `coverage`, `test_targeted`, a suite or `mutation` on the branch's simulators, within the computer's limit, one mutation job at a time | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
+| `preflight` | a campaign's conductor | tries what the units will need (trust, git, GitHub, sandbox, names in `CLAUDE.md`, tools, disk, simulators, tests, coverage) and lists every gap with its fix | git remote and GitHub API (`git fetch`, `gh auth status`), and what the project's own commands reach | a probe branch and file, removed again |
+| `campaign` | the conductor; a unit's session (`ready`, `may-push`, `approve`); planner reads (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals, and the clean-up after a merge; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/`; `clean` deletes the merged unit's branch and simulators |
+| `unit` | a unit's session; the conductor (`answer`, `status`) | takes a unit in its worktree, its status, questions and answers, the check that its commit is finished, and the move onto the default branch of a stacked one | git remote (`start`, `restack`) | `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, the unit's own branch |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
+
+## Settings: shared, local and calculated
+
+`.claude/paths.json` is shared and committed. It should hold nothing that is true on one computer only, so three kinds of values exist:
+
+- **Typed values.** Your own names go under `values`, then `{name}` in any command: `"values": { "scheme": "MyApp" }` and `xcodebuild test -scheme {scheme} …`.
+- **Calculated values.** `{tool:bun}` is where a program is installed on this computer (instead of `/opt/homebrew/bin/bun`), `{worktree}` the folder, `{branch}` and `{unit}` the branch (`feat/7-cart` and `feat-7-cart`). `campaign.max_simulators` and `campaign.max_parallel` accept `"auto"`: one simulator per 8 GiB of memory, and as many units as have room for their simulators.
+- **Your computer's own values.** `.claude/paths.local.json` overlays the shared file and is never committed (`/tdd-team:init` makes git ignore it). It may set `devices`, `campaign`, `values`, `tools` (full paths, for a program that is not found), and may raise `coverage_min`, `coverage_changed_min` or `mutation_min`. It cannot lower a gate, nor change a command, a folder or the release mode. A linked worktree uses the main checkout's local file.
+
+```json
+{
+  "devices": ["iPhone Air"],
+  "campaign": { "max_simulators": 4 },
+  "tools": { "bun": "/Users/me/tools/bun" }
+}
+```
+
+`"$TDD/scripts/settings" show` prints every final value and where it came from; `settings check` lists everything that does not resolve here, with its fix. A free shell command such as `$(which bun)` is refused on purpose: the guard must know the exact command before an agent runs it, and a repository you cloned could hide anything in one.
 
 ## Targeted tests
 
@@ -48,46 +68,65 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 
 ## Simulator pool
 
-Two branches testing on the same simulator at once fail in confusing ways. List the simulators a project tests on in `paths.json`, and put `{destinations}` (or `{device:<name>}` for one udid) in the commands instead of a fixed `-destination`:
+Two branches testing on the same simulator at once fail in confusing ways. List the simulators a project tests on in `paths.json`, and put `{destinations}` (`{destination}` for the first one only, `{device:<name>}` for one udid) in the commands instead of a fixed `-destination`:
 
 ```json
 "devices": ["iPhone 16,OS=26.0", "iPad Pro 13-inch (M4)"],
-"campaign": { "max_devices_running": 2 },
+"campaign": { "max_simulators": 4 },
 "commands": {
   "test": "xcodebuild test -scheme MyApp {destinations} -enableCodeCoverage YES -derivedDataPath build/DerivedData -quiet",
   "test_targeted": "xcodebuild test -scheme MyApp {destinations} -derivedDataPath build/DerivedData -only-testing:{tests} -quiet"
 }
 ```
 
-- `"$TDD/scripts/devices" clone` (on the branch) makes one clone of each listed simulator for that branch, named `tdd-team <branch> <device>`. `devices delete` removes them after the merge, and `devices doctor` reports missing base devices, records of clones that are gone, and `tdd-team` clones nobody recorded (it never deletes those).
-- With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name>`. It fills in the branch's clones (the base devices by name when the branch has none), waits for one of N machine-wide slots, and runs the command. N is `campaign.max_devices_running`, else one per 8 GiB of memory. The guard refuses `xcodebuild` run directly, except for simulator-runner's own targeted runs, and test-select prints the device-run form as its `COMMAND:`.
-- Agents may read the pool (`devices list`, `destinations`, `udid`, `doctor`); creating and deleting clones is yours, or the campaign's worktree-manager for its units.
+- `"$TDD/scripts/devices" clone` (on the branch) makes a new simulator of each listed device for that branch, same model and iOS version, named `tdd-team <branch> <device>`. In a linked worktree `device-run` does it on the first run. Nothing is copied, so a simulator you have open is never shut down. `devices delete` removes them after the merge, and `devices doctor` reports missing base devices, records of clones that are gone, and `tdd-team` clones nobody recorded (it never deletes those).
+- With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name>`. It fills in the branch's simulators (the listed devices by name when the branch has none), waits for its turn, runs the command without a shell, and shuts down only the branch's own simulators afterwards. The limit, `campaign.max_simulators` (else one per 8 GiB of memory), counts simulators: two worktrees testing on two devices each use 4, and the ones you have open count too. A run always goes ahead when no other one is going, even above the limit.
+- On a Swift project `device-run` runs `xcodebuild test`, `xcodebuild build` and `muter run`, and nothing else. The guard refuses `xcodebuild` run directly, except for simulator-runner's own targeted runs, and test-select prints the device-run form as its `COMMAND:`.
+- Agents may read the pool (`devices list`, `destinations`, `destination`, `udid`, `doctor`); creating and deleting them is yours, `device-run`'s (a worktree's set, the first time) and the campaign clean-up's.
 
 ## Campaigns
 
-A campaign works several issues at once, one git worktree and one orchestrator session per issue (a *unit*). Start it from plain `claude` in the repository with `claude --agent tdd-team:campaign` and name the issues (or say "all open issues labelled X").
+A campaign works several issues at once: one unit, one worktree, one branch, one simulator set and one session each. You approve the plan, answer questions, approve each push, and merge. In a Claude Code session on your computer, in a worktree of its own, say `/tdd-team:campaign 12 13 14` (or a label, or "all open issues").
 
-1. **Plan.** campaign-planner reads the issues, splits them into units, and orders them: a unit that touches what another one changes runs `--after` it. Units that need a simulator are marked, so the device pool (above) holds them to its slots. You see the plan and say yes before anything starts.
-2. **Start.** For each unit that can start, up to `campaign.max_parallel` at once, worktree-manager adds the worktree (`scripts/worktree add`), clones the unit's simulators when it needs them, and session-launcher starts its session with the prompt `Campaign unit <id>/<unit>`.
-3. **Unit sessions never ask.** In that mode the orchestrator runs steps 1 to 10 on its own. Anything it would ask you stops the unit instead (state `stopped`, with the question as the note). It ends before step 11: it writes an approval record (HEAD sha, found items) and the unit waits in state `approval`.
-4. **You approve in the campaign session.** The conductor shows each unit waiting for approval, with its run report. Your yes is recorded against that exact HEAD and found count; a publish session (`Campaign publish <id>/<unit>`) then pushes and opens the PR only if `campaign approved` matches the branch as it is. A unit that moved since is refused.
-5. **After merge.** `campaign sync` marks merged units; worktree-manager removes their worktrees (only clean and pushed ones), their clones, and the artifacts recorded for their branch.
+1. **Plan.** campaign-planner reads the issues, groups related ones into units and compares the files each will change. Units that share no file start at once. A unit that shares one **waits** (`--after`) until the other is merged. A unit that only needs another's code **stacks** (`--stack`): it starts from that unit's finished commits. The record refuses two units with a shared file that are not in order. You see the plan and the open decisions, and say yes once.
+2. **Preflight.** `scripts/preflight` tries everything the units will need and lists every gap at once, each with its fix. Nothing starts until the list is empty.
+3. **Start.** The conductor starts one session per unit, up to `campaign.max_parallel`, each in a worktree the Claude app makes. Outside the app it prints one `claude --bg --worktree` command per unit for you to run. The unit's session takes its unit (`unit start`), which puts the worktree on the unit's branch, and then acts as its orchestrator.
+4. **Watch.** Units report through files (below). A question reaches you in the conductor's session, and your reply goes back to the unit, word for word. A session that stops without saying how its unit stands is told to once, then the unit is `blocked`: stopped without a result.
+5. **Approve.** A finished unit waits with its summary. You say yes in the campaign's conversation, and that same session then files the found items, pushes and opens the pull request, through issue-filer and git-publisher. The guard lets them touch only a unit whose approval is on record, at the exact commit you approved. A yes in one session never publishes from another: Claude Code's auto mode may refuse that, and a rule such as "never push without my approval in this session" forbids it. A stacked unit is approved only after the one under it is merged and its own commits have moved onto the default branch (`unit restack`) and passed again; it is never rewritten once pushed.
+6. **Clean up.** You merge. The unit's session removes the files it recorded and leaves its branch, and `campaign clean` then removes the unit's simulators and branch. Nothing goes when work is uncommitted, or when the branch has a commit GitHub did not merge; a squash merge counts. The worktree itself is the app's: after you archive the session, the app keeps the folder for a later session, build files included, and you can free it under Settings, Storage.
 
-`campaign status <id>` (or asking the conductor) prints `state.md`: one row per unit with its issue, branch, state, PR and note. `campaign doctor <id>` lists what needs you: stopped or failed units, missing worktrees, units waiting for approval.
+`campaign status <id>` prints one row per unit with its issue, branch, state, order and PR, and each unit's own status below. `campaign doctor <id>` lists what needs attention.
 
-Security units (`--security`, from a GitHub security advisory) work in the advisory's temporary private fork. Their branch, worktree and unit names are neutral, `state.md` shows `security` instead of the advisory id, and they are never published through a pull request on the public repository: you finish them in the advisory.
+**What stays manual:** the first folder-trust prompt, adding the folder in the app, macOS permission prompts, a permission prompt inside a session, the merges, and a computer that is awake with the app open.
+
+### What a unit writes
+
+In `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, one JSON file each, always written whole:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `status.json` | the unit; the guard, when it stops an agent for a repeated refusal | `state` (`running`, `waiting` for an answer or another unit's merge, `blocked`, `ready`), `step`, `reason`, `commit`, `updated_at`; after a refusal also `command`, `rule`, `fix` |
+| `questions/q1.json` | the unit | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
+| `answers/q1.json` | the session you reply in | `words` (exactly yours, they win over `choice`), `choice`, `source` (a link), `question_sha256`; written once, never replaced |
+| `approval.json` | the session you reply in | `commit`, `found`, `words`, `source`, `approved_at`; void once the unit goes back to work |
+| `evidence/<commit>.json` | copied by `campaign ready` | each gate's result, command and time |
+
+**Finished is checked.** `campaign ready` accepts a commit only when it exists beyond the default branch, everything is committed, no question is open, and coverage (or `test`), every suite, lint, `format_check` and diff coverage passed on that exact commit. The passes come from a hook that watches the verifier's commands, not from what an agent says. Overall coverage and the mutation score are read by the verifier and shown to you; the hook does not judge them.
+
+**Answers and approvals are yours.** The guard refuses both from any agent, and compares the words with what you wrote in that session after the question was asked or the commit was finished. A message another session passed on, a tool's output or a summary of the conversation does not count. A session that took a unit with `unit start` writes no code itself and runs only the reporting commands; another session you open in that worktree is not limited.
+
+Security units (`--security`, from a GitHub security advisory) work in the advisory's temporary private fork. Their branch and unit names are neutral, `state.md` shows `security` instead of the advisory id, and they are never published through a pull request on the public repository: you finish them in the advisory.
 
 Keys in `.claude/paths.json` (all optional):
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `campaign.max_parallel` | 3 | units running at once |
-| `campaign.max_devices_running` | one per 8 GiB of memory | test runs on simulators at once, across every worktree |
-| `campaign.launcher` | `manual` | how unit sessions start: `manual` (prints the command), `headless` (`claude -p` in the background, logged), `terminal` (Terminal.app, or the command in `TDD_TERMINAL` with `{cmd}` where the command goes) |
-| `campaign.worktree_root` | `<repo>.worktrees` | where unit worktrees go |
-| `campaign.copy_untracked` | none | untracked files to copy into each new worktree, as globs from the repository root (for example `.env.local`, `.claude/settings.local.json`); never tracked files, never paths outside the repository |
+| `campaign.max_parallel` | 3 | units running at once (`"auto"`: as many as have room for their simulators) |
+| `campaign.max_simulators` (older name: `max_devices_running`) | `"auto"`: one per 8 GiB of memory | test runs on simulators at once, across every worktree |
 
-Needs git 2.20 or later, `gh` logged in and `jq`; `campaign check` says what is missing. Nothing is merged, force-pushed or pushed without your yes in the campaign session, and nothing touches the default branch.
+Untracked files a new worktree needs (for example `.env.local`) go in a `.worktreeinclude` file, which Claude Code reads when it makes one.
+
+Needs git 2.20 or later, `gh` logged in and `jq`; `campaign check` says what is missing. Nothing is merged, force-pushed or pushed without your yes, and nothing touches the default branch.
 
 ## Cleanup after merge
 
@@ -99,7 +138,7 @@ Result bundles, coverage reports and screenshots pile up in `build/` and `covera
 "$TDD/scripts/artifact" clean --yes     # remove it
 ```
 
-Only recorded paths are removed, only for branches whose pull request `gh` reports as MERGED, and only while they are still untracked and inside their worktree. No agent may run `clean`.
+Only recorded paths are removed, only for branches whose pull request `gh` reports as MERGED, and only while they are still untracked and inside their worktree. A mutation run removes its own project copies; one that was interrupted leaves them recorded, for `clean`. No agent may run `clean`.
 
 Agents also run the project's own commands from `.claude/paths.json` (tests, lint, format, coverage, mutation) and `git`/`gh`, inside Claude Code's Bash sandbox; the guard limits each agent to its own.
 

@@ -127,6 +127,17 @@ has 'skip' "$out" 'outside path reported as skipped'
 [ ! -e "$proj/build/other.txt" ] && ok || ko 'branch 2 file removed'
 [ "$(jq length "$manifest")" = 0 ] && ok || ko "manifest empty: $(cat "$manifest")"
 
+# the mutation copy device-run records sits beside the work tree: that one path, and only with that record
+mkdir -p "${proj}_mutated/.git"; echo MERGED >"$tmp/pr-feat_5-m"
+for kind in other mutation; do
+  jq -n --arg p "${proj}_mutated" --arg r "$proj" --arg k "$kind" '[{path: $p, root: $r, branch: "feat/5-m", kind: $k, added: "x"}]' >"$manifest"
+  run clean --yes --branch feat/5-m >/dev/null
+  if [ "$kind" = other ]; then [ -d "${proj}_mutated" ] && ok || ko 'a folder beside the work tree was removed without a mutation record'
+  else [ ! -e "${proj}_mutated" ] && ok || ko 'the recorded mutation copy stayed'; fi
+done
+
+[ -d "$proj" ] && ok || ko 'the work tree itself went'
+
 # missing paths are dropped quietly; gh failures keep everything
 echo z >"$proj/build/z.txt"; run add build/z.txt >/dev/null; rm "$proj/build/z.txt"
 out=$(run clean --yes --branch fix/2-other)

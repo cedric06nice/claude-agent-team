@@ -25,16 +25,17 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/xcrun" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$SIM_LOG"
+until mkdir "$SIM_DB.lock" 2>/dev/null; do sleep 0.05; done; trap 'rmdir "$SIM_DB.lock"' EXIT   # the fake list is one file
 [ "$1" = simctl ] || exit 9
 shift
 case "$1" in
-  list) jq '{devices: (group_by(.rt) | map({key: .[0].rt, value: map(del(.rt))}) | from_entries)}' "$SIM_DB" ;;
-  clone)
-    [ -n "${SIM_FAIL_CLONE:-}" ] && { echo "clone failed" >&2; exit 3; }
-    src=$(jq -c --arg u "$2" '.[] | select(.udid == $u)' "$SIM_DB")
-    [ -n "$src" ] || { echo "Invalid device: $2" >&2; exit 2; }
+  list) [ -z "${SIM_FAIL_LIST:-}" ] || { echo "CoreSimulatorService connection became invalid" >&2; exit 1; }
+    jq '{devices: (group_by(.rt) | map({key: .[0].rt, value: map(del(.rt))}) | from_entries)}' "$SIM_DB" ;;
+  create)   # create NAME TYPE [RUNTIME]
+    case "$3" in *99*) echo "Invalid device type: $3" >&2; exit 2 ;; esac
     n=$(jq length "$SIM_DB"); new=$(printf 'C0FFEE00-0000-0000-0000-%012d' "$n")
-    jq --argjson s "$src" --arg n "$3" --arg u "$new" '. + [$s + {name: $n, udid: $u, state: "Shutdown"}]' "$SIM_DB" >"$SIM_DB.t" && mv "$SIM_DB.t" "$SIM_DB"
+    jq --arg t "$3" --arg r "${4:-com.apple.CoreSimulator.SimRuntime.iOS-26-0}" --arg n "$2" --arg u "$new" \
+      '. + [{rt: $r, deviceTypeIdentifier: $t, name: $n, udid: $u, state: "Shutdown", isAvailable: true}]' "$SIM_DB" >"$SIM_DB.t" && mv "$SIM_DB.t" "$SIM_DB"
     echo "$new" ;;
   delete) jq --arg u "$2" 'map(select(.udid != $u))' "$SIM_DB" >"$SIM_DB.t" && mv "$SIM_DB.t" "$SIM_DB" ;;
   shutdown) exit 0 ;;
@@ -44,9 +45,9 @@ EOF
 chmod +x "$tmp/bin/xcrun"
 cat >"$tmp/sims.json" <<'EOF'
 [
- {"rt": "com.apple.CoreSimulator.SimRuntime.iOS-18-2", "name": "iPhone 16", "udid": "AAAA0000-0000-0000-0000-000000000182", "state": "Shutdown", "isAvailable": true},
- {"rt": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "name": "iPhone 16", "udid": "AAAA0000-0000-0000-0000-000000000260", "state": "Shutdown", "isAvailable": true},
- {"rt": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "name": "iPad Pro 13-inch (M4)", "udid": "BBBB0000-0000-0000-0000-000000000260", "state": "Booted", "isAvailable": true}
+ {"rt": "com.apple.CoreSimulator.SimRuntime.iOS-18-2", "name": "iPhone 16", "deviceTypeIdentifier": "type.iPhone-16", "udid": "AAAA0000-0000-0000-0000-000000000182", "state": "Shutdown", "isAvailable": true},
+ {"rt": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "name": "iPhone 16", "deviceTypeIdentifier": "type.iPhone-16", "udid": "AAAA0000-0000-0000-0000-000000000260", "state": "Shutdown", "isAvailable": true},
+ {"rt": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "name": "iPad Pro 13-inch (M4)", "deviceTypeIdentifier": "type.iPad-M4", "udid": "BBBB0000-0000-0000-0000-000000000260", "state": "Booted", "isAvailable": true}
 ]
 EOF
 export PATH="$tmp/bin:$PATH" SIM_DB="$tmp/sims.json" SIM_LOG="$tmp/sim.log"
@@ -71,8 +72,8 @@ out=$(run clone); code=$?
 [ "$code" -eq 0 ] && ok || ko "clone: exit $code ($out)"
 has 'cloned iPhone 16,OS=26.0 → tdd-team feat-7-cart iPhone 16' "$out" 'clone names the copy'
 [ "$(jq length "$manifest")" = 2 ] && ok || ko "two clones recorded: $(cat "$manifest" 2>/dev/null)"
-grep -q 'clone AAAA0000-0000-0000-0000-000000000260 ' "$SIM_LOG" && ok || ko 'OS=26.0 picks the 26.0 runtime'
-grep -q 'shutdown BBBB0000' "$SIM_LOG" && ok || ko 'a booted base is shut down before it is cloned'
+grep -q 'create tdd-team feat-7-cart iPhone 16 type.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-26-0' "$SIM_LOG" && ok || ko "OS=26.0 picks the 26.0 runtime: $(cat "$SIM_LOG")"
+grep -q 'shutdown' "$SIM_LOG" && ko 'a simulator someone is using was shut down' || ok
 [ "$(jq -r '.[0].unit' "$manifest")" = feat/7-cart ] && ok || ko 'unit defaults to the branch'
 out=$(run clone); [ $? -eq 0 ] && ok || ko "clone again: $out"
 has 'already cloned' "$out" 'clone is idempotent'
@@ -114,6 +115,25 @@ has 'devices: iPhone 16,OS=26.0 ok' "$out" 'base devices found'
 out=$(run doctor --fix)
 [ "$(jq '[.[] | select(.unit == "gone/1")] | length' "$manifest")" = 0 ] && ok || ko 'doctor --fix drops missing entries'
 jq -e 'any(.[]; .udid == "DEAD0000-0000-0000-0000-000000000001")' "$SIM_DB" >/dev/null && ok || ko 'doctor never deletes unrecorded simulators'
+
+# a simulator deleted by hand: clone makes it again instead of trusting the record
+gone=$(jq -r '[.[] | select(.unit == "feat/7-cart")][0].udid' "$manifest")
+jq --arg u "$gone" 'map(select(.udid != $u))' "$SIM_DB" >"$tmp/s" && mv "$tmp/s" "$SIM_DB"
+run clone >/dev/null
+[ "$(jq '[.[] | select(.unit == "feat/7-cart")] | length' "$manifest")" = 2 ] && ok || ko 'the unit has its two simulators again'
+jq -e --arg u "$gone" 'any(.[]; .udid == $u)' "$manifest" >/dev/null && ko 'the stale record stayed' || ok
+# simctl out of reach (the sandbox): nothing is concluded from an empty list
+before=$(cat "$manifest")
+for a in clone delete doctor 'doctor --fix'; do
+  # shellcheck disable=SC2086  # two words
+  out=$(SIM_FAIL_LIST=1 run $a); [ $? -eq 1 ] && ok || ko "simctl fails: $a exits 1 ($out)"
+  has 'simctl' "$out" "$a says why"
+done
+[ "$(cat "$manifest")" = "$before" ] && ok || ko 'records dropped because simctl could not answer'
+out=$(run destination); [ "$(grep -c -- '-destination' <<<"$out")" = 1 ] && ok || ko "destination: the first one only ($out)"
+# units working at the same time never lose each other's records
+for i in 1 2 3 4; do run clone --unit "par/$i" >/dev/null & done; wait
+[ "$(jq '[.[] | select(.unit | startswith("par/"))] | length' "$manifest")" = 8 ] && ok || ko "parallel clones all recorded: $(jq -c 'map(.unit)' "$manifest")"
 
 # --- errors and usage ----------------------------------------------------------------------------------
 jq '.devices = ["iPhone 99"]' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"

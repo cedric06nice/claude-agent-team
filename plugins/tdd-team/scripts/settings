@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# settings — show the project's settings with their final values on this computer (read-only).
+#
+#   settings show     every value the team uses, and whether it came from paths.json, paths.local.json or was calculated
+#   settings json     the same, as JSON
+#   settings check    list every value that cannot be resolved here, with its fix; exit 1 when there is one
+#
+# .claude/paths.json is shared and in git. .claude/paths.local.json holds what differs on one computer.
+# settings-lib.sh explains the calculated values and what the local file may change.
+# Exit 0 done, 1 refused, error or gaps (check), 2 usage. Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2016  # jq programs use $names bound with --arg
+set -u
+export LC_ALL=C
+
+usage() { echo "usage: settings show | json | check" >&2; exit 2; }
+die() { echo "settings: $*" >&2; exit 1; }
+[ $# -eq 1 ] || usage
+case "$1" in show|json|check) ;; *) usage ;; esac
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+command -v jq >/dev/null 2>&1 || die "needs jq"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+final=$(jq --argjson s "$(settings_max_simulators)" --argjson p "$(settings_max_parallel)" \
+  '.campaign = ((.campaign // {}) + {max_simulators: $s, max_parallel: $p})' <<<"$cfg_json")
+
+case "$1" in
+  json) printf '%s\n' "$final" ;;
+  check)
+    [ -z "$cfg_gaps" ] || { printf '%s' "$cfg_gaps"; exit 1; }
+    echo "settings: every value resolves" ;;
+  show)
+    mine='{}'; [ -z "$cfg_local" ] || mine=$(cat "$cfg_local")
+    jq -r --argjson shared "$(cat "$root/.claude/paths.json")" --argjson mine "$mine" '
+      . as $f | [paths(type != "object" and type != "array" or . == [] or . == {})] | map(select(.[0] != "tools"))
+      | group_by(map(select(type == "string"))) | .[] | map(select(type == "string")) as $_ | .[0]
+      | map(select(type == "string")) as $p
+      | ($f | getpath($p)) as $v
+      | "\($p | join(".")) = \(if ($v | type) == "string" then $v else ($v | tojson) end)   (\(
+          if ($mine | getpath($p)) != null then "paths.local.json"
+          elif ($shared | getpath($p)) == $v then "paths.json" else "calculated" end))"' <<<"$final"
+    [ -z "$cfg_gaps" ] || { echo; echo "not resolved here:"; printf '%s' "$cfg_gaps"; } ;;
+esac
+exit 0

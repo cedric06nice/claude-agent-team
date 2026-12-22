@@ -52,6 +52,7 @@ reset() { rm -f "$STUB/calls" "$STUB/fail" "$STUB/comment" "$STUB/reply-thread" 
 proj="$tmp/proj"
 git init -q "$proj"
 gd="$proj/.git"
+mkdir -p "$proj/.tdd-team"
 mkdir -p "$gd/tdd-team"
 
 # PR 12: round 1 review with a hidden block; R1-3 lives only in the body
@@ -140,41 +141,41 @@ if [ "$code" -eq 1 ] && err | grep -q 'no pull request found'; then ok; else ko 
 reset; touch "$STUB/fail"; tr read 12; expect_eq 'read, gh down: exit 1' 1 $?
 
 # --- reply ---------------------------------------------------------------------------------
-reset; rm -f "$gd/tdd-team/reply.md"; tr reply 12 R1-1; expect_eq 'reply, no file: refused' 1 $?
+reset; rm -f "$proj/.tdd-team/reply.md"; tr reply 12 R1-1; expect_eq 'reply, no file: refused' 1 $?
 expect_eq 'reply, no file: no gh call' '' "$(calls)"
-printf '   \n' >"$gd/tdd-team/reply.md"
+printf '   \n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply, empty: refused' 1 $?
-printf 'Fixed in abc1234 with help from Claude.\n' >"$gd/tdd-team/reply.md"
+printf 'Fixed in abc1234 with help from Claude.\n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply, AI reference: refused' 1 $?
-expect_eq 'reply, AI reference: says why' 'tdd-review: the reply mentions an AI tool: rephrase it' "$(err)"
-printf 'The AI module handles it.\n' >"$gd/tdd-team/reply.md"
+expect_eq 'reply, AI reference: says why' 'tdd-review: the reply mentions an AI tool (Claude): rephrase it' "$(err)"
+printf 'The AI module handles it.\n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply, "AI" as a word: refused' 1 $?
-printf 'Maintain the domain rule.\n' >"$gd/tdd-team/reply.md"
+printf 'Maintain the domain rule.\n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply, "ai" inside a word: fine' 0 $?
-head -c 4001 /dev/zero | tr '\0' x >"$gd/tdd-team/reply.md"
+head -c 4001 /dev/zero | tr '\0' x >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply, too long: refused' 1 $?
-ln -s "$tmp/elsewhere" "$gd/tdd-team/reply.md.link"; rm -f "$gd/tdd-team/reply.md"
-echo text >"$tmp/elsewhere"; ln -s "$tmp/elsewhere" "$gd/tdd-team/reply.md"
+ln -s "$tmp/elsewhere" "$proj/.tdd-team/reply.md.link"; rm -f "$proj/.tdd-team/reply.md"
+echo text >"$tmp/elsewhere"; ln -s "$tmp/elsewhere" "$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply, symlink: refused' 1 $?
-rm -f "$gd/tdd-team/reply.md" "$gd/tdd-team/reply.md.link"
+rm -f "$proj/.tdd-team/reply.md" "$proj/.tdd-team/reply.md.link"
 
-printf 'Fixed in abc1234: average returns 0 for an empty list, test added.\n' >"$gd/tdd-team/reply.md"
+printf 'Fixed in abc1234: average returns 0 for an empty list, test added.\n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-1; expect_eq 'reply in a thread: exit' 0 $?
 expect_eq 'reply in a thread: says where, with the link' 'PR #12: replied to R1-1 in its thread: https://github.com/own/rep/pull/12#discussion_r7' "$(out)"
 expect_eq 'reply in a thread: the right thread' 'PRRT_a' "$(cat "$STUB/reply-thread")"
 expect_eq 'reply in a thread: tagged body' '**[reply R1-1]** Fixed in abc1234: average returns 0 for an empty list, test added.' "$(cat "$STUB/reply-body")"
-if [ -e "$gd/tdd-team/reply.md" ]; then ko 'reply: file removed once posted'; else ok; fi
+if [ -e "$proj/.tdd-team/reply.md" ]; then ko 'reply: file removed once posted'; else ok; fi
 if calls | grep -q resolveReviewThread; then ko 'reply: never resolves'; else ok; fi
 
-printf 'Added the [] case in def5678.\n' >"$gd/tdd-team/reply.md"
+printf 'Added the [] case in def5678.\n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-3; expect_eq 'reply, body-only item: exit' 0 $?
 expect_eq 'reply, body-only item: a PR comment' '**[reply R1-3]** Added the [] case in def5678.' "$(cat "$STUB/comment")"
 expect_eq 'reply, body-only item: says where, with the link' 'PR #12: replied to R1-3 as a PR comment: https://github.com/own/rep/pull/12#issuecomment-9' "$(out)"
 
-printf 'x\n' >"$gd/tdd-team/reply.md"
+printf 'x\n' >"$proj/.tdd-team/reply.md"
 reset; tr reply 12 R1-4; expect_eq 'reply, resolved item: refused' 1 $?
 expect_eq 'reply, resolved item: says why' 'tdd-review: no open reviewer-team item R1-4 on PR #12' "$(err)"
-if [ -e "$gd/tdd-team/reply.md" ]; then ok; else ko 'reply, refused: file kept'; fi
+if [ -e "$proj/.tdd-team/reply.md" ]; then ok; else ko 'reply, refused: file kept'; fi
 reset; tr reply 12 R9-9; expect_eq 'reply, unknown item: refused' 1 $?
 
 echo "tdd-review tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"

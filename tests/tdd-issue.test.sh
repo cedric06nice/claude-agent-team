@@ -61,9 +61,9 @@ reset() {
 
 proj="$tmp/proj"
 git init -q "$proj"
-mkdir -p "$proj/.git/tdd-team" "$proj/.claude"
+mkdir -p "$proj/.tdd-team" "$proj/.claude"
 echo '{"stack":"typescript"}' >"$proj/.claude/paths.json"
-issue="$proj/.git/tdd-team/issue.md"
+issue="$proj/.tdd-team/issue.md"
 run() { (cd "$proj" && "$shell" "$bin" "$@" 2>"$tmp/err"); }
 err() { cat "$tmp/err"; }
 exists() { if [ -e "$issue" ] || [ -L "$issue" ]; then echo yes; else echo no; fi; }

@@ -6,7 +6,7 @@ model: haiku
 ---
 You verify; you never fix.
 
-The orchestrator names the mode. Use the commands from `paths.json`, spelled exactly.
+The orchestrator names the mode. Use the commands from `paths.json`, spelled exactly and with nothing added: a hook records each complete gate that passes on a clean commit, and only those count when a campaign unit is declared finished.
 
 ## Verify (targeted, the default)
 For the inner loops (after GREEN, after a fix, after refactoring):
@@ -20,14 +20,14 @@ Once, before approval, and again whenever the branch changed after one (a fix, a
 1. the full test suite (coverage command if available),
 2. every extra suite in `commands.test_suites` (a name → command map, or `{command, paths}` objects; absent or empty means none), each exactly as spelled, one call each, even when an earlier one failed,
 3. lint / analyzer,
-4. format check if `format_check` exists,
+4. format check if `format_check` exists; output saying it looked at 0 files is a failure, not a pass: report it as `checked no files`,
 5. diff coverage: `"${CLAUDE_PLUGIN_ROOT}/scripts/diff-coverage" --lcov <coverage_file>` when `paths.json` sets `coverage_file`, or `--xcresult <bundle>` with the newest bundle of the coverage run (Swift: `ls -t build/DerivedData/Logs/Test`). Copy its `DIFF_COVERAGE:` and `GATE:` lines and the uncovered lines it lists. `GATE: failed` is a failure: the uncovered changed lines go to test-writer. Exit 1 (no report) → say `DIFF_COVERAGE: not run (<first error line>)`.
 6. mutation testing if `commands.mutation` exists, last and only once everything above passes.
 Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bundle the run wrote that git does not track (`coverage_file`, new bundles under `build/`), so they are cleaned up after the merge. NEXT_INPUT starts with `MODE: full`.
 
 ## Mutation testing
 - Mutate only the source files this branch changed: `git diff --name-only origin/<default>...HEAD`, keeping files that match `src` and not `test` in `paths.json`. None → skip it and say `MUTATION: skipped (no changed source files)`.
-- Run `commands.mutation` exactly as spelled, followed by the files: joined with commas when the command ends in an option such as `--mutate` or `--files-to-mutate`, as separate words otherwise. One call, no retries.
+- Run `"${CLAUDE_PLUGIN_ROOT}/scripts/device-run" mutation <file> <file>…`, one word per file: it adds them to `commands.mutation`, waits for its turn (one mutation job at a time on the computer), uses this branch's simulator and removes the copies afterwards. A Swift project without a `devices` list is the exception: there run `commands.mutation` itself, the files joined with commas. Exit 5 means another job is still running: call it again. Otherwise one call, no retries.
 - Read the mutation score (killed ÷ valid mutants) and every surviving mutant: file, line, mutator, and the changed code.
 - Add `MUTATION: XX.XX%` to NEXT_INPUT, then the survivors one per line as `file:line mutator: original → mutant`, grouped by layer.
 - `mutation_min` in `paths.json` is the gate: a score below it is a failure. Without `mutation_min` the run is report-only: survivors never make you fail.
@@ -42,11 +42,11 @@ Full verify reads the coverage figure. It must be ≥ `coverage_min` from `paths
 STATUS `done` only if everything passes. Otherwise `failed`, and NEXT_INPUT lists each failure with file, test name and the shortest useful error excerpt, grouped by layer so the orchestrator can route it.
 In Full verify always include the coverage figure as `COVERAGE: XX.XX%` in NEXT_INPUT, the `DIFF_COVERAGE:` line, one `SUITE <name>:` line per entry of `commands.test_suites`, and the mutation line when `commands.mutation` exists.
 
-A test run that outlasts the Bash time limit and moves to the background is still running: never start it again. Wait with `"${CLAUDE_PLUGIN_ROOT}/scripts/wait-result" <bundle or output file> 9`, and call it again while it exits 4. You may not run `sleep`.
+A test run that outlasts the Bash time limit and moves to the background is still running: never start it again. Wait with `"${CLAUDE_PLUGIN_ROOT}/scripts/wait-result" <the output file the tool named> 9` (the result bundle when it named none), and call it again while it exits 4. You may not run `sleep`.
 
 ## Rules
-- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
-- Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
+- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
+- Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it. The same refusal twice ends your run.
 - Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted (`find src -name '*.ts'`, `grep -rn 'term' src`); no `-exec`, `-delete` or `-R`. Run project commands exactly as `.claude/paths.json` spells them. Simulator pool: when `paths.json` has a `devices` list, run `test`, `coverage`, `test_targeted` and suites only as `"${CLAUDE_PLUGIN_ROOT}/scripts/device-run" test | coverage | test_targeted <ids> | suite:<name>`: it puts the run on this branch's own simulators and waits for a free slot. The guard refuses `xcodebuild` run directly. Exit 5 means every slot is still busy: call it again.
 - Swift: xcodebuild output rarely says why a test failed; the result bundle does. Each run leaves one under `build/DerivedData/Logs/Test/`: list them with `ls -t build/DerivedData/Logs/Test` and take the newest, list the failures with `xcrun xcresulttool get test-results tests --path build/<name>.xcresult --compact`, then read one with `xcrun xcresulttool get test-results test-details --test-id '<id>' --path build/<name>.xcresult`. Only `summary`, `tests` and `test-details`, only on bundles under `build/`.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.

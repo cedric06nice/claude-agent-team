@@ -23,13 +23,31 @@ hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in: $2" ;; *) ok ;; esac; }
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/xcrun" <<'EOF'
 #!/usr/bin/env bash
-[ "$1 $2" = "simctl list" ] || exit 9
-cat <<'J'
-{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
-  {"name": "iPhone 16", "udid": "AAAA0000-0000-0000-0000-000000000001", "state": "Shutdown", "isAvailable": true}]}}
-J
+echo "$*" >>"$SIM_LOG"
+case "$1 $2" in
+  "simctl list") cat "$SIM_JSON" ;;
+  "simctl create") n=$(grep -c 'simctl create' "$SIM_LOG"); u=$(printf 'C0FFEE00-0000-0000-0000-1%011d' "$n")
+    jq --arg n "$3" --arg u "$u" '.devices[] += [{name: $n, udid: $u, state: "Shutdown", isAvailable: true}]' "$SIM_JSON" >"$SIM_JSON.t" && mv "$SIM_JSON.t" "$SIM_JSON"; echo "$u" ;;
+  "simctl shutdown") exit 0 ;;
+  *) exit 9 ;;
+esac
 EOF
-chmod +x "$tmp/bin/xcrun"
+printf '#!/bin/sh\nfor a in "$@"; do printf "<%%s>" "$a"; case "$a" in -sleep*) sleep "${a#-sleep}" ;; -exit7) exit 7 ;; esac; done\n' >"$tmp/bin/xcodebuild"
+# muter: prints its arguments and the config it was given; leaves the copies the real one leaves
+cat >"$tmp/bin/muter" <<'EOF'
+#!/usr/bin/env bash
+printf '<%s>' "$@"; echo; [ -f .git ] && echo 'IN-A-LINKED-WORKTREE'; [ -f MyApp/A.swift ] && echo HAS-SOURCE; [ -e build/big ] && echo HAS-BUILD
+while [ $# -gt 0 ]; do [ "$1" = -c ] && cat "$2"; shift; done
+mkdir -p "${PWD}_mutated" "${PWD}_muter_logs"; echo log >"${PWD}_muter_logs/l"; echo copy >"${PWD}_mutated/f"
+[ -z "${MUTER_SLEEP:-}" ] || sleep "$MUTER_SLEEP"
+EOF
+chmod +x "$tmp/bin/"*
+export SIM_LOG="$tmp/sim.log" SIM_JSON="$tmp/sims.json"; : >"$SIM_LOG"
+cat >"$SIM_JSON" <<'J'
+{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
+  {"name": "iPhone 16", "udid": "AAAA0000-0000-0000-0000-000000000001", "state": "Shutdown", "isAvailable": true},
+  {"name": "tdd-team feat-7-cart iPhone 16", "udid": "C0FFEE00-0000-0000-0000-000000000001", "state": "Shutdown", "isAvailable": true}]}}
+J
 export PATH="$tmp/bin:$PATH" TDD_DEVICE_SLOTS="$tmp/slots" TDD_DEVICE_POLL=1
 
 proj="$tmp/proj"
@@ -41,10 +59,10 @@ cat >"$proj/.claude/paths.json" <<'EOF'
  "devices": ["iPhone 16"],
  "campaign": {"max_devices_running": 1},
  "commands": {
-   "test": "printf '<%s>' run {destinations} -quiet",
-   "test_targeted": "printf '<%s>' run {destinations} -only-testing:{tests}",
-   "coverage": "printf '<%s>' cov '{device:iPhone 16}'",
-   "test_suites": {"ui": {"command": "printf '<%s>' ui {destinations}", "paths": ["MyAppUITests/*"]}, "fails": "sh -c 'exit 7'"}}}
+   "test": "xcodebuild test {destinations} -quiet",
+   "test_targeted": "xcodebuild test {destinations} -only-testing:{tests}",
+   "coverage": "xcodebuild test cov '{device:iPhone 16}'",
+   "test_suites": {"ui": {"command": "xcodebuild test ui {destinations}", "paths": ["MyAppUITests/*"]}, "fails": "xcodebuild test -exit7"}}}
 EOF
 git -C "$proj" add -A && git -C "$proj" commit -qm init
 git -C "$proj" switch -q -c feat/7-cart
@@ -55,7 +73,7 @@ run() { (cd "$proj" && "$shell" "$dr" "$@" 2>&1); }
 # --- placeholders ----------------------------------------------------------------------------------------
 out=$(run test); code=$?
 [ "$code" -eq 0 ] && ok || ko "test: exit $code ($out)"
-has '<run><-destination><platform=iOS Simulator,id=C0FFEE00-0000-0000-0000-000000000001><-quiet>' "$out" '{destinations} → the unit clone, as separate words'
+has '<test><-destination><platform=iOS Simulator,id=C0FFEE00-0000-0000-0000-000000000001><-quiet>' "$out" '{destinations} → the unit clone, as separate words'
 has 'slot 1 of 1' "$out" 'says which slot it holds'
 out=$(run test_targeted AppTests/CartTests AppTests/PriceTests/testA)
 has '<-only-testing:AppTests/CartTests><-only-testing:AppTests/PriceTests/testA>' "$out" '{tests} repeated per test'
@@ -77,7 +95,7 @@ for a in 'test_targeted' 'test_targeted -x' 'test_targeted ../a' 'test_targeted 
   eval "set -- $a"
   out=$(run "$@"); code=$?
   [ "$code" -eq 2 ] || [ "$code" -eq 1 ] && ok || ko "refused '$a': exit $code ($out)"
-  hasnt '<run>' "$out" "nothing ran for '$a'"
+  hasnt '<test>' "$out" "nothing ran for '$a'"
 done
 
 # --- capacity -----------------------------------------------------------------------------------------------
@@ -86,7 +104,7 @@ mkdir -p "$TDD_DEVICE_SLOTS/slot-1"; sleep 30 & holder=$!; echo "$holder" >"$TDD
 out=$(run --timeout 0 test); code=$?
 [ "$code" -eq 5 ] && ok || ko "busy: exit 5, got $code ($out)"
 has 'all 1 simulator slots are busy' "$out" 'busy message'
-hasnt '<run>' "$out" 'nothing ran while busy'
+hasnt '<test>' "$out" 'nothing ran while busy'
 # the holder ends while we wait: the run goes ahead
 ( sleep 2; kill "$holder" 2>/dev/null; rm -rf "$TDD_DEVICE_SLOTS/slot-1" ) &
 out=$(run --timeout 1 test); code=$?
@@ -100,6 +118,78 @@ out=$(run --timeout 0 test); [ $? -eq 0 ] && ok || ko "stale slot reclaimed: $ou
 jq 'del(.campaign)' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"
 out=$(TDD_MEM_BYTES=34359738368 run test); has 'of 4' "$out" '32 GiB → 4 slots'
 out=$(TDD_MEM_BYTES=4294967296 run test); has 'of 1' "$out" '4 GiB → 1 slot'
+
+
+# --- the project's command runs without a shell, and on Swift only what the sandbox exclusion is for ------
+cfgset() { jq "$1" "$tmp/base.json" >"$proj/.claude/paths.json"; }
+cp "$proj/.claude/paths.json" "$tmp/base.json"
+for bad in 'xcodebuild test; touch pwned' 'xcodebuild test $(touch pwned)' 'xcodebuild test > pwned' 'touch pwned' 'xcodebuild archive' '/usr/bin/xcodebuild test'; do
+  jq --arg c "$bad" '.commands.test = $c' "$tmp/base.json" >"$proj/.claude/paths.json"
+  out=$(run test); [ $? -eq 1 ] && ok || ko "refused: $bad ($out)"
+  [ ! -e "$proj/pwned" ] && ok || { ko "it ran: $bad"; rm -f "$proj/pwned"; }
+done
+
+# --- the limit counts simulators, not runs ----------------------------------------------------------------
+cfgset '.devices = ["iPhone 16", "iPhone 17"] | .campaign.max_simulators = 3 | .commands.test = "xcodebuild test {destinations} -sleep2"'
+jq '. + [{"unit": "feat/7-cart", "base": "iPhone 17", "name": "tdd-team feat-7-cart iPhone 17", "udid": "C0FFEE00-0000-0000-0000-000000000002"}]' "$proj/.git/tdd-team/devices.json" >"$tmp/m" && mv "$tmp/m" "$proj/.git/tdd-team/devices.json"
+jq '.devices[] += [{name: "tdd-team feat-7-cart iPhone 17", udid: "C0FFEE00-0000-0000-0000-000000000002", state: "Shutdown", isAvailable: true}]' "$SIM_JSON" >"$tmp/j" && mv "$tmp/j" "$SIM_JSON"
+key="test"; run "$key" >"$tmp/a.out" & sleep 1
+held=("$TDD_DEVICE_SLOTS"/slot-*)
+[ ${#held[@]} = 2 ] && ok || ko "a run on two devices holds two slots: $(ls "$TDD_DEVICE_SLOTS")"
+out=$(run --timeout 0 test); [ $? -eq 5 ] && ok || ko "2 + 2 is over 3: $out"
+wait
+has 'slots 1 2 of 3' "$(cat "$tmp/a.out")" 'names its slots'
+grep -q 'simctl shutdown C0FFEE00-0000-0000-0000-000000000001' "$SIM_LOG" && ok || ko 'its own simulators are shut down afterwards'
+grep -q 'shutdown AAAA' "$SIM_LOG" && ko 'another simulator was shut down' || ok
+# a set larger than the limit still runs, alone
+cfgset '.devices = ["iPhone 16", "iPhone 17"] | .campaign.max_simulators = 1 | .commands.test = "xcodebuild test {destinations}"'
+out=$(run --timeout 0 test); [ $? -eq 0 ] && ok || ko "a set over the limit runs when nothing else does: $out"
+# simulators the person has open count, and are left alone
+cfgset '.campaign.max_simulators = 2 | .commands.test = "xcodebuild test {destination}"'
+cp "$SIM_JSON" "$tmp/closed.json"
+jq '(.devices[][] | select(.udid | startswith("AAAA"))).state = "Booted"' "$SIM_JSON" >"$tmp/j" && mv "$tmp/j" "$SIM_JSON"
+mkdir -p "$TDD_DEVICE_SLOTS/slot-1"; sleep 30 & holder=$!; echo "$holder" >"$TDD_DEVICE_SLOTS/slot-1/pid"
+out=$(run --timeout 0 test); [ $? -eq 5 ] && ok || ko "one open by the person and one running fill 2: $out"
+kill "$holder"; rm -rf "$TDD_DEVICE_SLOTS/slot-1"
+out=$(run --timeout 0 test); [ $? -eq 0 ] && ok || ko "with one open there is room for one: $out"
+has '<-destination><platform=iOS Simulator,id=C0FFEE00-0000-0000-0000-000000000001>' "$out" '{destination}: the first simulator only'
+hasnt '000000000002' "$out" 'and not the second'
+cp "$tmp/closed.json" "$SIM_JSON"
+
+# --- a linked worktree gets its own set the first time -----------------------------------------------------
+cfgset '.commands.test = "xcodebuild test {destinations}"'
+git -C "$proj" add -A; git -C "$proj" commit -qm cfg
+git -C "$proj" worktree add -q -b feat/9-w "$tmp/w9"
+out=$(cd "$tmp/w9" && "$shell" "$dr" test 2>&1); [ $? -eq 0 ] && ok || ko "worktree run: $out"
+has 'id=C0FFEE00-0000-0000-0000-1' "$out" 'on a simulator made for it'
+[ "$(jq '[.[] | select(.unit == "feat/9-w")] | length' "$proj/.git/tdd-team/devices.json")" = 1 ] && ok || ko 'recorded for its branch'
+
+# --- mutation: one job on the machine, on this unit's simulator, nothing left behind -----------------------
+w="$tmp/w9"
+printf '%s\n' 'executable: /usr/bin/xcodebuild' 'arguments:' '- test' '- -destination' '- platform=iOS Simulator,name=iPhone Duo,OS=27.3' 'exclude: []' >"$w/muter.conf.yml"
+jq '.commands.mutation = "muter run --files-to-mutate"' "$w/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$w/.claude/paths.json"
+mut() { (cd "$w" && "$shell" "$dr" "$@" 2>&1); }
+keep=$(cat "$w/muter.conf.yml")
+mkdir -p "$w/MyApp" "$w/build"; echo a >"$w/MyApp/A.swift"; echo b >"$w/build/big"
+out=$(mut mutation MyApp/A.swift MyApp/B.swift); [ $? -eq 0 ] && ok || ko "mutation: $out"
+has '<--files-to-mutate><MyApp/A.swift,MyApp/B.swift>' "$out" 'files joined for the option'
+has 'platform=iOS Simulator,id=C0FFEE00-0000-0000-0000-1' "$out" 'muter runs on the unit simulator'
+hasnt 'iPhone Duo' "$out" 'not on the one written in its file'
+[ "$(cat "$w/muter.conf.yml")" = "$keep" ] && ok || ko 'the project file is not changed'
+hasnt 'IN-A-LINKED-WORKTREE' "$out" 'muter copies a linked worktree incompletely: it runs in a plain copy'
+has 'HAS-SOURCE' "$out" 'with the sources, uncommitted ones too'; hasnt 'HAS-BUILD' "$out" 'without build output'
+left=$(cd "$tmp" && ls -d w9_* 2>/dev/null); [ -z "$left" ] && ok || ko "mutation leftovers: $left"
+[ "$(jq length "$proj/.git/tdd-team/artifacts.json" 2>/dev/null || echo 0)" = 0 ] && ok || ko 'its record stayed'
+MUTER_SLEEP=3 mut mutation MyApp/A.swift >/dev/null & sleep 1.5
+jq -e --arg p "${w}_muter_mutated" 'any(.[]; .path == $p and .kind == "mutation")' "$proj/.git/tdd-team/artifacts.json" >/dev/null && ok || ko 'the copy is recorded while it exists, in case the run dies'
+out=$(mut --timeout 0 mutation MyApp/B.swift); [ $? -eq 5 ] && ok || ko "a second mutation job waits: $out"
+has 'mutation' "$out" 'says what it waits for'
+wait
+mkdir "${w}_muter"; out=$(mut mutation MyApp/A.swift); [ $? -eq 1 ] && ok || ko "a copy nobody recorded: $out"
+[ -d "${w}_muter" ] && ok || ko 'a folder this plugin did not make was deleted'
+for a in 'mutation' 'mutation ../x.swift' 'mutation -x' 'mutation /etc/hosts' 'mutation "a;b"'; do
+  eval "set -- $a"; out=$(mut "$@"); [ $? -eq 2 ] && ok || ko "usage: $a ($out)"
+done
 
 echo "device-run tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

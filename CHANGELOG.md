@@ -3,6 +3,24 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.0.0] - 2026-12-22
+
+### Changed
+
+- **BREAKING:** **tdd-team:** Campaigns in app worktrees
+
+### Added
+
+- **tdd-team:** Units report through files
+- **tdd-team:** One simulator set per worktree
+- **tdd-team:** Guard works in unit worktrees
+- **tdd-team:** Shared, local, calculated settings
+
+### Fixed
+
+- **tdd-team:** Stop two sessions sharing a lock
+- **tdd-team:** Close gaps found in live campaigns
+
 ## [2.3.1] - 2026-12-21
 
 ### Fixed

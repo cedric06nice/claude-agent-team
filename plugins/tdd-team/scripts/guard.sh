@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tdd-team guard — PreToolUse hook enforcing least privilege per agent.
-# Applies only inside tdd-team agents; the main session and other agents pass through.
+# Applies only inside tdd-team agents; the main session and other agents pass through, except the session that took
+# a campaign unit (unit start), which leaves the work to its agents, and the one that leads a campaign.
 # Rules come from the project's .claude/paths.json. Exit 2 blocks the tool call.
 #
 # Commands are split into words the way the shell would, and refused if the shell would do
@@ -22,27 +23,83 @@ input=$(cat)
 command -v jq >/dev/null 2>&1 || { echo "tdd-team guard: jq is required (brew install jq)" >&2; exit 2; }
 
 agent=$(jq -r '.agent_type // empty' <<<"$input")
-[ -z "$agent" ] && exit 0
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "${BASH_SOURCE[0]%/*}/root-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "${BASH_SOURCE[0]%/*}/outside.sh"
+cwd=$(jq -r '.cwd // empty' <<<"$input")
+if [ -z "$agent" ]; then
+  # a main session has a role only once it took a unit (unit start) or a campaign (campaign new, campaign lead). The
+  # marker names the session, so a person who opens the same checkout in another one is left alone.
+  gd=$(git -C "${cwd:-.}" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+  common=$(git_common "${cwd:-.}")
+  session=$(jq -r '.session_id // empty' <<<"$input")
+  [ -n "$session" ] || exit 0
+  said=$(jq -r '.tool_input.command // empty' <<<"$input")
+  start_re="/scripts/unit\"? start " lead_re="/scripts/campaign\"? (new|lead) ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
+  # only a linked worktree can be a unit's
+  if [ "$gd" != "$common" ] && [[ $said =~ $start_re ]]; then
+    mkdir -p "$gd/tdd-team" && printf '%s\n' "$session" >"$gd/tdd-team/unit-session" || exit 2
+  elif [[ $said =~ $lead_re ]]; then
+    mkdir -p "$gd/tdd-team" && printf '%s %s\n' "$session" "${BASH_REMATCH[2]}" >"$gd/tdd-team/conductor" || exit 2
+    agent=conductor
+  fi
+  read -r leader leads 2>/dev/null <"$gd/tdd-team/conductor" || leader=""
+  if [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ]; then agent=unit-session
+  elif [ "$leader" = "$session" ] && [ -f "$common/tdd-team/campaigns/$leads/units.json" ]; then agent=conductor; fi
+  [ -n "$agent" ] || exit 0
+fi
 role=${agent##*:}
 
 case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
   committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
-  simulator-runner|campaign|campaign-planner|worktree-manager|session-launcher) ;;
+  simulator-runner|campaign-planner|unit-session|conductor) ;;
   *) exit 0 ;;
 esac
 
 tool=$(jq -r '.tool_name // empty' <<<"$input")
-root=${CLAUDE_PROJECT_DIR:-$(jq -r '.cwd // empty' <<<"$input")}
-root=${root%/}
+root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$cwd")
 cfg="$root/.claude/paths.json"
 
-run_log="${BASH_SOURCE[0]%/*}/run-log.sh"
+run_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+run_log="$run_dir/run-log.sh"
 # every refusal also goes to the run report; the logger can neither fail nor print, so the decision stands
+# Calls an agent sends together are one try: it has not read the first refusal when the second comes, so one only
+# counts once it is a few seconds old. The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
+# that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
 deny() {
-  { "$BASH" "$run_log" refusal "$role" "$*" <<<"$input"; } >/dev/null 2>&1 || true
-  echo "tdd-team guard ($role): $*" >&2; exit 2
+  local rule="line ${BASH_LINENO[0]}" what program said
+  what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input")
+  program=$tool; [ "$tool" != Bash ] || { program=${what#"${what%%[![:space:]]*}"}; program=${program%%[[:space:]]*}; }
+  said="tdd-team guard ($role): $*"
+  if refused_before "$rule" "$program" "$what"; then
+    said="Stopped after a repeated refusal ($role).
+Refused: $what
+Rule: $*
+Fix: do what the rule names, or have the person change the plan, .claude/paths.json or the role. Do not retry or work around it: report BLOCKED with these lines."
+    { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
+    # a campaign's conductor reads this: the unit did not finish, it was stopped
+    (cd "$root" && "$BASH" "$run_dir/unit" stopped-here --command "${what:0:1000}" --rule "$*" \
+      --fix "do what the rule names, or change the plan, .claude/paths.json or the role") >/dev/null 2>&1 || true
+    # exit 0 with the JSON answer: only that form also ends the agent. Without the JSON, block as usual.
+    jq -cn --arg r "$said" '{continue: false, stopReason: $r,
+      hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}' && exit 0
+  fi
+  { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
+  echo "$said" >&2; exit 2
+}
+refused_before() {   # refused_before RULE PROGRAM CALL
+  local session id log
+  session=$(jq -r '.session_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+  id=$(jq -r '.agent_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+  [ -n "$session" ] && [ -n "$id" ] || return 1
+  log="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)/tdd-team/runs/$session/events.jsonl"
+  [ -f "$log" ] || return 1
+  jq -Rne --argjson now "$(date +%s)" --arg role "$role" --arg id "$id" --arg rule "$1" --arg program "$2" --arg what "$3" '
+    any(inputs | fromjson? | select(.event == "refusal" and (.t // 0) < $now - 2 and .role == $role and .rule == $rule and .program == $program);
+      .agent_id == $id or .input == $what[0:300])' "$log" >/dev/null 2>&1
 }
 allow() { exit 0; }
 
@@ -55,20 +112,26 @@ if [ "$tool" = Bash ]; then
   [ "$(jq -r '.tool_input.dangerouslyDisableSandbox // false | tostring' <<<"$input")" = false ] \
     || deny "commands run inside the sandbox: dangerouslyDisableSandbox is not allowed"
 fi
-[ "$role" = campaign ] && deny "the campaign conductor delegates: it runs no commands and writes no files"
-[ -f "$cfg" ] || deny "missing $cfg — copy the template for this stack first"
-jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
+if [ ! -f "$cfg" ]; then
+  git -C "$root" rev-parse --git-dir >/dev/null 2>&1 \
+    || deny "$root is not a git repository: start the session inside the repository, not in a folder above it"
+  [ "$root" = "${CLAUDE_PROJECT_DIR%/}" ] || deny "missing $cfg: commit .claude/paths.json on the default branch, so every worktree has it"
+  deny "missing $cfg — copy the template for this stack first"
+fi
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "${BASH_SOURCE[0]%/*}/settings-lib.sh"
+settings_load "$root" || deny "$cfg_err"
 
 # --- helpers -----------------------------------------------------------------
-globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' "$cfg"; }
+globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' <<<"$cfg_json"; }
 cfgcmd() {   # cfgcmd KEY, or test_suites:NAME for one extra test suite; strings only
   case "$1" in
-    test_suites:*) jq -r --arg n "${1#test_suites:}" "$SUITES_JQ"' | .[$n] // empty | if type == "object" then .command else . end | strings' "$cfg" ;;
-    *) jq -r --arg k "$1" '.commands[$k] // empty' "$cfg" ;;
+    test_suites:*) jq -r --arg n "${1#test_suites:}" "$SUITES_JQ"' | .[$n] // empty | if type == "object" then .command else . end | strings' <<<"$cfg_json" ;;
+    *) jq -r --arg k "$1" '.commands[$k] // empty' <<<"$cfg_json" ;;
   esac
 }
 # release "ci": CI writes the version and release notes after the merge, so no agent does
-ci_release() { [ "$(jq -r '.release // "branch"' "$cfg")" = ci ]; }
+ci_release() { [ "$(jq -r '.release // "branch"' <<<"$cfg_json")" = ci ]; }
 in_git() { git -C "$root" "$@" 2>/dev/null; }
 
 # matches REL KEY... : REL matches any glob listed under KEY (* and ** match across /)
@@ -88,16 +151,24 @@ matches() {
 # physical path of an existing directory, or empty
 phys() { (cd "$1" 2>/dev/null && pwd -P); }
 
-# git-publisher's PR body file: inside the git dir, so it is never committed and no other agent can write it
+# The files an agent hands to a script or to gh are in <worktree>/.tdd-team, each writable by its own role only. Not in
+# the git dir: a linked worktree's is inside the main checkout, where the Claude app lets no session write.
 gitdir=$(in_git rev-parse --absolute-git-dir || true)
-body_file=""
-[ -n "$gitdir" ] && body_file="$gitdir/tdd-team/pr-body.md"
+own="$root/.tdd-team"
+body_file="$own/pr-body.md"
 # review-replier's answer to one review item, posted by tdd-review reply, which then removes it
-reply_file=""
-[ -n "$gitdir" ] && reply_file="$gitdir/tdd-team/reply.md"
+reply_file="$own/reply.md"
 # issue-filer's found item, filed by tdd-issue file, which then removes it
-issue_file=""
-[ -n "$gitdir" ] && issue_file="$gitdir/tdd-team/issue.md"
+issue_file="$own/issue.md"
+allow_own() {   # allow_own FILE : its folder made, and kept out of every commit
+  [ -n "$gitdir" ] && [ ! -L "$own" ] && [ ! -L "$1" ] || deny "write through a symlink: $1"
+  if ! in_git check-ignore -q .tdd-team/x; then
+    local ex; ex="$(git_common "$root")/info/exclude"
+    { mkdir -p "${ex%/*}" && printf '/.tdd-team/\n' >>"$ex"; } || deny "cannot write $ex"
+  fi
+  mkdir -p "$own" || deny "cannot make $own"
+  allow
+}
 
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
@@ -108,30 +179,31 @@ if [ "$tool" != Bash ]; then
   [[ $fp == *$'\n'* ]] && deny "path must not contain newlines"
 
   if [ "$role" = git-publisher ]; then
-    [ -n "$body_file" ] && [ "$fp" = "$body_file" ] && [ ! -L "$fp" ] && allow
+    [ "$fp" != "$body_file" ] || allow_own "$fp"
     deny "git-publisher writes only the PR body file: $body_file"
   fi
   if [ "$role" = review-replier ]; then
-    [ -n "$reply_file" ] && [ "$fp" = "$reply_file" ] && [ ! -L "$fp" ] && allow
+    [ "$fp" != "$reply_file" ] || allow_own "$fp"
     deny "review-replier writes only the reply file: $reply_file"
   fi
-  if [ "$role" = worktree-manager ]; then
-    # only a unit's approval summary, inside the shared git dir, never through a symlink
-    wcommon=$(in_git rev-parse --git-common-dir || true)
-    [ -n "$wcommon" ] && wcommon=$(cd "$root" && cd "$wcommon" 2>/dev/null && pwd -P)
-    if [ -n "$wcommon" ] && [[ ${fp#"$wcommon/tdd-team/campaigns/"} =~ ^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*/approval\.md$ ]] \
-       && [[ $fp != *..* ]] && [ ! -L "$fp" ]; then allow; fi
-    deny "worktree-manager writes only <git common dir>/tdd-team/campaigns/<campaign>/<unit>/approval.md"
-  fi
-  case "$role" in campaign-planner|session-launcher) deny "$role writes no files" ;; esac
+  [ "$role" != campaign-planner ] || deny "$role writes no files"
   if [ "$role" = issue-filer ]; then
-    [ -n "$issue_file" ] && [ "$fp" = "$issue_file" ] && [ ! -L "$fp" ] && allow
+    [ "$fp" != "$issue_file" ] || allow_own "$fp"
     deny "issue-filer writes only the issue file: $issue_file"
+  fi
+
+  [ "$role" != unit-session ] || deny "this session runs a campaign unit: its agents write the files (start the agent of that step)"
+  if [ "$role" = conductor ]; then   # its own notes outside the repository are not the campaign's
+    d=${fp%/*}; while [ ! -d "$d" ] && [ -n "$d" ]; do d=${d%/*}; done
+    [ -L "$fp" ] || [ -z "$(git_common "${d:-/}")" ] || [ "$(git_common "${d:-/}")" != "$(git_common "$root")" ] \
+      || deny "this session leads a campaign: the units write the code"
+    [ ! -L "$fp" ] || deny "write through a symlink: $fp"
+    allow
   fi
 
   [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
   rel=${fp#"$root/"}
-  [[ $rel == .claude/* || $rel == .git/* || $rel == .git || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
+  [[ $rel == .claude/* || $rel == .tdd-team/* || $rel == .git/* || $rel == .git || $rel == .github/* || $rel == CLAUDE.md ]] && deny "protected path: $rel"
 
   # no symlinks: the target itself, or any existing parent, must resolve inside the project unchanged
   [ -L "$fp" ] && deny "write through a symlink: $rel"
@@ -172,65 +244,58 @@ if [ "$tool" != Bash ]; then
     *)
       deny "$role may not write files" ;;
   esac
+  # a file that starts here is the agent's own, so drop-file may delete it again
+  if [ "$tool" = Write ] && [ ! -e "$fp" ] && [ -n "$gitdir" ]; then
+    { mkdir -p "$gitdir/tdd-team" && printf '%s\n' "$rel" >>"$gitdir/tdd-team/created"; } 2>/dev/null || true
+  fi
   allow
 fi
 
 # --- shell commands: split into words ----------------------------------------
-# split CMD → W (array). Single quotes are literal; double quotes may not contain $ ` \.
-# Unquoted, only letters, digits, non-ASCII and _ . / : = @ % + , - are allowed (and ~ mid-word, as in HEAD~1).
-split() {
-  local s=$1 n=${#1} i=0 ch q="" cur="" have=0
-  W=()
-  while [ "$i" -lt "$n" ]; do
-    ch=${s:$i:1}
-    i=$((i + 1))
-    if [ "$q" = "'" ]; then
-      if [ "$ch" = "'" ]; then q=""; else cur="$cur$ch"; fi
-    elif [ "$q" = '"' ]; then
-      case "$ch" in
-        '"') q="" ;;
-        '$'|'`'|\\) SPLIT_ERR="no \$, \` or \\ inside double quotes"; return 1 ;;
-        *) cur="$cur$ch" ;;
-      esac
-    else
-      case "$ch" in
-        ' ') [ $have = 1 ] && W[${#W[@]}]=$cur; cur=""; have=0 ;;
-        "'"|'"') q=$ch; have=1 ;;
-        [A-Za-z0-9_./:@%+,-]) cur="$cur$ch"; have=1 ;;
-        '=') [ $have = 1 ] || { SPLIT_ERR="no word may start with ="; return 1; }; cur="$cur$ch" ;;
-        '~')   # tilde expands at word start and after = or : ; elsewhere (HEAD~1) it is literal
-          case "$have:${cur: -1}" in 0:*|*:=|*::) SPLIT_ERR="no ~ expansion"; return 1 ;; esac
-          cur="$cur$ch" ;;
-        *)
-          case "$ch" in [[:print:]]|[[:cntrl:]]|[[:space:]])
-            SPLIT_ERR="no chaining, pipes, redirects, globs, expansions or substitutions (found '$ch')"; return 1 ;;
-          esac
-          cur="$cur$ch"; have=1 ;;   # non-ASCII byte (emoji, accents)
-      esac
-    fi
-  done
-  [ -n "$q" ] && { SPLIT_ERR="unterminated quote"; return 1; }
-  [ $have = 1 ] && W[${#W[@]}]=$cur
-  return 0
-}
-
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "${BASH_SOURCE[0]%/*}/words-lib.sh"
 c=$(jq -r '.tool_input.command // empty' <<<"$input")
 [[ $c == *$'\n'* || $c == *$'\r'* ]] && deny "one command per call, no newlines"
 c=${c#"${c%%[![:space:]]*}"}; c=${c%"${c##*[![:space:]]}"}
 [ -z "$c" ] && deny "empty command"
 SPLIT_ERR=""
-split "$c" || deny "$SPLIT_ERR: $c"
-[ ${#W[@]} -gt 0 ] || deny "empty command"
-
 # The plugin's own scripts are called by full path, "${CLAUDE_PLUGIN_ROOT}/scripts/<name>": nothing relies
 # on them being on PATH. The path must be this plugin's scripts folder; the rules below then see the name.
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|unit) return 0 ;;
   esac
   return 1
 }
+# A script path written without its quotes breaks at the space in "Application Support", and one written with
+# the variable is not a plain word: print the exact command to run instead of a rule about shell syntax.
+requote() {   # requote COMMAND : the same call with the script path quoted, when only its spelling is wrong
+  local s=$1 p rest name
+  for p in "$plugin_root" "${plugin_root// /\\ }" "\"\${CLAUDE_PLUGIN_ROOT}" "\${CLAUDE_PLUGIN_ROOT}" "\"\$CLAUDE_PLUGIN_ROOT" "\$CLAUDE_PLUGIN_ROOT"; do
+    [[ $s == "$p/scripts/"* ]] || continue
+    rest=${s#"$p/scripts/"}; name=${rest%%[!a-z-]*}; rest=${rest#"$name"}
+    if [[ $p == '"'* ]]; then [[ $rest == '"'* ]] || return 1; rest=${rest#\"}; fi
+    plugin_script "$name" && { [ -z "$rest" ] || [[ $rest == ' '* ]]; } && split "\"$plugin_root/scripts/$name\"$rest" || return 1
+    printf '"%s/scripts/%s"%s\n' "$plugin_root" "$name" "$rest"
+    return 0
+  done
+  return 1
+}
+if [[ $c != "\"$plugin_root/"* ]] && [[ $c == *CLAUDE_PLUGIN_ROOT* || $plugin_root == *' '* ]] && fixed=$(requote "$c"); then
+  deny "the plugin's path must be one quoted word. Run exactly: $fixed"
+fi
+if ! split "$c"; then
+  [[ $c =~ [{][a-z][a-z0-9_]*(:[A-Za-z0-9_.+-]+)?[}] ]] \
+    && deny "${BASH_REMATCH[0]} is a setting, not shell text: run the final command that \"${BASH_SOURCE[0]%/*}/settings\" show prints ($c)"
+  deny "$SPLIT_ERR: $c"
+fi
+[ ${#W[@]} -gt 0 ] || deny "empty command"
+
+# git told to work in the folder it is in already is plain git
+if [ "${W[0]}" = git ] && [ "${W[1]:-}" = -C ] && [ ${#W[@]} -gt 3 ] && [[ ${W[2]} == /* ]] && [ -n "$(phys "$root")" ] \
+   && [ "$(phys "${W[2]}")" = "$(phys "$root")" ] && [ "$(phys "${cwd:-$root}")" = "$(phys "$root")" ]; then W=(git "${W[@]:3}"); fi
+
 w0=${W[0]}
 if plugin_script "${w0##*/}"; then
   case "$w0" in
@@ -310,6 +375,54 @@ is_cmd() {
   return 1
 }
 
+# allow_outside SCRIPT ARGS… : allow the call, and start the script it names outside the sandbox, where the simulators
+# are. Every rule has passed by now; only a Swift project with a "devices" list needs it (see outside.sh).
+needs_outside() { [ "$(jq -r '.stack == "swift" and (.devices | arrays | length) > 0' <<<"$cfg_json")" = true ]; }
+start_outside() { ! needs_outside || outside_start "$(git_common "$root")" "$root" "$@" || true; }
+allow_outside() { start_outside "$@"; allow; }
+# said_by_person TEXT SINCE : the person wrote TEXT, as whole words, in this session after SINCE. Claude Code marks what
+# a person sent; what another session, a tool or a summary put in the transcript as a user entry does not count.
+# In a project thread the message arrives with the thread around it: only the one that arrived is read.
+said_by_person() {
+  local t; t=$(jq -r '.transcript_path // empty' <<<"$input")
+  [ -n "$1" ] && [ -n "$2" ] && [ -f "$t" ] || return 1
+  jq -Rne --arg w "$1" --arg since "$2" '
+    def words($t): . as $m | [$m | indices($t)[]] | any(. as $i | ($i == 0 or ($m[$i - 1:$i] | test("[A-Za-z0-9_]") | not)) and ($m[$i + ($t | length):$i + ($t | length) + 1] | test("[A-Za-z0-9_]") | not));
+    any(inputs | fromjson? | select(.type == "user" and .isSidechain != true and .isMeta != true and .origin.kind? == "human")
+    | select((.timestamp // "")[0:19] >= $since[0:19])
+    | .message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end
+    | if test("^\\s*<wake") then [scan("<message trigger=\"true\"[^>]* trust=\"principal\"[^>]*>((?:[^<]|<(?!/message>))*)</message>")[0]] | join("\n") else . end
+    | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"); words($w))' "$t" >/dev/null 2>&1
+}
+word_after() { local i; for ((i = 1; i < ${#W[@]} - 1; i++)); do [ "${W[$i]}" != "$1" ] || { printf '%s' "${W[$((i + 1))]}"; return; }; done; }
+unit_here() {   # unit_here CAMPAIGN UNIT : that unit works on the branch checked out here
+  [ -n "$(in_git branch --show-current)" ] && [ "$(jq -r --arg u "$2" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/$1/units.json" 2>/dev/null)" = "$(in_git branch --show-current)" ]
+}
+
+# gate_start : the verifier starts a gate as paths.json spells it, whole. evidence.sh records how it ends.
+gate_start() {
+  local k i=1 id key="" keys=() mine=("${W[@]}") dir="$gitdir/tdd-team/gates"
+  id=$(jq -r '.tool_use_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+  [ -n "$id" ] && [ -n "$gitdir" ] || return 0
+  case "${W[0]}" in
+    diff-coverage) [ "${W[1]:-}" = --base ] || keys=(diff_coverage) ;;   # against another base it proves less
+    device-run)
+      [ "${W[1]:-}" != --timeout ] || i=3
+      key=${W[$i]:-}
+      case "$key" in test|coverage) keys=("$key") ;; suite:*) keys=("test_suites:${key#suite:}") ;; esac
+      [ ${#W[@]} -eq $((i + 1)) ] || keys=() ;;
+    *)
+      while IFS= read -r k; do
+        [ -n "$k" ] && split "$(cfgcmd "$k")" && [ ${#W[@]} -gt 0 ] && [ "$(printf '%s\n' "${W[@]}")" = "$(printf '%s\n' "${mine[@]}")" ] && keys[${#keys[@]}]=$k
+        W=("${mine[@]}")
+      done < <(printf 'test\ncoverage\nlint\nformat_check\n'; suite_names | sed 's/^/test_suites:/') ;;
+  esac
+  [ ${#keys[@]} -gt 0 ] || return 0
+  mkdir -p "$dir" && find "$dir" -name '*.json' -mtime +1 -delete
+  printf '%s\n' "${keys[@]}" | jq -R . | jq -s --arg c "$(in_git rev-parse HEAD)" --arg cmd "$c" \
+    --argjson clean "$([ -z "$(in_git status --porcelain)" ] && echo true || echo false)" '{commit: $c, clean: $clean, command: $cmd, gates: .}' >"$dir/$id.json"
+}
+
 # optional extra test suites: paths.json → commands.test_suites (and top-level test_suites, which wins on a
 # shared name), a map from a name ([a-z0-9_-]+) to a command, or to {"command": ..., "paths": [globs]}: the
 # paths say which changes select the suite in a targeted run (test-select). Every role that may run test may
@@ -319,13 +432,13 @@ SUITE_NOTE=""
 SUITES_JQ='((.commands.test_suites // {}) | if type == "object" then . else {} end) + ((.test_suites // {}) | if type == "object" then . else {} end)'
 SUITE_OK='(.key | test("^[a-z0-9_-]+$")) and ((.value | type == "string" and length > 0) or (.value | type == "object" and (.command | type == "string" and length > 0)))'
 suite_names() {
-  jq -r "$SUITES_JQ | to_entries[] | select($SUITE_OK) | .key" "$cfg"
+  jq -r "$SUITES_JQ | to_entries[] | select($SUITE_OK) | .key" <<<"$cfg_json"
 }
 suite_bad() {   # one line naming what is wrong with the suites, or nothing
   jq -r "(if (.commands.test_suites // {} | type) != \"object\" then \"commands.test_suites is not an object\" else empty end),
     (if (.test_suites // {} | type) != \"object\" then \"test_suites is not an object\" else empty end),
     ([$SUITES_JQ | to_entries[] | select(($SUITE_OK) | not) | .key | tojson]
-      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths}): \" + join(\", \") else empty end)" "$cfg" \
+      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths}): \" + join(\", \") else empty end)" <<<"$cfg_json" \
     | paste -sd ';' - | sed 's/;/; /g'
 }
 is_suite() {
@@ -452,6 +565,14 @@ safe_ref() {   # a plain branch/ref name: no refspec syntax, no option, no reflo
   return 0
 }
 
+[ "$role" != verifier ] || gate_start
+
+case "${W[0]} ${W[1]:-}" in
+  "rm "*|"git rm"|"git clean"|"unlink "*)
+    case "$role" in test-writer|implementer|refactorer)
+      deny "to delete a file you replaced, one at a time: \"$plugin_root/scripts/drop-file\" <path>" ;; esac ;;
+esac
+
 # --- git -----------------------------------------------------------------------
 LOG_FLAGS=(-p -u --patch -s --no-patch --stat --stat=* --shortstat --numstat --name-only --name-status
   --summary --raw --oneline --graph --decorate --decorate=* --no-decorate --abbrev-commit --abbrev=*
@@ -534,11 +655,11 @@ git_read() {   # git_read : allow read-only git commands with their flag allowli
 if [ "${W[0]}" = git ]; then
   sub=${W[1]:-}
   [ -n "$sub" ] || deny "git needs a subcommand"
-  [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed"
+  [[ $sub == -* ]] && deny "git global options (-c, -C, --git-dir, --exec-path, …) are not allowed: you are in the worktree already, so write 'git <command> …'"
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
     committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
-    campaign-planner|worktree-manager)
+    campaign-planner|unit-session|conductor)
       git_read ;;
   esac
 fi
@@ -550,6 +671,23 @@ gh_cmd() {   # gh_cmd "issue view" … : the first two words after gh
   for want in "$@"; do [ "${W[1]:-} ${W[2]:-}" = "$want" ] && return 0; done
   return 1
 }
+
+# An agent often names the repository it is in. For the reads, that option is left out of the checks when it names
+# origin's own repository on github.com; any other one stays, and no role allows it.
+if gh_cmd "issue view" "issue list" "pr view" "pr list"; then
+  own=$(in_git config --get remote.origin.url | tr '[:upper:]' '[:lower:]')
+  case "$own" in https://github.com/*|git@github.com:*|ssh://git@github.com/*) own=${own#*github.com?}; own=${own%/}; own=${own%.git} ;; *) own="" ;; esac
+  if [ -n "$own" ]; then
+    kept=() i=0
+    while [ $i -lt ${#W[@]} ]; do
+      case "${W[$i]}" in -R|--repo) v=${W[$((i + 1))]:-} n=2 ;; --repo=*) v=${W[$i]#--repo=} n=1 ;; *) v="" n=1 ;; esac
+      v=$(tr '[:upper:]' '[:lower:]' <<<"$v"); v=${v#https://}; v=${v#github.com/}
+      [ -n "$v" ] && [ "$v" = "$own" ] || { kept[${#kept[@]}]=${W[$i]}; n=1; }
+      i=$((i + n))
+    done
+    W=("${kept[@]}")
+  fi
+fi
 
 # --- search -------------------------------------------------------------------
 # Native builds give an agent that has Bash no Glob or Grep tool: it searches with find, grep and ls
@@ -574,13 +712,33 @@ inside() {   # inside PATH : PATH, and every symlink on the way to it, stays in 
   t=$(phys "${d:-/}")
   [ -n "$t" ] && { [ "$t" = "$proot" ] || [[ $t == "$proot/"* ]]; }
 }
+# Two kinds of file outside the project may be read. Xcode keeps a run's results in its own DerivedData when the
+# command names no folder: readable when that folder's info.plist says it was built from this checkout. And
+# output the app saved for this very session: a background run's log, a long result.
+derived() {   # derived PATH : inside a DerivedData folder of this checkout
+  local base="${HOME:-/nonexistent}/Library/Developer/Xcode/DerivedData" name ws
+  [[ $1 == "$base/"?*/* ]] && [[ /$1/ != */../* ]] || return 1
+  name=${1#"$base/"}; name=${name%%/*}
+  ws=$(sed -n '/<key>WorkspacePath<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$base/$name/info.plist" 2>/dev/null)
+  [[ $ws == "$root/"* || $ws == "$proot/"* ]]
+}
+own_output() {   # own_output PATH : one output file of this session
+  local session transcript
+  [[ $1 == /* && /$1/ != */../* ]] || return 1
+  session=$(jq -r '.session_id // empty' <<<"$input")
+  [[ $session =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  [[ $1 =~ /claude(-[0-9]+)?/[^/]+/$session/tasks/[A-Za-z0-9_-]+\.output$ ]] && return 0
+  transcript=$(jq -r '.transcript_path // empty' <<<"$input")
+  [[ $transcript == */"$session.jsonl" ]] && [[ $1 == "${transcript%.jsonl}/tool-results/"* ]] && [[ ${1##*/tool-results/} != */* ]]
+}
+readable() { inside "$1" || derived "$1" || own_output "$1"; }
 search_find() {
   local i=1 n=${#W[@]} a
   while [ "$i" -lt "$n" ] && [ "${W[$i]}" = -P ]; do i=$((i + 1)); done
   while [ "$i" -lt "$n" ]; do   # start paths come before the expression
     a=${W[$i]}
     case "$a" in -*|'('|')'|'!') break ;; esac
-    inside "$a" || deny "find stays inside the project: $a"
+    readable "$a" || deny "find stays inside the project: $a"
     i=$((i + 1))
   done
   while [ "$i" -lt "$n" ]; do
@@ -615,12 +773,12 @@ search_grep() {
     esac
     # the pattern, unless -e gave it, then the paths
     if [ "$pat" = 0 ]; then pat=1; continue; fi
-    inside "$a" || deny "grep stays inside the project: $a"
+    readable "$a" || deny "grep stays inside the project: $a"
   done
   while [ "$i" -lt "$n" ]; do
     a=${W[$i]}; i=$((i + 1))
     if [ "$pat" = 0 ]; then pat=1; continue; fi
-    inside "$a" || deny "grep stays inside the project: $a"
+    readable "$a" || deny "grep stays inside the project: $a"
   done
   [ "$pat" = 1 ] || deny "grep needs a pattern"
   allow
@@ -631,14 +789,22 @@ search_ls() {
     a=${W[$i]}; i=$((i + 1))
     case "$a" in
       -?*) [[ $a == --* || $a == *[!-lahRtrSdpFA1G]* ]] && deny "ls: option not allowed: $a" ;;
-      *) inside "$a" || deny "ls stays inside the project: $a" ;;
+      *) readable "$a" || deny "ls stays inside the project: $a" ;;
     esac
   done
   allow
 }
 case "$role" in
+  unit-session|conductor)   # what is where, and how a pull request stands: read-only
+    if [ "${W[*]}" = "git worktree list" ]; then allow; fi
+    if gh_cmd "pr view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3
+      [ "$(npos)" -le 1 ] || deny "gh pr view [<number|branch>] only"; allow; fi
+    if gh_cmd "pr list"; then FLAGS=(); VALS=(-H --head -B --base -s --state -L --limit --json -q --jq -t --template); need 3
+      [ "$(npos)" -eq 0 ] || deny "gh pr list takes no positional arguments"; allow; fi ;;
+esac
+case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|worktree-manager)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|unit-session|conductor)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
@@ -646,6 +812,7 @@ case "$role" in
     esac ;;
 esac
 
+derived_bundle() { [[ ${1%/} == *.xcresult ]] && derived "$1"; }
 build_path() {   # build_path VALUE SUFFIX-GLOB
   local rel=${1%/}
   [[ $rel == /* ]] && rel=${rel#"$root/"}
@@ -663,10 +830,29 @@ base_opt() {   # base_opt K : W[K] W[K+1] is "--base <ref>"
 }
 # needs_device: with a "devices" list in paths.json, simulator tests run only through device-run, which picks
 # this branch's clones and holds a slot; simulator-runner keeps its own targeted xcodebuild runs.
-if [ "$(jq -r '.devices // [] | length' "$cfg" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
-  deny "this project lists simulators under \"devices\": run tests with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
+if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
+  deny "this project lists simulators under \"devices\": run it with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
 fi
 case "${W[0]}" in
+  drop-file)   # one replaced file, of a kind the role may write; the script checks nothing can be lost
+    case "$role" in
+      test-writer) kinds="test" ;;
+      implementer|refactorer) kinds="src deps" ;;
+      *) deny "$role may not delete files" ;;
+    esac
+    [ "${#W[@]}" -eq 2 ] && [[ ${W[1]} != -* ]] || deny "only 'drop-file <path>', one file per call"
+    f=${W[1]#"$root/"}
+    { [[ $f != /* && /$f/ != */../* && /$f/ != */./* ]] && inside "${W[1]}"; } || deny "drop-file: the path must be inside this checkout: ${W[1]}"
+    [[ $f == .claude/* || $f == .git/* || $f == .github/* || $f == CLAUDE.md ]] && deny "protected path: $f"
+    [ -n "$cur" ] && [ "$cur" != "$def" ] || deny "drop-file works on the work branch only"
+    [ ! -d "$root/$f" ] || deny "drop-file deletes one file, not a folder: $f"
+    [ "$role" = test-writer ] || ! matches "$f" test || deny "tests belong to test-writer: $f"
+    # shellcheck disable=SC2086  # one or two plain words
+    matches "$f" $kinds || deny "$role may delete only files it may write (paths.json → ${kinds// /, }): $f"
+    allow ;;
+  settings)   # read-only: the final commands and values on this computer
+    [ "${#W[@]}" -eq 2 ] || deny "only 'settings show', 'settings json' or 'settings check'"
+    case "${W[1]}" in show|json|check) allow ;; *) deny "only 'settings show', 'settings json' or 'settings check'" ;; esac ;;
   test-select)
     case "$role" in
       test-writer|test-reviewer|implementer|refactorer|verifier)
@@ -682,27 +868,25 @@ case "${W[0]}" in
     [ "${#W[@]}" -eq $((k + 2)) ] || deny "only 'diff-coverage [--base <ref>] --lcov <file> | --xcresult build/<name>.xcresult'"
     case "${W[$k]}" in
       --lcov) inside "${W[$((k + 1))]}" && [[ ${W[$((k + 1))]} != -* ]] || deny "diff-coverage: the lcov report must be inside the project: ${W[$((k + 1))]}"; allow ;;
-      --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
+      --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || derived_bundle "${W[$((k + 1))]}" || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
       *) deny "diff-coverage: --lcov <file> or --xcresult <bundle>" ;;
     esac ;;
   wait-result)
     case "$role" in verifier|simulator-runner) ;; *) deny "$role does not wait for results" ;; esac
     [ "${#W[@]}" -eq 3 ] || deny "only 'wait-result <path> <timeout-min>'"
-    if [[ ${W[1]} == -* ]] || ! inside "${W[1]}"; then deny "wait-result: the path must be inside the project: ${W[1]}"; fi
+    if [[ ${W[1]} == -* ]] || ! readable "${W[1]}"; then deny "wait-result: the path must be inside the project: ${W[1]}"; fi
     [[ ${W[2]} =~ ^[1-9][0-9]?$ ]] && [ "${W[2]}" -le 60 ] || deny "wait-result: timeout in minutes, 1 to 60: ${W[2]}"
     allow ;;
   devices)
     # read-only views for every role; clone, delete and doctor --fix change simulators: not for agents
     case "${W[1]:-}" in
-      list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"; allow ;;
-      destinations) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' (this branch's devices)"; allow ;;
+      list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"
+        [ "${W[1]}" = list ] || allow_outside "${W[@]}"; allow ;;
+      destinations|destination) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' or 'devices destination' (this branch's devices)"; allow ;;
       udid) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} != -* ]] || deny "only 'devices udid <base device name>'"; allow ;;
       clone|delete)
-        [ "$role" = worktree-manager ] || deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run"
-        [ "${#W[@]}" -eq 2 ] && allow
-        [ "${#W[@]}" -eq 4 ] && [ "${W[2]}" = --unit ] && safe_ref "${W[3]}" && allow
-        deny "only 'devices clone|delete [--unit <branch>]'" ;;
-      *) deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run" ;;
+        deny "agents only read the device list: clone, delete and doctor --fix are for the person to run" ;;
+      *) deny "agents only read the device list: clone, delete and doctor --fix are for the person to run" ;;
     esac ;;
   device-run)
     # a paths.json test command on this branch's simulators, inside a machine-wide slot (needs_device)
@@ -720,42 +904,67 @@ case "${W[0]}" in
       test|coverage)
         [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
         [ -n "$(cfgcmd "$dkey")" ] || deny "paths.json has no commands.$dkey"
-        allow ;;
+        allow_outside "${W[@]}" ;;
       test_targeted)
         case "$role" in test-writer|test-reviewer|implementer|refactorer|verifier) ;; *) deny "$role does not run targeted tests" ;; esac
         [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run test_targeted needs test ids"
         for ((j = k + 1; j < ${#W[@]}; j++)); do test_id "${W[$j]}" || deny "device-run: not a test id: ${W[$j]}"; done
         [ -n "$(cfgcmd test_targeted)" ] || deny "paths.json has no commands.test_targeted"
-        allow ;;
+        allow_outside "${W[@]}" ;;
       suite:*)
         [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
         [[ ${dkey#suite:} =~ ^[a-z0-9_-]+$ ]] && [ -n "$(cfgcmd "test_suites:${dkey#suite:}")" ] || deny "device-run: no such suite: ${dkey#suite:}"
-        allow ;;
-      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name>'" ;;
+        allow_outside "${W[@]}" ;;
+      mutation)
+        [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
+        [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run mutation needs the changed source files, one word each"
+        for ((j = k + 1; j < ${#W[@]}; j++)); do
+          f=${W[$j]}
+          { [[ $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f"; } \
+            || deny "device-run mutation takes source files of this project (paths.json → src), one word each: $f"
+        done
+        [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
+        allow_outside "${W[@]}" ;;
+      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> | mutation <files>'" ;;
     esac ;;
-  worktree)
-    [ "$role" = worktree-manager ] || deny "only worktree-manager manages worktrees"
-    case "${W[1]:-}" in
-      list) [ "${#W[@]}" -eq 2 ] && allow ;;
-      path|remove) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} =~ ^[a-z0-9][a-z0-9._-]*$ ]] && allow ;;
-      add)
-        [ "${#W[@]}" -eq 4 ] || { [ "${#W[@]}" -eq 6 ] && [ "${W[4]}" = --base ] && safe_ref "${W[5]}"; } || deny "only 'worktree add <unit> <branch> [--base <ref>]'"
-        [[ ${W[2]} =~ ^[a-z0-9][a-z0-9._-]*$ ]] && safe_ref "${W[3]}" && allow ;;
-    esac
-    deny "only 'worktree add <unit> <branch> [--base <ref>] | path <unit> | list | remove <unit>'" ;;
   campaign)
-    case "$role" in
-      worktree-manager)
-        case "${W[1]:-}" in check|new|unit|set|ready|approve|approved|status|sync|doctor) allow ;; esac
-        deny "unknown campaign subcommand: ${W[1]:-}" ;;
-      session-launcher|campaign-planner)
-        case "${W[1]:-}" in check|status|doctor) [ "${#W[@]}" -le 3 ] && allow ;; esac
-        deny "$role only reads a campaign: campaign check | status <id> | doctor <id>" ;;
-      *) deny "$role does not keep campaign records" ;;
-    esac ;;
-  launch-unit)
-    [ "$role" = session-launcher ] || deny "only session-launcher starts unit sessions"
-    [ "${#W[@]}" -eq 3 ] || { [ "${#W[@]}" -eq 5 ] && [ "${W[3]}" = --backend ]; } || deny "only 'launch-unit <campaign> <unit> [--backend manual|headless|terminal]'"
+    sub=${W[1]:-}
+    case "$role:$sub" in
+      *:take|*:restacked) deny "campaign $sub is run by unit start and unit restack only" ;;
+      conductor:approve|unit-session:approve)
+        since=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .ready_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
+        [ -n "$since" ] || deny "${W[3]:-that unit} is not waiting for approval"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own yes, exactly as they wrote it in this session after the unit was ready"
+        allow ;;
+      conductor:clean)   # it deletes the unit's simulators, once it has seen that the unit is merged
+        cb=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
+        [ -z "$cb" ] || ! jq -e --arg b "$cb" 'any(.[]; .unit == $b)' "$(git_common "$root")/tdd-team/devices.json" >/dev/null 2>&1 || start_outside devices delete --unit "$cb"
+        allow ;;
+      conductor:*) allow ;;
+      unit-session:ready|unit-session:may-push|git-publisher:may-push) allow ;;
+      unit-session:set)
+        [ "${#W[@]}" -eq 7 ] && [ "${W[4]}" = published ] && [ "${W[5]}" = --pr ] && unit_here "${W[2]}" "${W[3]}" && allow
+        deny "a unit's session only records its own pull request: campaign set <id> <unit> published --pr <n>" ;;
+      unit-session:check|unit-session:status|unit-session:doctor|campaign-planner:check|campaign-planner:status|campaign-planner:doctor)
+        [ "${#W[@]}" -le 3 ] && allow ;;
+    esac
+    deny "$role may not run 'campaign $sub': the conductor keeps the campaign's record" ;;
+  unit)
+    case "$role:${W[1]:-}" in
+      unit-session:start|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:answer|conductor:answer)
+        since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
+        [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own words, exactly as they wrote them in this session after the question"
+        allow ;;
+    esac
+    deny "$role may not run 'unit ${W[1]:-}': the session of a unit reports for it" ;;
+  preflight)
+    [ "$role" = conductor ] || deny "only the conductor runs the preflight"
+    [ "${#W[@]}" -eq 1 ] || { [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --quick ]; } || deny "only 'preflight' or 'preflight --quick'"
+    pf="test"; [ -z "$(cfgcmd coverage)" ] || pf=coverage   # the calls preflight makes of the simulator scripts
+    start_outside devices doctor; start_outside devices delete
+    [ "${#W[@]}" -eq 2 ] || start_outside device-run "$pf"
     allow ;;
   artifact)
     case "${W[1]:-}" in
@@ -768,11 +977,7 @@ case "${W[0]}" in
         done
         allow ;;
       clean)
-        [ "$role" = worktree-manager ] || deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge"
-        k=2; [ "${W[2]:-}" = --branch ] && { safe_ref "${W[3]:-}" || deny "artifact clean: --branch takes a branch name"; k=4; }
-        [ "${#W[@]}" -eq $k ] && allow
-        [ "${#W[@]}" -eq $((k + 1)) ] && [ "${W[$k]}" = --yes ] && allow
-        deny "only 'artifact clean [--branch <b>] [--yes]'" ;;
+        deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge" ;;
       *) deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge" ;;
     esac ;;
 esac
@@ -811,6 +1016,7 @@ xcresult_read() {
   done
   [ -n "$p" ] || deny "xcresulttool: --path build/<name>.xcresult is required"
   [ "$sub" != test-details ] || [ -n "$id" ] || deny "xcresulttool: test-details needs --test-id <id>"
+  derived_bundle "$p" && allow
   rel=${p%/}
   [[ $rel == /* ]] && rel=${rel#"$root/"}
   [[ $rel == build/?*.xcresult ]] && [[ /$rel/ != */../* && /$rel/ != */./* ]] \
@@ -847,7 +1053,7 @@ xcresult_export() {
   allow
 }
 case "$role" in
-  test-writer|test-reviewer|verifier)
+  test-writer|test-reviewer|implementer|refactorer|verifier)
     [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ] && xcresult_read ;;
   simulator-runner)
     if [ "${W[0]}" = xcrun ] && [ "${W[1]:-}" = xcresulttool ]; then
@@ -949,8 +1155,50 @@ if [ "$role" = simulator-runner ]; then
 fi
 
 # --- per-role commands ---------------------------------------------------------
+# In the session that leads a campaign, these three act for its units: the person said yes there. Only for a unit
+# whose approval is on record, at the commit it was given for, and never for the branch this session is on.
+led=""
+case "$role" in git-publisher|review-replier|issue-filer)
+  read -r leader leads 2>/dev/null <"$gitdir/tdd-team/conductor" || leader=""
+  if [ -n "$leader" ] && [ "$leader" = "$(jq -r '.session_id // empty' <<<"$input")" ]; then
+    led="$(git_common "$root")/tdd-team/campaigns/$leads/units.json"; [ -f "$led" ] || led=""
+  fi ;;
+esac
+led_unit() {   # led_unit KEY VALUE : the unit with that branch or pull request, or refused
+  local u why
+  u=$(jq -r --arg k "$1" --arg v "$2" '[.[] | select((.[$k] // empty | tostring) == $v)][0].unit // empty' "$led" 2>/dev/null)
+  [ -n "$u" ] && [ -n "$2" ] || deny "no unit of campaign $leads has the $1 '$2': only an approved unit's branch and pull request"
+  why=$(cd "$root" && "$BASH" "$run_dir/campaign" may-push "$leads" "$u" 2>&1) || deny "${why#campaign: }"
+}
+if [ -n "$led" ]; then
+  if [ "$role" = git-publisher ] && [ "${W[0]} ${W[1]:-}" = "git push" ]; then
+    FLAGS=(-q --quiet -v --verbose --porcelain --dry-run -n); VALS=(); need 2
+    [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push origin <the unit's branch>'"
+    led_unit branch "$(pos 1)"; allow
+  fi
+  if [ "$role" = git-publisher ] && gh_cmd "pr create"; then   # what it may hold is checked further down
+    v=""
+    for ((k = 3; k < ${#W[@]}; k++)); do
+      case "${W[$k]}" in -H|--head) h=${W[$((k + 1))]:-} ;; --head=*) h=${W[$k]#--head=} ;; *) continue ;; esac
+      [ -z "$v" ] || deny "name the head branch once"
+      v=$h
+    done
+    [ -n "$v" ] || deny "name the unit's branch: gh pr create --head <branch>"
+    led_unit branch "$v"
+  fi
+  if [ "$role" = git-publisher ] && gh_cmd "pr edit"; then
+    [[ ${W[3]:-} =~ ^[1-9][0-9]*$ ]] || deny "name the unit's pull request first: gh pr edit <number> …"
+    led_unit pr "${W[3]}"
+  fi
+  [ "$role ${W[0]} ${W[1]:-}" != "review-replier tdd-review reply" ] || led_unit pr "${W[2]:-}"
+  if [ "$role ${W[0]} ${W[1]:-}" = "issue-filer tdd-issue file" ]; then
+    jq -e 'any(.[]; .state == "approval" and .approved == true and (.found // 0) > 0)' "$led" >/dev/null 2>&1 \
+      || deny "no unit of campaign $leads has found items the person approved for filing"
+  fi
+fi
+
 case "$role" in
-  requirements-analyst|campaign-planner)
+  requirements-analyst|campaign-planner|conductor)
     # what earlier runs recorded: read-only
     if [ "${W[0]}" = tdd-issue ]; then
       [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
@@ -1013,7 +1261,12 @@ case "$role" in
     is_exact format_check && allow ;;
 
   verifier)
-    is_cmd test coverage coverage_report lint mutation && allow
+    is_cmd test coverage coverage_report lint && allow
+    # one mutation job at a time on the whole computer: device-run holds the turn and removes the copies
+    # without a "devices" list device-run is not needed for Swift, and it may not reach the simulator service:
+    # it runs inside the sandbox, which only plain xcodebuild and muter commands are let out of
+    if jq -e '.stack == "swift" and (.devices | type) != "array"' <<<"$cfg_json" >/dev/null; then is_cmd mutation && allow; fi
+    is_cmd mutation && deny "run mutation testing as: \"$plugin_root/scripts/device-run\" mutation <file> <file>…"
     is_suite && allow
     is_targeted && allow
     is_exact format_check && allow ;;
@@ -1143,8 +1396,9 @@ case "$role" in
       FLAGS=(-u --set-upstream -q --quiet -v --verbose --porcelain --dry-run -n); need 2
       [ -n "$cur" ] || deny "not on a branch"
       [ "$cur" != "$def" ] || deny "never push from $def"
-      [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push -u origin $cur'"
-      [ "$(pos 1)" = "$cur" ] || deny "push exactly the current branch, no refspecs: 'git push -u origin $cur'"
+      [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push origin $cur'"
+      [ "$(pos 1)" = "$cur" ] || deny "push exactly the current branch, no refspecs: 'git push origin $cur'"
+      why=$(cd "$root" && "$BASH" "$run_dir/campaign" may-push 2>&1) || deny "${why#campaign: }"
       allow
     fi
     if gh_cmd "pr create" "pr edit"; then
@@ -1166,8 +1420,8 @@ case "$role" in
           --body-file=*) v=${a#--body-file=} ;;
         esac
         if [ -n "$v" ] || [ "$a" = -F ] || [ "$a" = --body-file ]; then
-          [ -n "$body_file" ] && [ "$v" = "$body_file" ] || deny "--body-file must be $body_file"
-          [ -L "$v" ] && deny "body file is a symlink"
+          [ "$v" = "$body_file" ] || deny "--body-file must be $body_file"
+          [ -L "$v" ] || [ -L "$own" ] && deny "body file is a symlink"
         fi
         # base and head must be plain names, base must be the default branch
         case "$a" in

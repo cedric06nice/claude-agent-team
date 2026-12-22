@@ -5,7 +5,8 @@
 #
 # For agents that may not run sleep: when a long test run (xcodebuild on a simulator) was moved to the
 # background, the verifier or simulator-runner calls this instead of retrying the run. PATH is complete when
-# it exists, an .xcresult bundle has its Info.plist, and its listing (names, sizes) stayed the same over two
+# it exists, an .xcresult bundle has its Info.plist, a background task's own output file (tasks/ID.output) ends with
+# how the task ended, and its listing (names, sizes) stayed the same over two
 # checks in a row. It prints one line a minute while it waits. TIMEOUT-MIN is 1 to 60; keep it under the
 # Bash tool's own limit (9 is safe) and call again if it times out.
 # TDD_WAIT_POLL sets the seconds between checks (default 10).
@@ -26,7 +27,9 @@ poll=${TDD_WAIT_POLL:-10}
 sig() { ls -lnR "$path" 2>/dev/null | awk '{ $6 = $7 = $8 = ""; print }' | cksum; }
 state() {   # why PATH is not complete yet, or nothing
   [ -e "$path" ] || { echo "not there yet"; return; }
-  case "$path" in *.xcresult|*.xcresult/) [ -f "${path%/}/Info.plist" ] || { echo "bundle has no Info.plist yet"; return; } ;; esac
+  case "$path" in *.xcresult|*.xcresult/) [ -f "${path%/}/Info.plist" ] || { echo "bundle has no Info.plist yet"; return; } ;;
+    */tasks/*.output) case "$(tail -n 1 "$path")" in "[exited with code "*"]"|"[killed]") ;; *) echo "the background task is still running"; return ;; esac ;;
+  esac
   return 0
 }
 
