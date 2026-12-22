@@ -381,6 +381,8 @@ run; expect_same 'sandbox: rerun leaves the file as it is' "$first" "$(local_jso
 expect_out 'sandbox: rerun says unchanged' 'settings.local.json unchanged'
 expect_same 'sandbox: ignored once' 1 "$(grep -cxF .claude/settings.local.json "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude")"
 
+expect_same 'local settings: paths.local.json ignored once' 1 "$(grep -cxF .claude/paths.local.json "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude")"
+
 fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
 echo '.claude/settings.local.json' >"$proj/.gitignore"
 run; expect_same 'sandbox: already ignored, exclude untouched' 0 "$(grep -cxF .claude/settings.local.json "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude" 2>/dev/null || true)"

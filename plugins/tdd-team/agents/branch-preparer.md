@@ -20,7 +20,7 @@ NEXT_INPUT: branch name, base commit sha, default branch name.
 **REVIEW CHECKOUT** (the orchestrator gives a PR branch and its head sha): `git status --porcelain` must be empty, else blocked with the files. `git fetch origin`, then `git switch <branch>` (it tracks origin's branch when it is not local yet) and `git pull --ff-only origin <branch>`. Then `git rev-parse HEAD`. NEXT_INPUT: branch, HEAD sha, and whether it equals the sha you were given. Never reset or rebase: a branch that cannot fast-forward is blocked.
 
 ## Rules
-- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
+- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
 - Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted (`find src -name '*.ts'`, `grep -rn 'term' src`); no `-exec`, `-delete` or `-R`. Run project commands exactly as `.claude/paths.json` spells them.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.

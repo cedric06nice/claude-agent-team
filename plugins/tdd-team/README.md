@@ -26,6 +26,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tdd-release` | version-manager (`--dry-run`), CI | computes the next version; outside `--dry-run` writes the version files | none | version files (CI only) |
 | `tdd-changelog` | version-manager | rewrites `CHANGELOG.md` from git history | none | `CHANGELOG.md` |
 | `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
+| `settings` | you, every agent with Bash | prints the project's settings with their final values on this computer, and lists the ones it cannot resolve (read-only) | none | nothing |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
@@ -36,6 +37,24 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `campaign` | worktree-manager; planner and session-launcher read (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`check`, `sync`: `gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/` |
 | `launch-unit` | session-launcher | starts one unit's orchestrator session in its worktree: prints the command (manual), runs `claude -p` in the background (headless), or opens a terminal window | none itself; the session it starts reaches what a pipeline run reaches | `<git common dir>/tdd-team/campaigns/<id>/<unit>.log` (headless) |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
+
+## Settings: shared, local and calculated
+
+`.claude/paths.json` is shared and committed. It should hold nothing that is true on one computer only, so three kinds of values exist:
+
+- **Typed values.** Your own names go under `values`, then `{name}` in any command: `"values": { "scheme": "MyApp" }` and `xcodebuild test -scheme {scheme} …`.
+- **Calculated values.** `{tool:bun}` is where a program is installed on this computer (instead of `/opt/homebrew/bin/bun`), `{worktree}` the folder, `{branch}` and `{unit}` the branch (`feat/7-cart` and `feat-7-cart`). `campaign.max_simulators` and `campaign.max_parallel` accept `"auto"`: one simulator per 8 GiB of memory, and as many units as have room for their simulators.
+- **Your computer's own values.** `.claude/paths.local.json` overlays the shared file and is never committed (`/tdd-team:init` makes git ignore it). It may set `devices`, `campaign`, `values`, `tools` (full paths, for a program that is not found), and may raise `coverage_min`, `coverage_changed_min` or `mutation_min`. It cannot lower a gate, nor change a command, a folder or the release mode. A linked worktree uses the main checkout's local file.
+
+```json
+{
+  "devices": ["iPhone Air"],
+  "campaign": { "max_simulators": 4 },
+  "tools": { "bun": "/Users/me/tools/bun" }
+}
+```
+
+`"$TDD/scripts/settings" show` prints every final value and where it came from; `settings check` lists everything that does not resolve here, with its fix. A free shell command such as `$(which bun)` is refused on purpose: the guard must know the exact command before an agent runs it, and a repository you cloned could hide anything in one.
 
 ## Targeted tests
 
@@ -81,8 +100,8 @@ Keys in `.claude/paths.json` (all optional):
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `campaign.max_parallel` | 3 | units running at once |
-| `campaign.max_devices_running` | one per 8 GiB of memory | test runs on simulators at once, across every worktree |
+| `campaign.max_parallel` | 3 | units running at once (`"auto"`: as many as have room for their simulators) |
+| `campaign.max_simulators` (older name: `max_devices_running`) | `"auto"`: one per 8 GiB of memory | test runs on simulators at once, across every worktree |
 | `campaign.launcher` | `manual` | how unit sessions start: `manual` (prints the command), `headless` (`claude -p` in the background, logged), `terminal` (Terminal.app, or the command in `TDD_TERMINAL` with `{cmd}` where the command goes) |
 | `campaign.worktree_root` | `<repo>.worktrees` | where unit worktrees go |
 | `campaign.copy_untracked` | none | untracked files to copy into each new worktree, as globs from the repository root (for example `.env.local`, `.claude/settings.local.json`); never tracked files, never paths outside the repository |

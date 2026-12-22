@@ -48,7 +48,14 @@ main=$(git --git-dir="$common" worktree list --porcelain | awk '/^worktree /{pri
 main=$(cd "$main" && pwd -P)
 cfg="$main/.claude/paths.json"
 wroot=""
-[ -f "$cfg" ] && wroot=$(jq -r '.campaign.worktree_root // empty | strings' "$cfg" 2>/dev/null)
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+if [ -f "$cfg" ]; then
+  settings_load "$main" || die "$cfg_err"
+  wroot=$(jq -r '.campaign.worktree_root // empty | strings' <<<"$cfg_json" 2>/dev/null)
+fi
 if [ -n "$wroot" ]; then case "$wroot" in /*) ;; *) wroot="$main/$wroot" ;; esac
 else wroot="$(dirname "$main")/$(basename "$main").worktrees"; fi
 dir="$wroot/$unit"
@@ -97,7 +104,7 @@ case "$cmd" in
           mkdir -p "$(dirname "$dir/$f")" && cp -p "$src" "$dir/$f" && echo "copied $f"
         done < <(cd "$main" && for m in $g; do [ -e "$m" ] && printf '%s\n' "$m"; done)
         [ $found = 1 ] || echo "none: $g"
-      done < <(jq -r '.campaign.copy_untracked // [] | .[] | strings' "$cfg" 2>/dev/null)
+      done < <(jq -r '.campaign.copy_untracked // [] | .[] | strings' <<<"$cfg_json" 2>/dev/null)
     fi
     exit 0 ;;
 

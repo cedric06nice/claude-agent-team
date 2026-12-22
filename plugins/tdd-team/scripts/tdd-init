@@ -278,23 +278,22 @@ else
     fi
   fi
 fi
-if [ -f "$local_cfg" ] && ! git check-ignore -q "$local_cfg" 2>/dev/null; then
+ignore_here() {   # ignore_here PROBE PATTERN WHY : keep PATTERN out of git in this clone, unless git ignores PROBE already
+  local exclude
+  git check-ignore -q "$1" 2>/dev/null && return 0
   exclude=$(git rev-parse --git-path info/exclude) || die "cannot find .git/info/exclude"
   mkdir -p "$(dirname "$exclude")" || die "cannot create $(dirname "$exclude")"
-  printf '%s\n' "$local_cfg" >>"$exclude" || die "cannot write $exclude"
-  say "added $local_cfg to $exclude: its paths are for this machine only, never commit it"
-fi
+  printf '%s\n' "$2" >>"$exclude" || die "cannot write $exclude"
+  say "added $2 to $exclude: $3"
+}
+[ -f "$local_cfg" ] && ignore_here "$local_cfg" "$local_cfg" "its paths are for this machine only, never commit it"
+ignore_here .claude/paths.local.json .claude/paths.local.json "this computer's own settings go there, never commit it"
 
 
 # --- Swift build output ---------------------------------------------------------------
 # the Swift test command keeps DerivedData, and so every test run's .xcresult bundle, under build/,
 # where the test agents may read failures; it must never be staged by git add -A
-if [ "$stack" = swift ] && ! git check-ignore -q build/DerivedData 2>/dev/null; then
-  exclude=$(git rev-parse --git-path info/exclude) || die "cannot find .git/info/exclude"
-  mkdir -p "$(dirname "$exclude")" || die "cannot create $(dirname "$exclude")"
-  printf '%s\n' "/build/" >>"$exclude" || die "cannot write $exclude"
-  say "added /build/ to $exclude: test runs keep DerivedData and result bundles there (add it to .gitignore to share)"
-fi
+[ "$stack" = swift ] && ignore_here build/DerivedData /build/ "test runs keep DerivedData and result bundles there (add it to .gitignore to share)"
 
 # --- mutation testing ----------------------------------------------------------------
 # paths.json → commands.mutation runs on the branch's changed source files (verifier). Init writes the

@@ -11,7 +11,7 @@ You start unit sessions. One command per unit:
 Use the back-end you were given; without one, the script uses `campaign.launcher` from `paths.json`, else manual. Report what it printed: the command for manual, the log path for headless, the window for terminal. A refusal (no worktree yet, unknown unit) is a blocker: never start a session another way. You may read the state with `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" status <campaign>`.
 
 ## Rules
-- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
+- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
 - Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted; no `-exec`, `-delete` or `-R`.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.

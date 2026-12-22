@@ -57,18 +57,20 @@ if [ "$tool" = Bash ]; then
 fi
 [ "$role" = campaign ] && deny "the campaign conductor delegates: it runs no commands and writes no files"
 [ -f "$cfg" ] || deny "missing $cfg — copy the template for this stack first"
-jq -e 'type == "object"' "$cfg" >/dev/null 2>&1 || deny "$cfg is not valid JSON"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "${BASH_SOURCE[0]%/*}/settings-lib.sh"
+settings_load "$root" || deny "$cfg_err"
 
 # --- helpers -----------------------------------------------------------------
-globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' "$cfg"; }
+globs()  { jq -r --arg k "$1" '(.[$k] // [])[]' <<<"$cfg_json"; }
 cfgcmd() {   # cfgcmd KEY, or test_suites:NAME for one extra test suite; strings only
   case "$1" in
-    test_suites:*) jq -r --arg n "${1#test_suites:}" "$SUITES_JQ"' | .[$n] // empty | if type == "object" then .command else . end | strings' "$cfg" ;;
-    *) jq -r --arg k "$1" '.commands[$k] // empty' "$cfg" ;;
+    test_suites:*) jq -r --arg n "${1#test_suites:}" "$SUITES_JQ"' | .[$n] // empty | if type == "object" then .command else . end | strings' <<<"$cfg_json" ;;
+    *) jq -r --arg k "$1" '.commands[$k] // empty' <<<"$cfg_json" ;;
   esac
 }
 # release "ci": CI writes the version and release notes after the merge, so no agent does
-ci_release() { [ "$(jq -r '.release // "branch"' "$cfg")" = ci ]; }
+ci_release() { [ "$(jq -r '.release // "branch"' <<<"$cfg_json")" = ci ]; }
 in_git() { git -C "$root" "$@" 2>/dev/null; }
 
 # matches REL KEY... : REL matches any glob listed under KEY (* and ** match across /)
@@ -219,7 +221,11 @@ c=$(jq -r '.tool_input.command // empty' <<<"$input")
 c=${c#"${c%%[![:space:]]*}"}; c=${c%"${c##*[![:space:]]}"}
 [ -z "$c" ] && deny "empty command"
 SPLIT_ERR=""
-split "$c" || deny "$SPLIT_ERR: $c"
+if ! split "$c"; then
+  [[ $c =~ [{][a-z][a-z0-9_]*(:[A-Za-z0-9_.+-]+)?[}] ]] \
+    && deny "${BASH_REMATCH[0]} is a setting, not shell text: run the final command that \"${BASH_SOURCE[0]%/*}/settings\" show prints ($c)"
+  deny "$SPLIT_ERR: $c"
+fi
 [ ${#W[@]} -gt 0 ] || deny "empty command"
 
 # The plugin's own scripts are called by full path, "${CLAUDE_PLUGIN_ROOT}/scripts/<name>": nothing relies
@@ -227,7 +233,7 @@ split "$c" || deny "$SPLIT_ERR: $c"
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit|settings) return 0 ;;
   esac
   return 1
 }
@@ -319,13 +325,13 @@ SUITE_NOTE=""
 SUITES_JQ='((.commands.test_suites // {}) | if type == "object" then . else {} end) + ((.test_suites // {}) | if type == "object" then . else {} end)'
 SUITE_OK='(.key | test("^[a-z0-9_-]+$")) and ((.value | type == "string" and length > 0) or (.value | type == "object" and (.command | type == "string" and length > 0)))'
 suite_names() {
-  jq -r "$SUITES_JQ | to_entries[] | select($SUITE_OK) | .key" "$cfg"
+  jq -r "$SUITES_JQ | to_entries[] | select($SUITE_OK) | .key" <<<"$cfg_json"
 }
 suite_bad() {   # one line naming what is wrong with the suites, or nothing
   jq -r "(if (.commands.test_suites // {} | type) != \"object\" then \"commands.test_suites is not an object\" else empty end),
     (if (.test_suites // {} | type) != \"object\" then \"test_suites is not an object\" else empty end),
     ([$SUITES_JQ | to_entries[] | select(($SUITE_OK) | not) | .key | tojson]
-      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths}): \" + join(\", \") else empty end)" "$cfg" \
+      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths}): \" + join(\", \") else empty end)" <<<"$cfg_json" \
     | paste -sd ';' - | sed 's/;/; /g'
 }
 is_suite() {
@@ -663,10 +669,13 @@ base_opt() {   # base_opt K : W[K] W[K+1] is "--base <ref>"
 }
 # needs_device: with a "devices" list in paths.json, simulator tests run only through device-run, which picks
 # this branch's clones and holds a slot; simulator-runner keeps its own targeted xcodebuild runs.
-if [ "$(jq -r '.devices // [] | length' "$cfg" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
+if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
   deny "this project lists simulators under \"devices\": run tests with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
 fi
 case "${W[0]}" in
+  settings)   # read-only: the final commands and values on this computer
+    [ "${#W[@]}" -eq 2 ] || deny "only 'settings show', 'settings json' or 'settings check'"
+    case "${W[1]}" in show|json|check) allow ;; *) deny "only 'settings show', 'settings json' or 'settings check'" ;; esac ;;
   test-select)
     case "$role" in
       test-writer|test-reviewer|implementer|refactorer|verifier)

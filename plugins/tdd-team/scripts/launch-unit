@@ -36,7 +36,9 @@ cdir="$common/tdd-team/campaigns/$id"
 jq -e --arg u "$unit" 'any(.[]; .unit == $u)' "$cdir/units.json" >/dev/null || die "no unit $unit in campaign $id"
 wt=$("$here/worktree" path "$unit" 2>/dev/null) || die "$unit has no worktree yet (worktree add $unit <branch>)"
 if [ -z "$backend" ]; then
-  backend=$(jq -r '.campaign.launcher // empty | strings' "$wt/.claude/paths.json" 2>/dev/null)
+  # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+  . "$here/settings-lib.sh"
+  settings_load "$wt" && backend=$(jq -r '.campaign.launcher // empty | strings' <<<"$cfg_json" 2>/dev/null)
   case "$backend" in headless|terminal) ;; *) backend=manual ;; esac
 fi
 prompt="Campaign unit $id/$unit"

@@ -40,11 +40,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 command -v jq >/dev/null 2>&1 || die "needs jq"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
 common=$(git rev-parse --git-common-dir 2>/dev/null) || die "no git directory"
 common=$(cd "$common" && pwd -P)
 cfg="$root/.claude/paths.json"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
 manifest="$common/tdd-team/devices.json"
 mkdir -p "$common/tdd-team" || die "cannot write $common/tdd-team"
 [ -s "$manifest" ] || echo '[]' >"$manifest"
@@ -59,7 +63,8 @@ save() { local f=$1; shift
 }
 bases() {   # the base device specs from paths.json, one per line
   [ -f "$cfg" ] || die "no .claude/paths.json"
-  jq -r '.devices // empty | if type == "array" then .[] else error("devices is not a list") end | strings' "$cfg" 2>/dev/null
+  settings_load "$root" || die "$cfg_err"
+  jq -r '.devices // empty | if type == "array" then .[] else error("devices is not a list") end | strings' <<<"$cfg_json" 2>/dev/null
 }
 sims() { xcrun simctl list devices available -j 2>/dev/null; }
 # find_base SPEC: "<udid>\t<state>" of the base device (newest runtime when OS is not given), or nothing

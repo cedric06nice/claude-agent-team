@@ -47,13 +47,17 @@ command -v jq >/dev/null 2>&1 || die "needs jq"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
 cfg="$root/.claude/paths.json"
 [ -f "$cfg" ] || die "no .claude/paths.json"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
 
 case "$key" in
   suite:*) tpl=$(jq -r --arg n "${key#suite:}" '((.commands.test_suites // {}) + (.test_suites // {})) | .[$n] // empty
-             | if type == "object" then .command else . end | strings' "$cfg") ;;
-  *) tpl=$(jq -r --arg k "$key" '.commands[$k] // empty | strings' "$cfg") ;;
+             | if type == "object" then .command else . end | strings' <<<"$cfg_json") ;;
+  *) tpl=$(jq -r --arg k "$key" '.commands[$k] // empty | strings' <<<"$cfg_json") ;;
 esac
 [ -n "$tpl" ] || { echo "device-run: paths.json has no command for $key" >&2; exit 2; }
+why=$(settings_free_command "$tpl") && die "$why"
 
 # --- fill in the placeholders ----------------------------------------------------------------------------
 if [[ $tpl == *'{destinations}'* ]]; then
@@ -82,16 +86,7 @@ if [ "$key" = test_targeted ]; then
 fi
 
 # --- take a slot -----------------------------------------------------------------------------------------
-max=$(jq -r '.campaign.max_devices_running // empty' "$cfg")
-if ! [[ $max =~ ^[1-9][0-9]?$ ]]; then
-  mem=${TDD_MEM_BYTES:-}
-  if [ -z "$mem" ]; then
-    if [ "$(uname)" = Darwin ]; then mem=$(sysctl -n hw.memsize 2>/dev/null)
-    else mem=$(awk '/^MemTotal:/ { printf "%.0f", $2 * 1024 }' /proc/meminfo 2>/dev/null); fi
-  fi
-  [[ ${mem:-} =~ ^[0-9]+$ ]] || mem=8589934592
-  max=$((mem / 8589934592)); [ "$max" -ge 1 ] || max=1
-fi
+max=$(settings_max_simulators)
 slots=${TDD_DEVICE_SLOTS:-}
 if [ -z "$slots" ]; then
   if [ "$(uname)" = Darwin ]; then slots="$HOME/Library/Caches/tdd-team/device-slots"

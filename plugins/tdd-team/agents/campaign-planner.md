@@ -21,7 +21,7 @@ NEXT_INPUT: one line per unit, ready for worktree-manager:
 `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" unit <id> <unit> --issue <n> --branch <feat|fix>/<n>-<slug> [--after <unit>] [--needs-device]` (security: `--advisory <GHSA id> --branch fix/sec-<n> --security`), then the start order and one sentence per dependency on why.
 
 ## Rules
-- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
+- First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it.
 - Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted; no `-exec`, `-delete` or `-R`.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
