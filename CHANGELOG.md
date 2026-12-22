@@ -3,6 +3,14 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.0.1] - 2026-12-22
+
+### Fixed
+
+- **tdd-team:** Keep locks across Linux sandboxes
+- **reviewer-team:** Let one nightly pass run
+- **tdd-team:** Clear a left takeover once
+
 ## [3.0.0] - 2026-12-22
 
 ### Changed
