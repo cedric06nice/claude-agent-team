@@ -64,6 +64,12 @@ sleep 1; is '' "$(grep '^xcodebuild' "$LOG")" 'starts nothing'; is 0 "$(jobs_lef
 guard verifier "\"$T/device-run\" test" >/dev/null; sleep 2; is '' "$(grep '^xcodebuild' "$LOG")" 'nothing runs before the allowed command itself does'
 out=$(inside suite:nope); [ $? -ne 0 ] && ok || ko 'another call does not get it'; inside test >/dev/null; is 0 $? 'the one that was allowed does'
 
+# two calls at the same moment, where mkdir can succeed for both: one follows the run, the other does not get it
+printf '#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null\nexit 0\n' >"$tmp/in/mkdir"; chmod +x "$tmp/in/mkdir"
+export SLOW=2; guard verifier "\"$T/device-run\" test" >/dev/null; unset SLOW
+inside test >"$tmp/o1" & inside test >"$tmp/o2" & wait
+rm "$tmp/in/mkdir"; is 1 "$(cat "$tmp/o1" "$tmp/o2" | grep -c 'last line')" 'one call follows one run'
+
 # the call is stopped: so is the run
 export SLOW=30; guard verifier "\"$T/device-run\" test" >/dev/null; unset SLOW
 (cd "$wt" && PATH="$tmp/in:$PATH" exec "$shell" "$T/device-run" test >"$tmp/o" 2>&1) & p=$!

@@ -557,6 +557,7 @@ tests/run-log.test.sh          # run log lines, hand-back capture, never blocks 
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 tests/tdd-issue.test.sh        # found items: issues, dedupe, private advisories on public repos
 tests/preflight.test.sh        # every gap in one list, each with its fix, and nothing left behind
+tests/lock.test.sh             # locks between sessions: one holder at a time, a dead holder's lock taken over once
 tests/unit.test.sh             # a unit's status, questions, answers, evidence per commit, who may write each, and a silent stop
 tests/campaign.test.sh         # campaign record: wait or stack, what may start, approvals, restack, clean-up after a merge
 tests/outside.test.sh          # simulator scripts started outside the sandbox: only for an allowed call, once, stopped with it

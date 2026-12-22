@@ -26,8 +26,9 @@ outside_start() {
   dir=$(outside_dir "$common" "$root" "$@")
   mkdir -p "${dir%/*}" || return 1
   # the same words again: the earlier run was never followed, and its waiting ends when its folder goes
-  [ ! -d "$dir" ] || [ -d "$dir/claim" ] || rm -rf "${dir:?}"
-  mkdir "$dir" 2>/dev/null && echo "$id" >"$dir/id" || return 0
+  [ ! -d "$dir" ] || [ -e "$dir/claim" ] || rm -rf "${dir:?}"
+  # id and claim are made by the shell, which lets one caller through: some systems' mkdir can succeed for two at once
+  mkdir "$dir" 2>/dev/null && (set -C; echo "$id" >"$dir/id") 2>/dev/null || return 0
   (nohup "$BASH" "$here/outside.sh" run "$dir" "$id" "$root" "$@" >/dev/null 2>&1 </dev/null &)
 }
 outside_join() {
@@ -36,8 +37,7 @@ outside_join() {
   common=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P) || return 0
   root=$(cd "$(git rev-parse --show-toplevel)" && pwd -P) || return 0
   dir=$(outside_dir "$common" "$root" "$@")
-  [ -d "$dir" ] && mkdir "$dir/claim" 2>/dev/null || return 0
-  echo $$ >"$dir/claim/pid"
+  (set -C; echo $$ >"$dir/claim") 2>/dev/null || return 0
   while :; do
     code=$(cat "$dir/exit" 2>/dev/null)
     size=0; [ ! -f "$dir/log" ] || size=$(wc -c <"$dir/log" | tr -d ' ')
@@ -61,13 +61,13 @@ here=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 # the same words may be allowed again while this run is ending: the folder is then the next run's
 mine() { [ "$(cat "$dir/id" 2>/dev/null)" = "$id" ]; }
 drop() { ! mine || rm -rf "${dir:?}"; }
-until [ -s "$dir/claim/pid" ]; do   # refused by the person, or never made: gone after an hour
+until [ -s "$dir/claim" ]; do   # refused by the person, or never made: gone after an hour
   mine || exit 0
   [ "$SECONDS" -lt 3600 ] || { drop; exit 0; }
   sleep 0.3
 done
 mine || exit 0
-client=$(cat "$dir/claim/pid")
+client=$(cat "$dir/claim")
 cd "$root" || exit 1
 set -C   # a new file, never one somebody put there
 TDD_OUTSIDE_RUN=1 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" "$BASH" "$here/$script" "$@" >"$dir/log" 2>&1 </dev/null &
