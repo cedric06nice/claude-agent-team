@@ -12,8 +12,8 @@
 # simulators are made the first time.
 #
 # The command is split into words and run without a shell. This script has to run outside the Bash sandbox on a
-# Swift project (the simulator service is out of reach inside), so there it runs xcodebuild test, xcodebuild
-# build and muter run, and nothing else.
+# Swift project (the simulator service is out of reach inside; outside.sh has how it gets there), so there it runs
+# xcodebuild test, xcodebuild build and muter run, and nothing else.
 #
 # Limit: campaign.max_simulators, else one per 8 GiB of memory (at least 1). A run takes one slot per simulator it
 # uses, in $TDD_DEVICE_SLOTS (default ~/Library/Caches/tdd-team/device-slots on macOS,
@@ -34,6 +34,9 @@ usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targete
 die() { echo "device-run: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "$here/outside.sh"
+outside_join device-run "$@"
 
 wait_min=30
 if [ "${1:-}" = --timeout ]; then

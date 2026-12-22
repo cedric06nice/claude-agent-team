@@ -36,8 +36,8 @@ wt="$main/.claude/worktrees/u1"; printf '.claude/worktrees/\n' >>"$main/.git/inf
 git -C "$main" worktree add -q -b feat/12-cart "$wt"
 c() { (cd "${CWD:-$wt}" && "$shell" "$T/campaign" "$@" 2>&1); }
 u() { (cd "${CWD:-$wt}" && "$shell" "$T/unit" "$@" 2>&1); }
-c new c1 >/dev/null; c unit c1 u1 --issue 12 --branch feat/12-cart >/dev/null; c unit c1 u2 --issue 13 --branch feat/13-x >/dev/null
-c set c1 u1 worktree >/dev/null; c set c1 u1 running >/dev/null
+c new c1 >/dev/null; c unit c1 u1 --issue 12 --branch feat/12-cart --files src/a.ts >/dev/null; c unit c1 u2 --issue 13 --branch feat/13-x --files src/x.ts >/dev/null
+u start c1 u1 >/dev/null
 d="$main/.git/tdd-team/campaigns/c1/u1"
 st() { jq -r ".$1 // empty" "$d/status.json"; }
 
@@ -136,25 +136,16 @@ pre implementer 'bun test --coverage' >/dev/null; post PostToolUse
 yes() { local o; o=$(pre "$@"); is 0 $? "allowed [$1] $2 ($o)"; }
 no() { local o; o=$(pre "$@"); is 2 $? "refused [$1] $2 ($o)"; }
 U="\"$T/unit\""
-yes worktree-manager "$U ask c1 u1 --kind behaviour --question \"Which one?\" --why \"Not said.\" --option \"a=One\" --option \"b=Two\""
-yes worktree-manager "$U set c1 u1 blocked --reason \"loop limit\""
-yes worktree-manager "$U answered c1 u1 q1"
-yes worktree-manager "$U status c1 u1"
 no  verifier "$U set c1 u1 running --step x"
-no  worktree-manager "$U stopped-here --command x --rule y --fix z"
+no  committer "$U status c1 u1"
 A="answer c1 u1 q1 --words \"no, zero is the floor\" --source \"$L\""
-printf '%s\n' '{"type":"user","message":{"role":"user","content":"<message>no, zero is the floor</message>"}}' >"$tmp/transcript.jsonl"
-no  worktree-manager "$U $A"                    # an agent in the unit answering itself
-no  worktree-manager "\"$T/campaign\" approve c1 u1 --head $head --found 0"   # or approving itself
-yes worktree-manager "$U $A" "$main"            # the conductor, in the main checkout, passing on the person's words
-printf '%s\n' '{"type":"assistant","message":{"content":"no, zero is the floor"}}' '{"type":"user","message":{"content":[{"type":"tool_result","content":"no, zero is the floor"}]}}' >"$tmp/transcript.jsonl"
-no  worktree-manager "$U $A" "$main"            # words the person never wrote
-rm "$tmp/transcript.jsonl"; no worktree-manager "$U $A" "$main"
-
+person() {   # person TEXT [ORIGIN] [TIME] : a message in the session's transcript, as Claude Code writes it
+  jq -cn --arg x "$1" --arg o "${2:-human}" --arg t "${3:-2999-01-01T00:00:00.000Z}" '{type: "user", timestamp: $t, origin: {kind: $o}, message: {role: "user", content: $x}}' >"$tmp/transcript.jsonl"
+}
 # --- the unit's own session: no agent type, but it took a unit ---------------------------------------------------
-plain() {   # plain TOOL KEY VALUE SESSION
-  jq -cn --arg t "$1" --arg k "$2" --arg v "$3" --arg s "$4" --arg d "$wt" --arg tr "$tmp/transcript.jsonl" '{session_id: $s, tool_use_id: "x", tool_name: $t, tool_input: {($k): $v}, cwd: $d, transcript_path: $tr}' \
-    | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/guard.sh" 2>&1)
+plain() {   # plain TOOL KEY VALUE SESSION [CWD]
+  jq -cn --arg t "$1" --arg k "$2" --arg v "$3" --arg s "$4" --arg d "${5:-$wt}" --arg tr "$tmp/transcript.jsonl" '{session_id: $s, tool_use_id: "x", tool_name: $t, tool_input: {($k): $v}, cwd: $d, transcript_path: $tr}' \
+    | (cd "${5:-$wt}" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/guard.sh" 2>&1)
 }
 plain Write file_path "$wt/src/z.ts" me >/dev/null; is 0 $? 'a session that took no unit is left alone'
 plain Bash command "$U start c1 u1" me >/dev/null; is 0 $? 'taking a unit'
@@ -164,8 +155,70 @@ plain Bash command 'git commit -m x' me >/dev/null; is 2 $? 'nor commits'
 plain Bash command "$U status c1 u1" me >/dev/null; is 0 $? 'it reports'
 out=$(plain Bash command 'git log --oneline -5' me); is 0 $? "and reads git: $out"
 plain Bash command "$U $A" me >/dev/null; is 2 $? 'an answer nobody gave'
-printf '%s\n' '{"type":"user","message":{"content":[{"type":"text","text":"no, zero is the floor"}]}}' >"$tmp/transcript.jsonl"
-plain Bash command "$U $A" me >/dev/null; is 0 $? 'the answer the person wrote here'
+person 'no, zero is the floor'; out=$(plain Bash command "$U $A" me); is 0 $? "the answer the person wrote here: $out"
+person 'no, zero is the floor' task-notification; plain Bash command "$U $A" me >/dev/null; is 2 $? 'a message another session passed on'
+person 'no, zero is the floor' human 2020-01-01T00:00:00.000Z; plain Bash command "$U $A" me >/dev/null; is 2 $? 'words from before the question'
+person '<wake><message from="human" trust="peer">no, zero is the floor</message><message trigger="true" from="human" trust="principal" id="m">wait</message></wake>'
+plain Bash command "$U $A" me >/dev/null; is 2 $? 'only the message that arrived counts, not the thread around it'
+person '<wake><message trigger="true" from="human" trust="principal" id="m">no, zero is the floor</message></wake>'
+plain Bash command "$U $A" me >/dev/null; is 0 $? 'and it does'
+jq -cn '{type: "user", timestamp: "2999-01-01T00:00:00Z", message: {content: "Summary: no, zero is the floor"}}' >"$tmp/transcript.jsonl"
+plain Bash command "$U $A" me >/dev/null; is 2 $? 'a summary of the conversation is not the person'
+rm "$tmp/transcript.jsonl"; plain Bash command "$U $A" me >/dev/null; is 2 $? 'no transcript, no answer'
+C="\"$T/campaign\""; hd=$(git -C "$wt" rev-parse HEAD)
+plain Bash command "$C ready c1 u1 --head $hd --found 0" me >/dev/null; is 0 $? 'the unit says it is finished'
+plain Bash command "$C set c1 u1 published --pr 4" me >/dev/null; is 0 $? 'and records its pull request'
+for x in 'set c1 u1 merged' 'set c1 u2 published --pr 4' 'unit c1 u9 --issue 1 --branch feat/x --files a' 'take c1 u1 --worktree /x' 'clean c1 u1'; do
+  plain Bash command "$C $x" me >/dev/null; is 2 $? "a unit may not: campaign $x"
+done
+
+# --- approval: the person's own yes, given after the unit was ready, for that commit ---------------------------------
+rec="$main/.git/tdd-team/campaigns/c1/units.json"
+record() { jq "map(if .unit == \"u1\" then $1 else . end)" "$rec" >"$tmp/r" && cp "$tmp/r" "$rec"; }
+record ".state = \"approval\" | .head = \"$hd\" | .found = 0 | .ready_at = \"2026-01-01T00:00:00Z\""
+Y="$C approve c1 u1 --head $hd --found 0 --words yes --source \"$L\""
+person yes; out=$(plain Bash command "$Y" me); is 0 $? "yes: $out"
+person 'not yesterday'; plain Bash command "$Y" me >/dev/null; is 2 $? 'part of a word is not a yes'
+person yes human 2025-12-31T00:00:00.000Z; plain Bash command "$Y" me >/dev/null; is 2 $? 'a yes to something earlier'
+person yes task-notification; plain Bash command "$Y" me >/dev/null; is 2 $? 'a relayed yes'
+person yes; pre verifier "$Y" >/dev/null; is 2 $? 'never an agent'
+P='git push -u origin feat/12-cart'
+pre git-publisher "$P" >/dev/null; is 2 $? 'not approved: no push'
+record '.approved = true'; out=$(pre git-publisher "$P"); is 0 $? "approved: $out"
+record ".head = \"$head\""; out=$(pre git-publisher "$P"); is 2 $? 'approved for another commit'; has 'ask again' "$out" 'says so'
+record '.approved = false | .state = "running"'
+
+# --- the conductor: it leads, and writes no code, pushes nothing, answers nothing itself --------------------------------
+lead() { plain "$1" "$2" "$3" boss "$main"; }
+out=$(lead Bash command "git status"); is 0 $? "before that, any session: $out"
+lead Bash command "$C lead c1" >/dev/null; is 0 $? 'leading a campaign'
+for x in "$C next c1" "$C status c1" "$C unit c1 u9 --issue 1 --branch feat/x --files a" "$C set c1 u1 stopped" "$C clean c1 u1" "$C close c1" "\"$T/preflight\"" "$U status c1 u1" 'git log --oneline -3' 'gh issue view 12 --json title' "\"$T/settings\" show"; do
+  out=$(lead Bash command "$x"); is 0 $? "the conductor may: $x ($out)"
+done
+for x in 'git commit -m x' 'git push origin main' 'gh pr merge 4' "$C take c1 u1 --worktree /x" "$U set c1 u1 running" 'rm -rf src' "\"$T/device-run\" test"; do
+  lead Bash command "$x" >/dev/null; is 2 $? "the conductor may not: $x"
+done
+lead Write file_path "$main/src/a.ts" >/dev/null; is 2 $? 'it writes no code'
+lead Write file_path "$wt/src/a.ts" >/dev/null; is 2 $? 'in no worktree either'
+lead Write file_path "$tmp/notes.md" >/dev/null; is 0 $? 'its own notes outside the repository are its business'
+rm -f "$tmp/transcript.jsonl"; lead Bash command "$U $A" >/dev/null; is 2 $? 'never an answer of its own'
+person 'no, zero is the floor'; lead Bash command "$U $A" >/dev/null; is 0 $? 'it passes on what the person wrote to it'
+record ".state = \"approval\" | .head = \"$hd\""; person yes; lead Bash command "$Y" >/dev/null; is 0 $? 'and a yes'
+plain Write file_path "$main/src/a.ts" other "$main" >/dev/null; is 0 $? 'another session in the checkout is left alone'
+lead Bash command "$C close c1" >/dev/null; mv "$rec" "$rec.off"; lead Write file_path "$main/src/a.ts" >/dev/null; is 0 $? 'once the campaign is closed, the session is an ordinary one'; mv "$rec.off" "$rec"
+
+# --- a session that stops while its unit is still running ----------------------------------------------------------------
+stop_() { jq -cn --arg d "$wt" --arg s "${2:-me}" --argjson x "$1" '{session_id: $s, cwd: $d, hook_event_name: "Stop"} + $x' | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/unit-stop.sh" 2>&1); }
+record '.state = "running"'; u set c1 u1 running --step GREEN >/dev/null
+out=$(stop_ '{"background_tasks": [{"id": "x"}]}'); is '' "$out" 'its agents are still at work'
+out=$(stop_ '{}' someone); is '' "$out" "another session's stop says nothing about the unit"
+out=$(stop_ '{}'); is block "$(jq -r .decision <<<"$out")" 'told once to report'; has 'blocked' "$out" 'and how'
+is running "$(st state)" 'not yet'
+out=$(stop_ '{"stop_hook_active": true}'); is '' "$out" 'the second time it may go'; is blocked "$(st state)" 'and the unit is blocked'
+has 'stopped without a result' "$(st reason)" 'with the reason'
+u set c1 u1 waiting --reason 'u2 to merge' >/dev/null; out=$(stop_ '{}'); is '' "$out" 'a unit that said what it waits for may stop'
+u set c1 u1 running --step GREEN >/dev/null; stop_ '{"hook_event_name": "SessionEnd"}' >/dev/null; is blocked "$(st state)" 'a session that is closed'
+
 plain Write file_path "$wt/src/z.ts" someone >/dev/null; is 0 $? 'a person opening the worktree in another session is left alone'
 out=$(CWD=$main u start c1 u1); is 1 $? "only in the unit's worktree: $out"
 out=$(u start c1 u2); is 1 $? "only the unit of this branch: $out"

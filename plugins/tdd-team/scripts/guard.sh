@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tdd-team guard — PreToolUse hook enforcing least privilege per agent.
 # Applies only inside tdd-team agents; the main session and other agents pass through, except the session that took
-# a campaign unit (unit start), which leaves the work to its agents.
+# a campaign unit (unit start), which leaves the work to its agents, and the one that leads a campaign.
 # Rules come from the project's .claude/paths.json. Exit 2 blocks the tool call.
 #
 # Commands are split into words the way the shell would, and refused if the shell would do
@@ -25,20 +25,29 @@ command -v jq >/dev/null 2>&1 || { echo "tdd-team guard: jq is required (brew in
 agent=$(jq -r '.agent_type // empty' <<<"$input")
 # shellcheck source=plugins/tdd-team/scripts/root-lib.sh
 . "${BASH_SOURCE[0]%/*}/root-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "${BASH_SOURCE[0]%/*}/outside.sh"
 cwd=$(jq -r '.cwd // empty' <<<"$input")
 if [ -z "$agent" ]; then
-  # only a linked worktree can be a unit's; the marker names the session, so a person who opens the same
-  # worktree in another one is left alone
+  # a main session has a role only once it took a unit (unit start) or a campaign (campaign new, campaign lead). The
+  # marker names the session, so a person who opens the same checkout in another one is left alone.
   gd=$(git -C "${cwd:-.}" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
-  [ "$gd" != "$(git_common "${cwd:-.}")" ] || exit 0
+  common=$(git_common "${cwd:-.}")
   session=$(jq -r '.session_id // empty' <<<"$input")
   [ -n "$session" ] || exit 0
-  start_re="/scripts/unit\"? start "
-  if [[ $(jq -r '.tool_input.command // empty' <<<"$input") =~ $start_re ]]; then
+  said=$(jq -r '.tool_input.command // empty' <<<"$input")
+  start_re="/scripts/unit\"? start " lead_re="/scripts/campaign\"? (new|lead) ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
+  # only a linked worktree can be a unit's
+  if [ "$gd" != "$common" ] && [[ $said =~ $start_re ]]; then
     mkdir -p "$gd/tdd-team" && printf '%s\n' "$session" >"$gd/tdd-team/unit-session" || exit 2
+  elif [[ $said =~ $lead_re ]]; then
+    mkdir -p "$gd/tdd-team" && printf '%s %s\n' "$session" "${BASH_REMATCH[2]}" >"$gd/tdd-team/conductor" || exit 2
+    agent=conductor
   fi
-  [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ] || exit 0
-  agent=unit-session
+  read -r leader leads <"$gd/tdd-team/conductor" 2>/dev/null || leader=""
+  if [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ]; then agent=unit-session
+  elif [ "$leader" = "$session" ] && [ -f "$common/tdd-team/campaigns/$leads/units.json" ]; then agent=conductor; fi
+  [ -n "$agent" ] || exit 0
 fi
 role=${agent##*:}
 
@@ -46,7 +55,7 @@ case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
   committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
-  simulator-runner|campaign|campaign-planner|worktree-manager|session-launcher|unit-session) ;;
+  simulator-runner|campaign-planner|unit-session|conductor) ;;
   *) exit 0 ;;
 esac
 
@@ -102,7 +111,6 @@ if [ "$tool" = Bash ]; then
   [ "$(jq -r '.tool_input.dangerouslyDisableSandbox // false | tostring' <<<"$input")" = false ] \
     || deny "commands run inside the sandbox: dangerouslyDisableSandbox is not allowed"
 fi
-[ "$role" = campaign ] && deny "the campaign conductor delegates: it runs no commands and writes no files"
 if [ ! -f "$cfg" ]; then
   git -C "$root" rev-parse --git-dir >/dev/null 2>&1 \
     || deny "$root is not a git repository: start the session inside the repository, not in a folder above it"
@@ -169,21 +177,20 @@ if [ "$tool" != Bash ]; then
     [ -n "$reply_file" ] && [ "$fp" = "$reply_file" ] && [ ! -L "$fp" ] && allow
     deny "review-replier writes only the reply file: $reply_file"
   fi
-  if [ "$role" = worktree-manager ]; then
-    # only a unit's approval summary, inside the shared git dir, never through a symlink
-    wcommon=$(in_git rev-parse --git-common-dir || true)
-    [ -n "$wcommon" ] && wcommon=$(cd "$root" && cd "$wcommon" 2>/dev/null && pwd -P)
-    if [ -n "$wcommon" ] && [[ ${fp#"$wcommon/tdd-team/campaigns/"} =~ ^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*/approval\.md$ ]] \
-       && [[ $fp != *..* ]] && [ ! -L "$fp" ]; then allow; fi
-    deny "worktree-manager writes only <git common dir>/tdd-team/campaigns/<campaign>/<unit>/approval.md"
-  fi
-  case "$role" in campaign-planner|session-launcher) deny "$role writes no files" ;; esac
+  [ "$role" != campaign-planner ] || deny "$role writes no files"
   if [ "$role" = issue-filer ]; then
     [ -n "$issue_file" ] && [ "$fp" = "$issue_file" ] && [ ! -L "$fp" ] && allow
     deny "issue-filer writes only the issue file: $issue_file"
   fi
 
   [ "$role" != unit-session ] || deny "this session runs a campaign unit: its agents write the files (start the agent of that step)"
+  if [ "$role" = conductor ]; then   # its own notes outside the repository are not the campaign's
+    d=${fp%/*}; while [ ! -d "$d" ] && [ -n "$d" ]; do d=${d%/*}; done
+    [ -L "$fp" ] || [ -z "$(git_common "${d:-/}")" ] || [ "$(git_common "${d:-/}")" != "$(git_common "$root")" ] \
+      || deny "this session leads a campaign: the units write the code"
+    [ ! -L "$fp" ] || deny "write through a symlink: $fp"
+    allow
+  fi
 
   [[ $fp == "$root/"* ]] || deny "write outside the project: $fp"
   rel=${fp#"$root/"}
@@ -248,7 +255,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|worktree|campaign|launch-unit|settings|drop-file|unit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|unit) return 0 ;;
   esac
   return 1
 }
@@ -355,15 +362,28 @@ is_cmd() {
   return 1
 }
 
-linked() { [ -n "$gitdir" ] && [ "$gitdir" != "$(git_common "$root")" ]; }
-# said_by_person TEXT : a user message of this session's transcript holds TEXT. Tool results and what agents were
-# told are user entries too, and do not count.
+# allow_outside SCRIPT ARGS… : allow the call, and start the script it names outside the sandbox, where the simulators
+# are. Every rule has passed by now; only a Swift project with a "devices" list needs it (see outside.sh).
+needs_outside() { [ "$(jq -r '.stack == "swift" and (.devices | arrays | length) > 0' <<<"$cfg_json")" = true ]; }
+start_outside() { ! needs_outside || outside_start "$(git_common "$root")" "$root" "$@" || true; }
+allow_outside() { start_outside "$@"; allow; }
+# said_by_person TEXT SINCE : the person wrote TEXT, as whole words, in this session after SINCE. Claude Code marks what
+# a person sent; what another session, a tool or a summary put in the transcript as a user entry does not count.
+# In a project thread the message arrives with the thread around it: only the one that arrived is read.
 said_by_person() {
   local t; t=$(jq -r '.transcript_path // empty' <<<"$input")
-  [ -n "$1" ] && [ -f "$t" ] || return 1
-  jq -Rne --arg w "$1" 'any(inputs | fromjson? | select(.type == "user" and .isSidechain != true and .isMeta != true)
+  [ -n "$1" ] && [ -n "$2" ] && [ -f "$t" ] || return 1
+  jq -Rne --arg w "$1" --arg since "$2" '
+    def words($t): . as $m | [$m | indices($t)[]] | any(. as $i | ($i == 0 or ($m[$i - 1:$i] | test("[A-Za-z0-9_]") | not)) and ($m[$i + ($t | length):$i + ($t | length) + 1] | test("[A-Za-z0-9_]") | not));
+    any(inputs | fromjson? | select(.type == "user" and .isSidechain != true and .isMeta != true and .origin.kind? == "human")
+    | select((.timestamp // "")[0:19] >= $since[0:19])
     | .message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end
-    | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"); contains($w))' "$t" >/dev/null 2>&1
+    | if test("^\\s*<wake") then [scan("<message trigger=\"true\"[^>]* trust=\"principal\"[^>]*>((?:[^<]|<(?!/message>))*)</message>")[0]] | join("\n") else . end
+    | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"); words($w))' "$t" >/dev/null 2>&1
+}
+word_after() { local i; for ((i = 1; i < ${#W[@]} - 1; i++)); do [ "${W[$i]}" != "$1" ] || { printf '%s' "${W[$((i + 1))]}"; return; }; done; }
+unit_here() {   # unit_here CAMPAIGN UNIT : that unit works on the branch checked out here
+  [ -n "$(in_git branch --show-current)" ] && [ "$(jq -r --arg u "$2" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/$1/units.json" 2>/dev/null)" = "$(in_git branch --show-current)" ]
 }
 
 # gate_start : the verifier starts a gate as paths.json spells it, whole. evidence.sh records how it ends.
@@ -626,7 +646,7 @@ if [ "${W[0]}" = git ]; then
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
     committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
-    campaign-planner|worktree-manager|unit-session)
+    campaign-planner|unit-session|conductor)
       git_read ;;
   esac
 fi
@@ -746,7 +766,7 @@ search_ls() {
 }
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|worktree-manager|unit-session)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|unit-session|conductor)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
@@ -822,15 +842,13 @@ case "${W[0]}" in
   devices)
     # read-only views for every role; clone, delete and doctor --fix change simulators: not for agents
     case "${W[1]:-}" in
-      list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"; allow ;;
+      list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"
+        [ "${W[1]}" = list ] || allow_outside "${W[@]}"; allow ;;
       destinations|destination) [ "${#W[@]}" -eq 2 ] || deny "only 'devices destinations' or 'devices destination' (this branch's devices)"; allow ;;
       udid) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} != -* ]] || deny "only 'devices udid <base device name>'"; allow ;;
       clone|delete)
-        [ "$role" = worktree-manager ] || deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run"
-        [ "${#W[@]}" -eq 2 ] && allow
-        [ "${#W[@]}" -eq 4 ] && [ "${W[2]}" = --unit ] && safe_ref "${W[3]}" && allow
-        deny "only 'devices clone|delete [--unit <branch>]'" ;;
-      *) deny "agents only read the device list: clone, delete and doctor --fix are for you (or worktree-manager) to run" ;;
+        deny "agents only read the device list: clone, delete and doctor --fix are for the person to run" ;;
+      *) deny "agents only read the device list: clone, delete and doctor --fix are for the person to run" ;;
     esac ;;
   device-run)
     # a paths.json test command on this branch's simulators, inside a machine-wide slot (needs_device)
@@ -848,17 +866,17 @@ case "${W[0]}" in
       test|coverage)
         [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
         [ -n "$(cfgcmd "$dkey")" ] || deny "paths.json has no commands.$dkey"
-        allow ;;
+        allow_outside "${W[@]}" ;;
       test_targeted)
         case "$role" in test-writer|test-reviewer|implementer|refactorer|verifier) ;; *) deny "$role does not run targeted tests" ;; esac
         [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run test_targeted needs test ids"
         for ((j = k + 1; j < ${#W[@]}; j++)); do test_id "${W[$j]}" || deny "device-run: not a test id: ${W[$j]}"; done
         [ -n "$(cfgcmd test_targeted)" ] || deny "paths.json has no commands.test_targeted"
-        allow ;;
+        allow_outside "${W[@]}" ;;
       suite:*)
         [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
         [[ ${dkey#suite:} =~ ^[a-z0-9_-]+$ ]] && [ -n "$(cfgcmd "test_suites:${dkey#suite:}")" ] || deny "device-run: no such suite: ${dkey#suite:}"
-        allow ;;
+        allow_outside "${W[@]}" ;;
       mutation)
         [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
         [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run mutation needs the changed source files, one word each"
@@ -868,43 +886,47 @@ case "${W[0]}" in
             || deny "device-run mutation takes source files of this project (paths.json → src), one word each: $f"
         done
         [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
-        allow ;;
+        allow_outside "${W[@]}" ;;
       *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> | mutation <files>'" ;;
     esac ;;
-  worktree)
-    [ "$role" = worktree-manager ] || deny "only worktree-manager manages worktrees"
-    case "${W[1]:-}" in
-      list) [ "${#W[@]}" -eq 2 ] && allow ;;
-      path|remove) [ "${#W[@]}" -eq 3 ] && [[ ${W[2]} =~ ^[a-z0-9][a-z0-9._-]*$ ]] && allow ;;
-      add)
-        [ "${#W[@]}" -eq 4 ] || { [ "${#W[@]}" -eq 6 ] && [ "${W[4]}" = --base ] && safe_ref "${W[5]}"; } || deny "only 'worktree add <unit> <branch> [--base <ref>]'"
-        [[ ${W[2]} =~ ^[a-z0-9][a-z0-9._-]*$ ]] && safe_ref "${W[3]}" && allow ;;
-    esac
-    deny "only 'worktree add <unit> <branch> [--base <ref>] | path <unit> | list | remove <unit>'" ;;
   campaign)
-    case "$role" in
-      worktree-manager)
-        [ "${W[1]:-}" != approve ] || ! linked || deny "an approval is recorded by the conductor, in the main checkout: a unit never approves itself"
-        case "${W[1]:-}" in check|new|unit|set|ready|approve|approved|status|sync|doctor) allow ;; esac
-        deny "unknown campaign subcommand: ${W[1]:-}" ;;
-      session-launcher|campaign-planner|unit-session)
-        case "${W[1]:-}" in check|status|doctor) [ "${#W[@]}" -le 3 ] && allow ;; esac
-        deny "$role only reads a campaign: campaign check | status <id> | doctor <id>" ;;
-      *) deny "$role does not keep campaign records" ;;
-    esac ;;
+    sub=${W[1]:-}
+    case "$role:$sub" in
+      *:take|*:restacked) deny "campaign $sub is run by unit start and unit restack only" ;;
+      conductor:approve|unit-session:approve)
+        since=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .ready_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
+        [ -n "$since" ] || deny "${W[3]:-that unit} is not waiting for approval"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own yes, exactly as they wrote it in this session after the unit was ready"
+        allow ;;
+      conductor:clean)   # it deletes the unit's simulators, once it has seen that the unit is merged
+        cb=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
+        [ -z "$cb" ] || ! jq -e --arg b "$cb" 'any(.[]; .unit == $b)' "$(git_common "$root")/tdd-team/devices.json" >/dev/null 2>&1 || start_outside devices delete --unit "$cb"
+        allow ;;
+      conductor:*) allow ;;
+      unit-session:ready|unit-session:may-push|git-publisher:may-push) allow ;;
+      unit-session:set)
+        [ "${#W[@]}" -eq 7 ] && [ "${W[4]}" = published ] && [ "${W[5]}" = --pr ] && unit_here "${W[2]}" "${W[3]}" && allow
+        deny "a unit's session only records its own pull request: campaign set <id> <unit> published --pr <n>" ;;
+      unit-session:check|unit-session:status|unit-session:doctor|campaign-planner:check|campaign-planner:status|campaign-planner:doctor)
+        [ "${#W[@]}" -le 3 ] && allow ;;
+    esac
+    deny "$role may not run 'campaign $sub': the conductor keeps the campaign's record" ;;
   unit)
     case "$role:${W[1]:-}" in
-      worktree-manager:status|worktree-manager:set|worktree-manager:ask|worktree-manager:answered|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|unit-session:start) allow ;;
-      unit-session:answer|worktree-manager:answer)
-        [ "$role" = unit-session ] || ! linked || deny "an agent of the unit never answers its question: the session the person writes in records it"
-        for ((j = 2; j < ${#W[@]} - 1; j++)); do [ "${W[$j]}" != --words ] || break; done
-        said_by_person "${W[$((j + 1))]:-}" || deny "--words must be the person's own words, exactly as they wrote them in this session"
+      unit-session:start|unit-session:restack|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:answer|conductor:answer)
+        since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
+        [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own words, exactly as they wrote them in this session after the question"
         allow ;;
     esac
-    deny "$role may not run 'unit ${W[1]:-}': worktree-manager reports with unit status | set | ask | answered" ;;
-  launch-unit)
-    [ "$role" = session-launcher ] || deny "only session-launcher starts unit sessions"
-    [ "${#W[@]}" -eq 3 ] || { [ "${#W[@]}" -eq 5 ] && [ "${W[3]}" = --backend ]; } || deny "only 'launch-unit <campaign> <unit> [--backend manual|headless|terminal]'"
+    deny "$role may not run 'unit ${W[1]:-}': the session of a unit reports for it" ;;
+  preflight)
+    [ "$role" = conductor ] || deny "only the conductor runs the preflight"
+    [ "${#W[@]}" -eq 1 ] || { [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --quick ]; } || deny "only 'preflight' or 'preflight --quick'"
+    pf=test; [ -z "$(cfgcmd coverage)" ] || pf=coverage   # the calls preflight makes of the simulator scripts
+    start_outside devices doctor; start_outside devices delete
+    [ "${#W[@]}" -eq 2 ] || start_outside device-run "$pf"
     allow ;;
   artifact)
     case "${W[1]:-}" in
@@ -917,11 +939,7 @@ case "${W[0]}" in
         done
         allow ;;
       clean)
-        [ "$role" = worktree-manager ] || deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge"
-        k=2; [ "${W[2]:-}" = --branch ] && { safe_ref "${W[3]:-}" || deny "artifact clean: --branch takes a branch name"; k=4; }
-        [ "${#W[@]}" -eq $k ] && allow
-        [ "${#W[@]}" -eq $((k + 1)) ] && [ "${W[$k]}" = --yes ] && allow
-        deny "only 'artifact clean [--branch <b>] [--yes]'" ;;
+        deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge" ;;
       *) deny "agents only run 'artifact add <path>...' and 'artifact list'; the person runs artifact clean after the merge" ;;
     esac ;;
 esac
@@ -1100,7 +1118,7 @@ fi
 
 # --- per-role commands ---------------------------------------------------------
 case "$role" in
-  requirements-analyst|campaign-planner)
+  requirements-analyst|campaign-planner|conductor)
     # what earlier runs recorded: read-only
     if [ "${W[0]}" = tdd-issue ]; then
       [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
@@ -1300,6 +1318,7 @@ case "$role" in
       [ "$cur" != "$def" ] || deny "never push from $def"
       [ "$(npos)" -eq 2 ] && [ "$(pos 0)" = origin ] || deny "only 'git push -u origin $cur'"
       [ "$(pos 1)" = "$cur" ] || deny "push exactly the current branch, no refspecs: 'git push -u origin $cur'"
+      why=$(cd "$root" && "$BASH" "$run_dir/campaign" may-push 2>&1) || deny "${why#campaign: }"
       allow
     fi
     if gh_cmd "pr create" "pr edit"; then

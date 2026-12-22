@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Tests for plugins/tdd-team/scripts/preflight: every gap in one list, each with its fix, and nothing left behind.
+# Usage: tests/preflight.test.sh [bash-binary]
+# shellcheck disable=SC2015,SC2016,SC2181  # ok||ko checks, literal $ in stubs, exit codes read after $( )
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/.." && pwd -P)
+shell=${1:-bash}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/preflight-test.XXXXXX")
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
+mkdir -p "$HOME" "$tmp/bin"
+pass=0 fail=0
+ok() { pass=$((pass + 1)); }
+ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
+has() { case "$2" in *"$1"*) ok ;; *) ko "$3: lacks '$1' in: $2" ;; esac; }
+hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in: $2" ;; *) ok ;; esac; }
+is() { [ "$2" = "$1" ] && ok || ko "$3: want '$1', got '$2'"; }
+
+printf '#!/bin/sh\n[ -z "$GH_OUT" ]\n' >"$tmp/bin/gh"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/bun"
+cat >"$tmp/bin/xcrun" <<'EOS'
+#!/bin/sh
+[ -z "$SIM_OUT" ] || { echo "CoreSimulatorService connection became invalid" >&2; exit 1; }
+echo '{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [{"name": "iPhone 17", "udid": "A", "state": "Shutdown", "isAvailable": true, "deviceTypeIdentifier": "t"}]}}'
+EOS
+chmod +x "$tmp/bin/"*; export PATH="$tmp/bin:$PATH" GH_OUT="" SIM_OUT="" TDD_DEVICE_SLOTS="$tmp/slots"
+
+main="$tmp/app"; git init -q --bare -b main "$tmp/origin.git"; git clone -q "$tmp/origin.git" "$main" 2>/dev/null
+mkdir -p "$main/.claude"; echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "bun test", "lint": "bun run lint"}}' >"$main/.claude/paths.json"
+printf '.claude/worktrees/\n.claude/settings.local.json\n' >"$main/.gitignore"
+git -C "$main" add -A; git -C "$main" commit -qm init; git -C "$main" push -q origin HEAD:main 2>/dev/null
+git -C "$main" remote set-head origin main
+wt="$main/.claude/worktrees/x"; git -C "$main" worktree add -q --detach "$wt" HEAD
+jq -n --arg m "$main" '{projects: {($m): {hasTrustDialogAccepted: true}}}' >"$HOME/.claude.json"
+(cd "$main" && "$shell" "$repo/plugins/tdd-team/scripts/tdd-init" --stack typescript >/dev/null 2>&1); git -C "$main" checkout -q -- .; git -C "$main" clean -fdq
+pf() { (cd "${CWD:-$wt}" && "$shell" "$repo/plugins/tdd-team/scripts/preflight" 2>&1); }
+
+refs=$(git -C "$main" for-each-ref)
+out=$(pf); is 0 $? "everything in order: $out"; has 'PREFLIGHT: passed' "$out" 'says so'
+is "$refs" "$(git -C "$main" for-each-ref)" 'no branch left'; is '' "$(git -C "$wt" status --porcelain)" 'no file left'
+out=$(CWD=$main pf); is 3 $? "not in the main checkout: $out"; has 'worktree' "$out" 'says where'
+
+# several gaps at once, each with a fix; none hides another
+echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPhone 99"], "commands": {"test": "xcodebuild test {destinations}", "lint": "nosuchtool --strict", "format": "{tool:alsomissing} ."}}' >"$wt/.claude/paths.json"
+printf 'arguments:\n- platform=iOS Simulator,name=iPhone 5\n' >"$wt/muter.conf.yml"
+echo '{}' >"$HOME/.claude.json"
+out=$(GH_OUT=1 pf); is 3 $? 'gaps: exit 3'
+for g in 'gh ' 'iPhone 99' 'nosuchtool' 'alsomissing' 'trust' 'not committed'; do has "$g" "$out" "lists: $g"; done
+is "$(grep -c '^GAP ' <<<"$out")" "$(grep -c '^  fix: ' <<<"$out")" 'a fix for each gap'
+has "PREFLIGHT: $(grep -c '^GAP ' <<<"$out") gaps" "$out" 'counts them'
+has 'iPhone 5' "$out" 'notes the device written in muter.conf.yml'
+out=$(SIM_OUT=1 pf); has 'simulator service' "$out" 'the sandbox keeps the simulators out of reach'; hasnt 'iPhone 99' "$out" 'and no device is judged on an empty list'
+# a gate with places to fill is run or named, never passed over in silence
+echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPhone 17"], "commands": {"test": "xcodebuild test {destinations}", "lint": "true {files}"}}' >"$wt/.claude/paths.json"
+out=$(pf); grep -qE '^(ok|GAP|NOTE) +test ' <<<"$out" && ok || ko "says what became of the tests: $out"
+grep -qE '^(ok|GAP|NOTE) +lint ' <<<"$out" && ok || ko "and of lint: $out"
+echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "xcodebuild test"}}' >"$wt/.claude/paths.json"
+out=$(pf); has 'test was not run' "$out" 'no device list: the tests are left out, and it says so'; hasnt 'test ran' "$out" 'and not that they ran'
+rm "$HOME/.claude.json"; out=$(pf); has 'NOTE' "$out" 'trust that cannot be read is a note'
+rm "$wt/.claude/paths.json"; out=$(pf); is 3 $? "no paths.json: $out"; has '/tdd-team:init' "$out" 'its fix'
+
+echo "preflight tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
+[ "$fail" -eq 0 ]

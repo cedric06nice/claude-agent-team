@@ -1000,56 +1000,25 @@ for a in verifier committer simulator-runner; do
   deny  $a "$T/devices doctor --fix"
 done
 deny  verifier "$T/devices destinations --unit other"
-says  verifier "$T/devices clone" 'are for you (or worktree-manager) to run'
+says  verifier "$T/devices clone" 'are for the person to run'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 allow verifier 'bun test'                                        # no devices list: plain rules apply
 
-# --- campaigns: conductor, planner, worktree-manager, session-launcher -----------------------------------------------
-deny  campaign 'git status'                                            # the conductor only delegates
-check deny campaign Write "$proj/src/x.ts"
+# --- campaigns: the planner (the conductor and unit sessions are in unit.test.sh) ------------------------------------
 allow campaign-planner 'gh issue list --label bug --json number,title'
 allow campaign-planner 'gh issue view 12 --json title,body'
 allow campaign-planner 'git log --oneline -5'
 allow campaign-planner "$T/campaign status c1"
+allow campaign-planner "$T/campaign check"
 deny  campaign-planner "$T/campaign set c1 u1 running"
+deny  campaign-planner "$T/campaign approve c1 u1 --head 0123456789abcdef0123456789abcdef01234567 --found 0 --words yes --source https://x.y"
 deny  campaign-planner 'gh pr create --title x --body y'
 check deny campaign-planner Write "$proj/plan.md"
-allow worktree-manager "$T/worktree add u1 feat/12-cart"
-allow worktree-manager "$T/worktree add u1 feat/12-cart --base origin/main"
-allow worktree-manager "$T/worktree path u1"
-allow worktree-manager "$T/worktree list"
-allow worktree-manager "$T/worktree remove u1"
-deny  worktree-manager "$T/worktree add U1 feat/x"
-deny  worktree-manager "$T/worktree add u1 --upload-pack=x"
-deny  worktree-manager "$T/worktree add u1 feat/x --base -x"
-deny  worktree-manager "$T/worktree prune"
-deny  verifier "$T/worktree list"
-for c in check 'new c1' 'unit c1 u1 --issue 12 --branch feat/12-cart' 'set c1 u1 running --note "RED done"' 'status c1' 'sync c1' 'doctor c1' 'approved c1 u1 --head 0123456789abcdef0123456789abcdef01234567 --found 0'; do
-  allow worktree-manager "$T/campaign $c"
-done
-deny  worktree-manager "$T/campaign rm c1"
 deny  verifier "$T/campaign status c1"
-allow worktree-manager "$T/devices clone"
-allow worktree-manager "$T/devices delete --unit feat/12-cart"
-deny  worktree-manager "$T/devices clone --unit -x"
-allow worktree-manager "$T/artifact clean --branch feat/12-cart --yes"
-allow worktree-manager "$T/artifact clean"
-deny  worktree-manager "$T/artifact clean --yes --yes"
-deny  worktree-manager 'git worktree add ../x'
-deny  worktree-manager 'rm -rf ../app.worktrees'
-check allow worktree-manager Write "$proj/.git/tdd-team/campaigns/c1/u1/approval.md"
-check deny  worktree-manager Write "$proj/.git/tdd-team/campaigns/c1/u1/other.md"
-check deny  worktree-manager Write "$proj/.git/tdd-team/campaigns/c1/approval.md"
-check deny  worktree-manager Write "$proj/src/a.ts"
-check deny  worktree-manager Write "$proj/.git/tdd-team/campaigns/../pr-body.md"
-allow session-launcher "$T/launch-unit c1 u1"
-allow session-launcher "$T/launch-unit c1 u1 --backend headless"
-allow session-launcher "$T/campaign status c1"
-deny  session-launcher "$T/launch-unit c1 u1 --backend"
-deny  session-launcher 'claude -p hi'
-deny  session-launcher 'git status'
-deny  worktree-manager "$T/launch-unit c1 u1"
-check deny session-launcher Write "$proj/x"
+deny  verifier "$T/preflight"
+deny  verifier "$T/artifact clean --yes"
+deny  verifier "$T/devices clone"
+allow git-publisher "$T/campaign may-push"
 
 # --- plugin scripts: by full path only, from this plugin's own scripts folder ----------------------
 v=version-manager

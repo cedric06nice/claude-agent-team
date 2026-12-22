@@ -2,19 +2,21 @@
 # unit — how a campaign unit reports: its status, its questions and their answers, one JSON file each, which the
 # conductor reads. `campaign` keeps the plan and the approvals; this is what the unit says about itself.
 #
-#   unit start C U                                    take the unit (in its worktree, on its branch)
+#   unit start C U                                    take the unit: this worktree goes on its branch
 #   unit status C U                                   status, open questions, answers
-#   unit set C U running|blocked [--step TEXT] [--reason TEXT]     blocked needs a reason
+#   unit restack C U                                  its base is merged: move its own commits onto the default branch
+#   unit set C U running|waiting|blocked [--step TEXT] [--reason TEXT]     the last two need a reason
 #   unit ask C U --kind K --question TEXT --why TEXT --option KEY=LABEL --option KEY=LABEL... [--recommended KEY]
 #   unit answered C U QID                             print the answer; exit 4 while there is none
 #   unit answer C U QID --words TEXT --source URL [--choice KEY]   record the person's answer, once
 #   unit check C U --head SHA                         is that commit finished? sets ready, or blocked with why
 #   unit stopped-here --command X --rule Y --fix Z    for the guard: the unit of this worktree is blocked
+#   unit running-here | ended-here                    for the Stop hook: name the unit still running; it ended without a result
 #
 # Files, in <git common dir>/tdd-team/campaigns/C/U/: status.json, questions/q1.json, answers/q1.json,
 # evidence/<commit>.json. Each is written whole beside its place and moved there, so a reader never sees half of
 # one. An answer names its question's checksum: a question edited afterwards has no answer.
-# States: running, waiting (a question is open), blocked (with a reason), ready (checked, never set by hand).
+# States: running, waiting (for an answer, or for another unit to merge), blocked (with a reason), ready (checked, never set by hand).
 # Finished means: commits beyond the default branch, nothing uncommitted, no open question, and a pass recorded
 # for that exact commit by the hooks (evidence.sh) for coverage or test, every suite, lint, format_check, and
 # diff-coverage where the project has a report for it.
@@ -23,7 +25,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: unit start|status C U | set C U running|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source URL [--choice KEY] | check C U --head SHA" >&2; exit 2; }
+usage() { echo "usage: unit start|status|restack C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source URL [--choice KEY] | check C U --head SHA" >&2; exit 2; }
 die() { echo "unit: $*" >&2; exit 1; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
 text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
@@ -32,14 +34,14 @@ text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
 cmd=$1; shift
 id="" unit="" qid="" state=""
 case "$cmd" in
-  start|status|set|ask|answered|answer|check)
+  start|restack|status|set|ask|answered|answer|check)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2 ;;
-  stopped-here) ;;
+  stopped-here|running-here|ended-here) ;;
   *) usage ;;
 esac
 case "$cmd" in
   answered|answer) [ $# -ge 1 ] && [[ $1 =~ ^q[1-9][0-9]*$ ]] || usage; qid=$1; shift ;;
-  set) [ $# -ge 1 ] || usage; state=$1; shift; case "$state" in running|blocked) ;; *) usage ;; esac ;;
+  set) [ $# -ge 1 ] || usage; state=$1; shift; case "$state" in running|waiting|blocked) ;; *) usage ;; esac ;;
 esac
 step="" reason="" kind="" question="" why="" recommended="" words="" src="" choice="" head="" command="" rule="" fix=""
 opts=()
@@ -77,12 +79,12 @@ gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git 
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 campaigns="$common/tdd-team/campaigns"
 here_branch=$(git symbolic-ref -q --short HEAD) || here_branch=""
-if [ "$cmd" = stopped-here ]; then
+if [ -z "$id" ]; then
   # the guard calls this for every agent it stops, in a campaign or not
   [ "$gitdir" != "$common" ] && [ -n "$here_branch" ] || exit 0
   for f in "$campaigns"/*/units.json; do
     [ -f "$f" ] || continue
-    unit=$(jq -r --arg b "$here_branch" '[.[] | select(.branch == $b and (.state | IN("running", "approval", "worktree")))][0].unit // empty' "$f")
+    unit=$(jq -r --arg b "$here_branch" '[.[] | select(.branch == $b and (.state | IN("running", "approval")))][0].unit // empty' "$f")
     [ -z "$unit" ] || { id=${f%/units.json}; id=${id##*/}; break; }
   done
   [ -n "$unit" ] || exit 0
@@ -121,9 +123,51 @@ last_step() { jq -r '.step // empty' "$dir/status.json" 2>/dev/null; }
 case "$cmd" in
   start)
     [ "$gitdir" != "$common" ] || die "start a unit in its own worktree, not in the main checkout"
-    [ "$here_branch" = "$branch" ] || die "$unit works on $branch, and this worktree is on ${here_branch:-no branch}"
+    tree=$(git rev-parse --show-toplevel)
+    git fetch -q origin 2>/dev/null || die "cannot fetch origin"
+    base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+    app=""
+    if [ "$here_branch" != "$branch" ]; then
+      # the app made this worktree for a new session: nothing of anyone's may be in it yet
+      [ -z "$(git status --porcelain)" ] || die "this worktree has uncommitted work: $unit starts in a new one"
+      app=$here_branch
+    fi
+    from=$("$BASH" "$here/campaign" take "$id" "$unit" --worktree "$tree" ${app:+--app-branch "$app"} 2>&1) || die "${from#campaign: }"
+    if [ "$here_branch" != "$branch" ]; then
+      if git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then why=$(git switch -q "$branch" 2>&1); rc=$?   # its first worktree is gone
+      else why=$(git switch -q --no-track -c "$branch" "${from:-$base}" 2>&1); rc=$?; fi
+      if [ $rc != 0 ]; then
+        "$BASH" "$here/campaign" set "$id" "$unit" stopped --note "cannot switch to $branch" >/dev/null 2>&1
+        die "cannot switch to $branch: $why"
+      fi
+    fi
     if [ -n "$(open_questions)" ]; then status waiting "$(last_step)" "waits for an answer"; else status running "$(last_step)" ""; fi
-    echo "$unit: taken, on $branch" ;;
+    echo "$unit: taken, on $branch${from:+, stacked on ${from:0:7}}"
+    jq -r --arg u "$unit" '.[] | select(.unit == $u) | (if .advisory then "advisory \(.advisory), neutral words everywhere" else "issues: " + (.issues | map("#\(.)") | join(", ")) end),
+      "files it is planned to change: " + (.files | join(", ")), (if .needs_device then "its tests need simulators" else empty end)' "$units" ;;
+
+  restack)
+    [ "$here_branch" = "$branch" ] || die "restack $unit in its own worktree, on $branch"
+    "$BASH" "$here/campaign" sync "$id" >/dev/null 2>&1
+    from=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .stacked_on // empty' "$units")
+    on=$(jq -r --arg u "$unit" '(.[] | select(.unit == $u) | .stack) as $s | .[] | select(.unit == $s) | "\(.unit) \(.state)"' "$units")
+    [ -n "$from" ] || die "$unit is not stacked on anything"
+    case "$on" in *" merged"|*" cleaned") ;; *) die "$unit stays on ${on%% *} until that is merged (now ${on#* })" ;; esac
+    [ -z "$(git status --porcelain)" ] || die "commit or drop the changes first"
+    git fetch -q origin || die "cannot fetch origin"
+    ! git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1 || die "$branch is already pushed: it is never rewritten"
+    base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+    # its own release commit counted from the old default branch: version-manager makes a new one afterwards
+    if [[ $(git log -1 --format=%s) == 🔖* ]] && [ "$(git rev-list --count "$from..HEAD")" -gt 1 ]; then git reset -q --hard HEAD~1; fi
+    if ! why=$(git rebase -q --onto "$base" "$from" 2>&1); then
+      list=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)
+      git rebase --abort 2>/dev/null
+      status blocked "$(last_step)" "conflict with $base in ${list:-its commits}"
+      die "conflict with $base in ${list:-its commits}: $why"
+    fi
+    "$BASH" "$here/campaign" restacked "$id" "$unit" >/dev/null || die "cannot update the campaign"
+    status running "$(last_step)" ""
+    echo "$unit: moved onto $base, verify it again" ;;
 
   status)
     [ -f "$dir/status.json" ] || { echo "$unit: nothing reported yet"; exit 0; }
@@ -200,5 +244,8 @@ case "$cmd" in
     put "$dir/evidence/$head.json" <"$ev"
     status ready "$(last_step)" ""; echo "$unit: ${head:0:7} is finished" ;;
 
+  running-here) [ "$(jq -r '.state // empty' "$dir/status.json" 2>/dev/null)" != running ] || echo "$id/$unit" ;;
+  # a unit still "running" after its session's last word would look finished, or at work, to whoever reads it next
+  ended-here) [ "$(jq -r '.state // empty' "$dir/status.json" 2>/dev/null)" != running ] || status blocked "$(last_step)" "its session stopped without a result" ;;
   stopped-here) status blocked "$(last_step)" "refused twice: $command" "$command" "$rule" "$fix" ;;
 esac

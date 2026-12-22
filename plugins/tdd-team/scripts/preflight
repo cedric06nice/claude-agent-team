@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# preflight — before any unit of a campaign starts: try everything its units will need, and report every gap at once.
+#
+#   preflight [--quick]      --quick leaves out the project's own tests, lint and coverage
+#
+# Run it where the units will run: in a worktree the app made, in a session with the same settings. Only there does a
+# pass prove anything. Every check runs even after one fails. Each gap is "GAP <what>" and "  fix: <exact fix>"; a NOTE
+# is something it cannot test, or that cannot be automated. What it makes, it removes.
+# Exit 0 no gaps, 3 gaps, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+quick=0
+case "$#:${1:-}" in 0:) ;; 1:--quick) quick=1 ;; *) echo "usage: preflight [--quick]" >&2; exit 2 ;; esac
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+
+gaps=0 seen="|"
+gap() {   # gap WHAT FIX : once, however many checks run into it
+  case "$seen" in *"|$1|"*) return ;; esac
+  seen="$seen$1|"; gaps=$((gaps + 1)); printf 'GAP %s\n  fix: %s\n' "$1" "$2"
+}
+ok() { printf 'ok  %s\n' "$1"; }
+note() { printf 'NOTE %s\n' "$1"; }
+finish() {
+  if [ $gaps = 0 ]; then echo "PREFLIGHT: passed"; exit 0; fi
+  if [ $gaps = 1 ]; then echo "PREFLIGHT: 1 gap"; else echo "PREFLIGHT: $gaps gaps"; fi
+  exit 3
+}
+first() { head -n 1 <<<"$1" | cut -c1-200; }
+
+command -v jq >/dev/null 2>&1 || { gap "jq is not installed" "brew install jq (or your system's package manager)"; finish; }
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { gap "this is not a git repository" "start the campaign in the project's folder"; finish; }
+gitdir=$(git rev-parse --absolute-git-dir) common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+main=${common%/.git}
+cd "$root" || exit 3
+def=$(git symbolic-ref -q --short refs/remotes/origin/HEAD) || def=origin/main
+before=$(git status --porcelain 2>/dev/null)
+
+# --- where it runs ----------------------------------------------------------------------------------------------
+if [ "$gitdir" = "$common" ]; then
+  gap "this session works in the main checkout, and units work in worktrees" "start the campaign in a session of its own worktree (in the app: the folder's Worktree option)"
+else ok "a worktree of its own: $root"; fi
+if t=$(jq -r --arg a "$main" --arg b "$root" '[.projects[$a].hasTrustDialogAccepted, .projects[$b].hasTrustDialogAccepted] | any(. == true)' "$HOME/.claude.json" 2>/dev/null); then
+  if [ "$t" = true ]; then ok "folder trust"
+  else gap "the folder is not trusted yet: each session would stop at a trust prompt" "open a session in $main once and accept the trust prompt (only you can)"; fi
+else note "folder trust could not be read: if a unit's session stops at a trust prompt, accept it once"; fi
+
+# --- git and GitHub -----------------------------------------------------------------------------------------------
+if git fetch -q origin 2>/dev/null; then ok "git fetch"; else gap "git cannot fetch from origin" "run git fetch origin in a terminal and fix what it says (sign-in, network, or github.com missing from the sandbox's allowed hosts: /tdd-team:init)"; fi
+probe="tdd-preflight-$$" sign=""
+[ "$(git config --get commit.gpgsign)" != true ] || sign=-S
+if e=$(git commit-tree ${sign:+"$sign"} -p HEAD -m preflight 'HEAD^{tree}' 2>&1) && c=$e && e=$(git branch "$probe" "$c" 2>&1); then
+  ok "branch and commit"
+  git branch -q -D "$probe" >/dev/null 2>&1 || gap "a branch cannot be deleted" "delete it yourself: git branch -D $probe"
+else gap "a commit or a branch cannot be made: $(first "$e")" "run /tdd-team:init, which adds the missing sandbox entries (a signed commit also needs the signer's socket), then start a new session"; fi
+if (umask 077; : >"$root/.$probe") 2>/dev/null && rm "$root/.$probe" 2>/dev/null; then ok "files can be made and deleted"
+else gap "files in the worktree cannot be made and deleted" "check the folder's permissions, and that macOS lets the app into it (System Settings, Privacy & Security, Files and Folders)"; fi
+if mkdir -p "$common/tdd-team/campaigns" 2>/dev/null && : >"$common/tdd-team/$probe" 2>/dev/null && rm "$common/tdd-team/$probe"; then ok "the campaign's record can be written"
+else gap "the shared git folder $common cannot be written" "start the session at the top of the worktree, not in a folder below or above it"; fi
+if ! command -v gh >/dev/null 2>&1; then gap "gh is not installed" "brew install gh, then gh auth login"
+elif gh auth status >/dev/null 2>&1; then ok "gh is signed in"
+else gap "gh is not signed in, or cannot reach GitHub" "gh auth login"; fi
+
+# --- the project's settings ------------------------------------------------------------------------------------------
+free=$(df -Pk "$root" | awk 'NR == 2 { print int($4 / 1048576) }')
+if [ ! -f .claude/paths.json ]; then
+  gap "there is no .claude/paths.json" "run /tdd-team:init in the main checkout, then commit .claude/paths.json on ${def#origin/}"; finish
+fi
+if [ -n "$(git status --porcelain -- .claude/paths.json)" ] || ! git cat-file -e "$def:.claude/paths.json" 2>/dev/null; then
+  gap ".claude/paths.json is not committed on ${def#origin/}: a new worktree would not have it as it is here" "commit it and merge it into ${def#origin/}"
+fi
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "$here/words-lib.sh"
+settings_load "$root" || { gap "the settings cannot be used: $cfg_err" "correct that value"; finish; }
+while IFS= read -r l; do [ -z "$l" ] || gap "a setting has no value here: ${l%%: *}" "${l#*: }"; done <<<"$cfg_gaps"
+missing=$(cd "$main" && "$BASH" "$here/tdd-init" --check-sandbox 2>/dev/null </dev/null); rc=$?
+if [ $rc = 4 ]; then gap "the sandbox settings lack: $(first "$missing")" "run /tdd-team:init in the main checkout, then start a new session"
+elif [ $rc = 0 ]; then ok "sandbox settings"
+else note "the sandbox settings could not be compared (tdd-init --check-sandbox: $rc)"; fi
+
+swift=0; [ "$(jq -r '.stack // empty' <<<"$cfg_json")" != swift ] || swift=1
+specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}
+want=2; [ "$specs" = 0 ] || want=15
+if [ "${free:-0}" -ge $want ]; then ok "disk: $free GB free"; else gap "only ${free:-0} GB of disk is free" "free at least $want GB: each unit has its own build, and mutation testing copies the project"; fi
+
+# --- every program the commands start ---------------------------------------------------------------------------------
+runs() {   # runs KEY : its command as words in W, when its program is here; a missing one is a gap already. open=1 when a place is left to fill
+  local t; t=$(jq -r --arg k "$1" '.commands[$k] // empty | strings' <<<"$cfg_json"); open=0
+  [ -n "$t" ] && [[ $t != "{"* ]] || return 1
+  if [[ $t == *"{"*"}"* ]]; then open=1; t=$(sed 's/[{][^}]*[}]/x/g' <<<"$t"); fi
+  split "$t" && [ ${#W[@]} -gt 0 ] && PATH="$PATH:$(settings_path_extra)" type -P "${W[0]}" >/dev/null
+}
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  if ! split "$t"; then
+    case "$t" in *'{tool:'*) ;; *) [[ $t == *'{'* ]] && split "$(sed 's/[{][^}]*[}]/x/g' <<<"$t")" || { gap "not one plain command: $t" "write it in paths.json without pipes, && or \$(…)"; continue; } ;; esac
+  fi
+  [ ${#W[@]} -gt 0 ] && [[ ${W[0]} != "{"* ]] || continue
+  PATH="$PATH:$(settings_path_extra)" type -P "${W[0]}" >/dev/null || gap "${W[0]} is not installed, and a command in paths.json starts it" "install ${W[0]}, or set its full path under \"tools\" in .claude/paths.local.json"
+done < <(jq -r '[(.commands // {} | .. | strings), (.test_suites // {} | .[]? | if type == "object" then .command else . end | strings)] | unique[]' <<<"$cfg_json")
+
+# --- simulators ---------------------------------------------------------------------------------------------------------
+sims=1
+if [ "$specs" -gt 0 ]; then
+  d=$("$BASH" "$here/devices" doctor 2>&1)
+  case "$d" in
+    *"out of reach"*) sims=0; gap "the simulator service cannot be reached" "start the campaign with its skill, so the plugin's guard can reach the simulators (outside the sandbox: open Xcode once)" ;;
+    *)
+      while IFS= read -r l; do
+        case "$l" in
+          "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\"" ;;
+          "devices: "*" as "*) ;;
+          unrecorded:*) note "a simulator of an earlier run is left: ${l#unrecorded: }" ;;
+        esac
+      done <<<"$d" ;;
+  esac
+elif [ $swift = 1 ]; then note "paths.json has no \"devices\" list: units would share one simulator, so give each its own set by listing them"
+fi
+for f in muter.conf.yml muter.conf.json; do
+  [ -f "$f" ] || continue
+  n=$(sed -n 's/.*platform=iOS Simulator,\([^"]*\).*/\1/p' "$f" | head -1)
+  [ -z "$n" ] || note "$f names a simulator ($n): mutation runs use the unit's own instead"
+done
+
+# --- the project's own gates, once, as they are on the default branch -----------------------------------------------------
+if [ $quick = 0 ] && [ $sims = 1 ]; then
+  k=test; [ -z "$(jq -r '.commands.coverage // empty' <<<"$cfg_json")" ] || k=coverage
+  if runs "$k"; then
+    ran=1
+    if [ $swift = 1 ] && [ "$specs" -gt 0 ]; then o=$("$BASH" "$here/device-run" "$k" 2>&1); rc=$?
+    elif [ $swift = 1 ]; then rc=0 ran=0; note "$k was not run: xcodebuild leaves the sandbox only as a command of its own"
+    elif [ $open = 1 ]; then rc=0 ran=0; note "$k was not run: its command has a place to fill"
+    else o=$(PATH="$PATH:$(settings_path_extra)" "${W[@]}" 2>&1 </dev/null); rc=$?; fi
+    if [ $rc = 0 ]; then [ $ran = 0 ] || ok "$k ran"; else gap "$k fails before any unit has changed anything (exit $rc): $(grep -v '^[[:space:]]*$' <<<"$o" | tail -n 1 | cut -c1-200)" "make it pass on ${def#origin/} first"; fi
+    cov=$(jq -r '.coverage_file // empty' <<<"$cfg_json")
+    if [ -n "$cov" ] && [ $rc = 0 ] && [ $ran = 1 ]; then
+      if [ -r "$cov" ]; then ok "coverage can be read"; else gap "$k left no $cov" "correct \"coverage_file\" or the command in paths.json"; fi
+    fi
+    if [ $swift = 1 ] && [ "$specs" -gt 0 ] && [ $rc = 0 ]; then
+      b=$(find build -type d -name '*.xcresult' -prune 2>/dev/null | tail -n 1)
+      if [ -z "$b" ]; then gap "the test run left no result bundle under build/, where agents may read coverage" "add -derivedDataPath build/DerivedData to the test command in paths.json"
+      elif xcrun xccov view --report --only-targets "$b" >/dev/null 2>&1; then ok "coverage can be read"
+      else gap "coverage cannot be read from $b" "add -enableCodeCoverage YES to the test command in paths.json"; fi
+    fi
+  fi
+  for k in lint format_check; do
+    runs "$k" || continue
+    case "${W[0]}" in swiftlint|xcodebuild|xcrun) note "$k was not run: ${W[0]} leaves the sandbox only as a command of its own"; continue ;; esac
+    [ $open = 0 ] || { note "$k was not run: its command has a place to fill"; continue; }
+    if o=$(PATH="$PATH:$(settings_path_extra)" "${W[@]}" 2>&1 </dev/null); then ok "$k ran"
+    else gap "$k fails before any unit has changed anything: $(first "$o")" "make it pass on ${def#origin/} first"; fi
+  done
+  after=$(git status --porcelain 2>/dev/null)
+  [ "$after" = "$before" ] || gap "the project's commands leave files git does not ignore: $(comm -13 <(sort <<<"$before") <(sort <<<"$after") | cut -c4- | paste -sd ' ' - | cut -c1-200)" "add them to .gitignore (a unit counts as finished only with nothing uncommitted), then delete them here"
+fi
+if [ "$specs" -gt 0 ]; then
+  # the set device-run made for this branch
+  "$BASH" "$here/devices" delete >/dev/null 2>&1 || note "this session's own simulators may be left: devices doctor lists them"
+fi
+finish

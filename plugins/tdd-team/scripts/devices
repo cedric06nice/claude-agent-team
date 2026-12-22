@@ -24,6 +24,11 @@ usage() { echo "usage: devices clone|destinations|destination|delete [--unit U] 
 die() { echo "devices: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "$here/outside.sh"
+outside_join devices "$@"
 cmd=$1; shift
 unit="" base="" fix=0
 case "$cmd" in
@@ -42,8 +47,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 command -v jq >/dev/null 2>&1 || die "needs jq"
-self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
-here=$(cd "$(dirname "$self")" && pwd -P)
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
 common=$(git rev-parse --git-common-dir 2>/dev/null) || die "no git directory"
