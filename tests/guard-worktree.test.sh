@@ -47,7 +47,7 @@ hook() {   # hook ROLE TOOL ARG [CWD] → stdout and stderr of the guard; its ex
   jq -cn --arg a "tdd-team:$1" --arg t "$2" --arg k "$key" --arg v "$3" --arg d "${4:-$wt}" --arg s "$SID" --arg i "$AID" \
     --arg tr "$HOME/.claude/projects/p/$SID.jsonl" \
     '{session_id: $s, agent_id: $i, agent_type: $a, tool_name: $t, tool_input: {($k): $v}, cwd: $d, transcript_path: $tr}' \
-    | (cd "${4:-$wt}" 2>/dev/null; CLAUDE_PROJECT_DIR="${PD:-$main}" "$shell" "$T/guard.sh" 2>&1)
+    | (cd "${4:-$wt}" 2>/dev/null || :; CLAUDE_PROJECT_DIR="${PD:-$main}" "$shell" "$T/guard.sh" 2>&1)
 }
 n=0
 fresh() { n=$((n + 1)); AID="agent-$n" SID="sess-$n"; }   # a new agent in a new session: no refusal carries over

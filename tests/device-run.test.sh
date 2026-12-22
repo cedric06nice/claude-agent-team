@@ -133,8 +133,9 @@ done
 cfgset '.devices = ["iPhone 16", "iPhone 17"] | .campaign.max_simulators = 3 | .commands.test = "xcodebuild test {destinations} -sleep2"'
 jq '. + [{"unit": "feat/7-cart", "base": "iPhone 17", "name": "tdd-team feat-7-cart iPhone 17", "udid": "C0FFEE00-0000-0000-0000-000000000002"}]' "$proj/.git/tdd-team/devices.json" >"$tmp/m" && mv "$tmp/m" "$proj/.git/tdd-team/devices.json"
 jq '.devices[] += [{name: "tdd-team feat-7-cart iPhone 17", udid: "C0FFEE00-0000-0000-0000-000000000002", state: "Shutdown", isAvailable: true}]' "$SIM_JSON" >"$tmp/j" && mv "$tmp/j" "$SIM_JSON"
-run test >"$tmp/a.out" & sleep 1
-[ "$(ls "$TDD_DEVICE_SLOTS" | grep -c '^slot-')" = 2 ] && ok || ko "a run on two devices holds two slots: $(ls "$TDD_DEVICE_SLOTS")"
+key="test"; run "$key" >"$tmp/a.out" & sleep 1
+held=("$TDD_DEVICE_SLOTS"/slot-*)
+[ ${#held[@]} = 2 ] && ok || ko "a run on two devices holds two slots: $(ls "$TDD_DEVICE_SLOTS")"
 out=$(run --timeout 0 test); [ $? -eq 5 ] && ok || ko "2 + 2 is over 3: $out"
 wait
 has 'slots 1 2 of 3' "$(cat "$tmp/a.out")" 'names its slots'

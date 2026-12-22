@@ -79,7 +79,7 @@ bases() {   # the base device specs from paths.json, one per line
 # read once; when simctl does not answer (inside the sandbox it cannot), nothing may be concluded about what exists
 SIMS=""
 load_sims() {
-  SIMS=$(xcrun simctl list devices -j 2>/dev/null) && jq -e '.devices | type == "object"' <<<"$SIMS" >/dev/null 2>&1 \
+  { SIMS=$(xcrun simctl list devices -j 2>/dev/null) && jq -e '.devices | type == "object"' <<<"$SIMS" >/dev/null 2>&1; } \
     || die "xcrun simctl list failed: the simulator service is out of reach (inside the sandbox it always is)"
 }
 sims() { printf '%s\n' "$SIMS"; }

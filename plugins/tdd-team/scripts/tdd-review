@@ -42,7 +42,7 @@ ai_ref() {   # prints the first one it finds
   [ -n "$w" ] || w=$(printf '%s' "$1" | grep -Eo '(^|[^[:alnum:]])AI([^[:alnum:]]|$)' | head -n 1)
   [ -n "$w" ] && printf '%s' "$w" | sed 's/^[^[:alnum:]]*//; s/[^[:alnum:]]*$//'
 }
-gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+git rev-parse --absolute-git-dir >/dev/null 2>&1 || die "not inside a git repository"
 
 # load N : the open items of PR N → $items (JSON), $pr (JSON)
 load() {

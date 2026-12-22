@@ -111,7 +111,7 @@ gate 'bun test --coverage'; is passed "$(jq -r .checks.coverage.result "$ev")" '
 gate 'bun test test/a.test.ts'; is null "$(jq -r .checks.test "$ev")" 'part of a gate is not the gate'
 # a check that looked at no file proves nothing, whatever its exit code
 for x in '0 files formatted, 1 file skipped.' 'SwiftFormat completed in 0s.\n0/0 files require formatting.' 'Checked 0 files in 2ms. No fixes applied.' 'Done linting! Found 0 violations, 0 serious in 0 files.' 'Formatted no files in 0.01 seconds.'; do
-  gate 'biome check' PostToolUse "$(jq -n --arg x "$(printf "$x")" '{stdout: "", stderr: $x}')"; is empty "$(jq -r .checks.lint.result "$ev")" "no file checked: $x"
+  gate 'biome check' PostToolUse "$(jq -n --arg x "$(printf '%b' "$x")" '{stdout: "", stderr: $x}')"; is empty "$(jq -r .checks.lint.result "$ev")" "no file checked: $x"
 done
 out=$(ready); is 1 $? 'not ready on an empty check'; has 'lint checked no files' "$out" 'says so'
 for x in '0/13 files require formatting, 3 files skipped.' 'Checked 10 files in 2ms.' 'Found 0 violations, 0 serious in 13 files.' 'Formatted 10 files (0 changed)'; do

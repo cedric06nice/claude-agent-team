@@ -26,7 +26,10 @@ cat >"$tmp/bin/xcrun" <<'EOS'
 [ -z "$SIM_OUT" ] || { echo "CoreSimulatorService connection became invalid" >&2; exit 1; }
 echo '{"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [{"name": "iPhone 17", "udid": "A", "state": "Shutdown", "isAvailable": true, "deviceTypeIdentifier": "t"}]}}'
 EOS
-chmod +x "$tmp/bin/"*; export PATH="$tmp/bin:$PATH" GH_OUT="" SIM_OUT="" TDD_DEVICE_SLOTS="$tmp/slots"
+# neither Xcode nor free disk space may depend on the computer the tests run on
+printf '#!/bin/sh\necho "xcodebuild: error: no project here" >&2; exit 66\n' >"$tmp/bin/xcodebuild"
+printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "/dev/disk1 1 1 $((FREE_GB * 1048576)) 1%% /"\n' >"$tmp/bin/df"
+chmod +x "$tmp/bin/"*; export PATH="$tmp/bin:$PATH" GH_OUT="" SIM_OUT="" FREE_GB=100 TDD_DEVICE_SLOTS="$tmp/slots"
 
 main="$tmp/app"; git init -q --bare -b main "$tmp/origin.git"; git clone -q "$tmp/origin.git" "$main" 2>/dev/null
 mkdir -p "$main/.claude"; echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "bun test", "lint": "bun run lint"}}' >"$main/.claude/paths.json"
@@ -43,6 +46,7 @@ out=$(pf); is 3 $? 'no release yet: a gap'; has 'release tag' "$out" 'versions a
 git -C "$main" tag v1.0.0; refs=$(git -C "$main" for-each-ref)
 out=$(pf); is 0 $? "everything in order: $out"; has 'PREFLIGHT: passed' "$out" 'says so'
 is "$refs" "$(git -C "$main" for-each-ref)" 'no branch left'; is '' "$(git -C "$wt" status --porcelain)" 'no file left'
+out=$(FREE_GB=1 pf); is 3 $? "a full disk: $out"; has 'only 1 GB of disk is free' "$out" 'is a gap'
 out=$(CWD=$main pf); is 3 $? "not in the main checkout: $out"; has 'worktree' "$out" 'says where'
 
 # several gaps at once, each with a fix; none hides another
@@ -60,6 +64,7 @@ out=$(SIM_OUT=1 pf); has 'simulator service' "$out" 'the sandbox keeps the simul
 # a gate with places to fill is run or named, never passed over in silence
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPhone 17"], "commands": {"test": "xcodebuild test {destinations}", "lint": "true {files}"}}' >"$wt/.claude/paths.json"
 out=$(pf); grep -qE '^(ok|GAP|NOTE) +test ' <<<"$out" && ok || ko "says what became of the tests: $out"
+hasnt 'of disk is free' "$out" 'enough disk for simulators'; out=$(FREE_GB=13 pf); has 'only 13 GB of disk is free' "$out" 'they need more'
 grep -qE '^(ok|GAP|NOTE) +lint ' <<<"$out" && ok || ko "and of lint: $out"
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "xcodebuild test"}}' >"$wt/.claude/paths.json"
 out=$(pf); has 'test was not run' "$out" 'no device list: the tests are left out, and it says so'; hasnt 'test ran' "$out" 'and not that they ran'

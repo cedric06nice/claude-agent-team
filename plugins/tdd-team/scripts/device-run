@@ -97,7 +97,7 @@ esac
 recorded() { jq -r --arg u "$unit" '.[] | select(.unit == $u) | .udid' "$common/tdd-team/devices.json" 2>/dev/null; }
 if [ "$need" -gt 0 ] && [ "$specs" -gt 0 ] && [ -n "$unit" ] && [ "$gitdir" != "$common" ]; then
   # two runs of one unit must not both make its set
-  mkdir -p "$common/tdd-team" && lock_take "$common/tdd-team/set-${unit//\//-}.lock" 120 || die "another run is still making this unit's simulators"
+  { mkdir -p "$common/tdd-team" && lock_take "$common/tdd-team/set-${unit//\//-}.lock" 120; } || die "another run is still making this unit's simulators"
   made=$("$here/devices" clone 2>&1); rc=$?
   lock_drop "$common/tdd-team/set-${unit//\//-}.lock"
   [ $rc -eq 0 ] || die "this unit's simulators could not be made: $made"
@@ -176,7 +176,7 @@ trap release EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 take() {   # take $need slots at once, or none: taking them one by one could leave two runs waiting for each other
-  local d p used=0 others=0 u i got=() theirs=" $mine "
+  local d p used=0 others=0 u i got=() own=() theirs=" $mine "
   lock_take "$slots/.lock" 10 || return 1
   for d in "$slots"/slot-*; do
     [ -d "$d" ] || continue
@@ -186,10 +186,10 @@ take() {   # take $need slots at once, or none: taking them one by one could lea
   done
   for u in $(booted); do [[ $theirs == *" $u "* ]] || others=$((others + 1)); done
   if [ "$used" -gt 0 ] && [ $((used + others + need)) -gt "$max" ]; then lock_drop "$slots/.lock"; return 1; fi
-  i=1; set -- $mine
+  i=1; for u in $mine; do own[${#own[@]}]=$u; done
   while [ ${#got[@]} -lt "$need" ]; do
     if mkdir "$slots/slot-$i" 2>/dev/null; then
-      echo $$ >"$slots/slot-$i/pid"; echo "${1:-}" >"$slots/slot-$i/udid"; [ $# -eq 0 ] || shift
+      echo $$ >"$slots/slot-$i/pid"; echo "${own[${#got[@]}]:-}" >"$slots/slot-$i/udid"
       held[${#held[@]}]="$slots/slot-$i"; got[${#got[@]}]=$i
     fi
     i=$((i + 1))
@@ -247,7 +247,7 @@ if [ $muter = 1 ]; then
   lock_drop "$artifacts.lock"
   copies=("${left[@]}")
   if [ "$gitdir" != "$common" ]; then
-    mkdir "${r}_muter" && tar -C "$r" --exclude ./.git --exclude ./build --exclude ./.build --exclude ./DerivedData -cf - . | tar -C "${r}_muter" -xf - \
+    { mkdir "${r}_muter" && tar -C "$r" --exclude ./.git --exclude ./build --exclude ./.build --exclude ./DerivedData -cf - . | tar -C "${r}_muter" -xf -; } \
       || die "cannot copy the checkout to ${r}_muter"
     root="${r}_muter"
   fi

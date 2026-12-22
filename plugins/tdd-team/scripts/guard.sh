@@ -164,7 +164,7 @@ allow_own() {   # allow_own FILE : its folder made, and kept out of every commit
   [ -n "$gitdir" ] && [ ! -L "$own" ] && [ ! -L "$1" ] || deny "write through a symlink: $1"
   if ! in_git check-ignore -q .tdd-team/x; then
     local ex; ex="$(git_common "$root")/info/exclude"
-    mkdir -p "${ex%/*}" && printf '/.tdd-team/\n' >>"$ex" || deny "cannot write $ex"
+    { mkdir -p "${ex%/*}" && printf '/.tdd-team/\n' >>"$ex"; } || deny "cannot write $ex"
   fi
   mkdir -p "$own" || deny "cannot make $own"
   allow
@@ -842,7 +842,7 @@ case "${W[0]}" in
     esac
     [ "${#W[@]}" -eq 2 ] && [[ ${W[1]} != -* ]] || deny "only 'drop-file <path>', one file per call"
     f=${W[1]#"$root/"}
-    [[ $f != /* && /$f/ != */../* && /$f/ != */./* ]] && inside "${W[1]}" || deny "drop-file: the path must be inside this checkout: ${W[1]}"
+    { [[ $f != /* && /$f/ != */../* && /$f/ != */./* ]] && inside "${W[1]}"; } || deny "drop-file: the path must be inside this checkout: ${W[1]}"
     [[ $f == .claude/* || $f == .git/* || $f == .github/* || $f == CLAUDE.md ]] && deny "protected path: $f"
     [ -n "$cur" ] && [ "$cur" != "$def" ] || deny "drop-file works on the work branch only"
     [ ! -d "$root/$f" ] || deny "drop-file deletes one file, not a folder: $f"
@@ -920,7 +920,7 @@ case "${W[0]}" in
         [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run mutation needs the changed source files, one word each"
         for ((j = k + 1; j < ${#W[@]}; j++)); do
           f=${W[$j]}
-          [[ $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f" \
+          { [[ $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f"; } \
             || deny "device-run mutation takes source files of this project (paths.json → src), one word each: $f"
         done
         [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
@@ -962,7 +962,7 @@ case "${W[0]}" in
   preflight)
     [ "$role" = conductor ] || deny "only the conductor runs the preflight"
     [ "${#W[@]}" -eq 1 ] || { [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --quick ]; } || deny "only 'preflight' or 'preflight --quick'"
-    pf=test; [ -z "$(cfgcmd coverage)" ] || pf=coverage   # the calls preflight makes of the simulator scripts
+    pf="test"; [ -z "$(cfgcmd coverage)" ] || pf=coverage   # the calls preflight makes of the simulator scripts
     start_outside devices doctor; start_outside devices delete
     [ "${#W[@]}" -eq 2 ] || start_outside device-run "$pf"
     allow ;;

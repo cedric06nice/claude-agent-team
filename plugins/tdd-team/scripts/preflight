@@ -98,16 +98,17 @@ want=2; [ "$specs" = 0 ] || want=15
 if [ "${free:-0}" -ge $want ]; then ok "disk: $free GB free"; else gap "only ${free:-0} GB of disk is free" "free at least $want GB: each unit has its own build, and mutation testing copies the project"; fi
 
 # --- every program the commands start ---------------------------------------------------------------------------------
+filled() { printf '%s\n' "$1" | sed 's/[{][^}]*[}]/x/g'; }   # filled COMMAND : a word in each place left to fill
 runs() {   # runs KEY : its command as words in W, when its program is here; a missing one is a gap already. open=1 when a place is left to fill
   local t; t=$(jq -r --arg k "$1" '.commands[$k] // empty | strings' <<<"$cfg_json"); open=0
   [ -n "$t" ] && [[ $t != "{"* ]] || return 1
-  if [[ $t == *"{"*"}"* ]]; then open=1; t=$(sed 's/[{][^}]*[}]/x/g' <<<"$t"); fi
+  if [[ $t == *"{"*"}"* ]]; then open=1; t=$(filled "$t"); fi
   split "$t" && [ ${#W[@]} -gt 0 ] && PATH="$PATH:$(settings_path_extra)" type -P "${W[0]}" >/dev/null
 }
 while IFS= read -r t; do
   [ -n "$t" ] || continue
   if ! split "$t"; then
-    case "$t" in *'{tool:'*) ;; *) [[ $t == *'{'* ]] && split "$(sed 's/[{][^}]*[}]/x/g' <<<"$t")" || { gap "not one plain command: $t" "write it in paths.json without pipes, && or \$(…)"; continue; } ;; esac
+    case "$t" in *'{tool:'*) ;; *) { [[ $t == *'{'* ]] && split "$(filled "$t")"; } || { gap "not one plain command: $t" "write it in paths.json without pipes, && or \$(…)"; continue; } ;; esac
   fi
   [ ${#W[@]} -gt 0 ] && [[ ${W[0]} != "{"* ]] || continue
   PATH="$PATH:$(settings_path_extra)" type -P "${W[0]}" >/dev/null || gap "${W[0]} is not installed, and a command in paths.json starts it" "install ${W[0]}, or set its full path under \"tools\" in .claude/paths.local.json"
@@ -138,7 +139,7 @@ done
 
 # --- the project's own gates, once, as they are on the default branch -----------------------------------------------------
 if [ $quick = 0 ] && [ $sims = 1 ]; then
-  k=test; [ -z "$(jq -r '.commands.coverage // empty' <<<"$cfg_json")" ] || k=coverage
+  k="test"; [ -z "$(jq -r '.commands.coverage // empty' <<<"$cfg_json")" ] || k=coverage
   if runs "$k"; then
     ran=1
     if [ $swift = 1 ] && [ "$specs" -gt 0 ]; then o=$("$BASH" "$here/device-run" "$k" 2>&1); rc=$?

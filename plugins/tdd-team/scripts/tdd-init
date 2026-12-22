@@ -88,7 +88,7 @@ facts() {
   projs=$(xcodeprojs)
   case "$projs" in
     "") use="write this project's own name" ;;
-    *$'\n'*) use="write the right one of $(sed 's/$/.xcodeproj/' <<<"$projs" | paste -sd ',' - | sed 's/,/, /g')" ;;
+    *$'\n'*) use="write the right one of $(printf '%s\n' "$projs" | sed 's/$/.xcodeproj/' | paste -sd ',' - | sed 's/,/, /g')" ;;
     *) use="write $projs" ;;
   esac
   last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
@@ -96,7 +96,7 @@ facts() {
     [ -e MyApp ] || [ -e MyApp.xcodeproj ] || ! grep -qE '(^|[^A-Za-z0-9_])MyApp' "$cfg" \
       || printf '%s\t%s\n' "$cfg still has the template's name MyApp" "$use in its place, in every folder, scheme and file"
     while IFS= read -r f; do
-      case "$f" in ''|*[*?[{]*|MyApp*) continue ;; esac
+      case "$f" in ''|*'*'*|*'?'*|*'['*|*'{'*|MyApp*) continue ;; esac
       [ -e "$f" ] || printf '%s\t%s\n' "$cfg names the version file $f, which is not in this repository" "$(instead "$f" "$projs")"
     done < <(jq -r '(.version // []) | if type == "array" then .[] else . end | strings' "$cfg" 2>/dev/null)
   fi
@@ -182,7 +182,7 @@ sandbox_want() {
       done ;;
   esac
   # device-run's turns (simulators, the one mutation job) are shared by every session on this computer
-  d="~/Library/Caches/tdd-team"; [ "$(uname)" = Darwin ] || d="${XDG_CACHE_HOME:-~/.cache}/tdd-team"
+  d='~'/Library/Caches/tdd-team; [ "$(uname)" = Darwin ] || d="${XDG_CACHE_HOME:-~/.cache}/tdd-team"
   writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
   # GitHub Enterprise: gh talks to GH_HOST when it is set, so the sandbox lets that host through too
   case "${GH_HOST:-}" in

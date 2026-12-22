@@ -92,7 +92,7 @@ if [ "$before" = "$(snapshot "$tmp/old")" ] && [ "$hb" = "$(snapshot "$HOME")" ]
 if grep -qF 'xcodebuild' "$tmp/out"; then ko 'stale check: lists entries already there'; else ok; fi
 # on macOS init also wants the per-user temp and cache dirs, as getconf names them (none on Linux)
 # and the folder device-run's turns are kept in, everywhere
-turns="~/Library/Caches/tdd-team"; [ "$(uname)" = Darwin ] || turns="${XDG_CACHE_HOME:-~/.cache}/tdd-team"   # shellcheck disable=SC2088  # written as is in the settings
+turns='~'/Library/Caches/tdd-team; [ "$(uname)" = Darwin ] || turns="${XDG_CACHE_HOME:-~/.cache}/tdd-team"   # written as is in the settings
 darwin_dirs=$(jq -nc --arg d "$turns" '[$d]')
 for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
   d=$(getconf "$v" 2>/dev/null) || continue
