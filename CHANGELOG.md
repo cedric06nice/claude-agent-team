@@ -7,6 +7,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-team:** Forgive a misspelled plugin path
 - **tdd-team:** Let a unit pass a lint refusal
 
 ## [3.1.0] - 2026-12-23
