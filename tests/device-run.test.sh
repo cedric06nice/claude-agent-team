@@ -137,10 +137,11 @@ for bad in 'xcodebuild test; touch pwned' 'xcodebuild test $(touch pwned)' 'xcod
 done
 
 # --- the limit counts simulators, not runs ----------------------------------------------------------------
-cfgset '.devices = ["iPhone 16", "iPhone 17"] | .campaign.max_simulators = 3 | .commands.test = "xcodebuild test {destinations} -sleep2"'
+cfgset '.devices = ["iPhone 16", "iPhone 17"] | .campaign.max_simulators = 3 | .commands.test = "xcodebuild test {destinations} -sleep6"'
 jq '. + [{"unit": "feat/7-cart", "base": "iPhone 17", "name": "tdd-team feat-7-cart iPhone 17", "udid": "C0FFEE00-0000-0000-0000-000000000002"}]' "$proj/.git/tdd-team/devices.json" >"$tmp/m" && mv "$tmp/m" "$proj/.git/tdd-team/devices.json"
 jq '.devices[] += [{name: "tdd-team feat-7-cart iPhone 17", udid: "C0FFEE00-0000-0000-0000-000000000002", state: "Shutdown", isAvailable: true}]' "$SIM_JSON" >"$tmp/j" && mv "$tmp/j" "$SIM_JSON"
-key="test"; run "$key" >"$tmp/a.out" & sleep 1
+key="test"; run "$key" >"$tmp/a.out" &
+for _ in $(seq 1 100); do [ -s "$TDD_DEVICE_SLOTS/slot-2/pid" ] && break; sleep 0.2; done   # a busy computer needs more than a second
 held=("$TDD_DEVICE_SLOTS"/slot-*)
 [ ${#held[@]} = 2 ] && ok || ko "a run on two devices holds two slots: $(ls "$TDD_DEVICE_SLOTS")"
 out=$(run --timeout 0 test); [ $? -eq 5 ] && ok || ko "2 + 2 is over 3: $out"
