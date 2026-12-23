@@ -197,5 +197,18 @@ for a in 'mutation' 'mutation ../x.swift' 'mutation -x' 'mutation /etc/hosts' 'm
   eval "set -- $a"; out=$(mut "$@"); [ $? -eq 2 ] && ok || ko "usage: $a ($out)"
 done
 
+
+# the score is the verifier's to judge: a run that gave one, or found nothing to change, ends with 0 whatever the tool says
+p2="$tmp/ts"; git init -q -b main "$p2"; mkdir -p "$p2/.claude" "$p2/src"; echo 1 >"$p2/src/a.ts"
+echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"mutation": "mutool run"}}' >"$p2/.claude/paths.json"
+printf '#!/bin/sh\necho "$MU_OUT"; exit "$MU_EXIT"\n' >"$tmp/bin/mutool"; chmod +x "$tmp/bin/mutool"
+mu() { (cd "$p2" && MU_OUT=$1 MU_EXIT=$2 "$shell" "$dr" mutation src/a.ts 2>&1); }
+for x in 'ERROR Final mutation score 40.00 under breaking threshold 80, setting exit code to 1 (failure).' 'Success: false, Quality rating: E' 'Mutation Score of Test Suite: 12%' "Muter wasn't able to discover any code it could mutation test."; do
+  out=$(mu "$x" 255); [ $? -eq 0 ] && ok || ko "it ran: $out"; has "$x" "$out" 'and its output is shown'
+done
+out=$(mu 'There were failed tests in the initial test run.' 1); [ $? -eq 1 ] && ok || ko "it never began: $out"
+out=$(mu 'all killed' 0); [ $? -eq 0 ] && ok || ko "a plain pass: $out"
+mv "$tmp/bin/mutool" "$tmp/bin/gone"; out=$(mu x 0); [ $? -eq 127 ] && ok || ko "the tool is missing: $out"; has 'not found' "$out" 'says so'
+
 echo "device-run tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

@@ -20,7 +20,8 @@
 # States: running, waiting (for an answer, or for another unit to merge), blocked (with a reason), ready (checked, never set by hand).
 # Finished means: commits beyond the default branch, nothing uncommitted, no open question, and a pass recorded
 # for that exact commit by the hooks (evidence.sh) for coverage or test, every suite, lint, format_check, and
-# diff-coverage where the project has a report for it.
+# diff-coverage where the project has a report for it. With commands.mutation, also a mutation run that covered every
+# changed source file (mutation-files): that it ran, never its score.
 # Exit 0 done, 1 refused or error, 2 usage, 4 no answer yet. Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2015,SC2016  # "check && check || usage" chains (usage exits); jq $names via --arg
 set -u
@@ -248,6 +249,17 @@ case "$cmd" in
       (((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects) | keys[] | "test_suites:" + .),
       (if .commands.lint then "lint" else empty end), (if .commands.format_check then "format_check" else empty end),
       (if .coverage_file or .stack == "swift" then "diff_coverage" else empty end)' <<<"$cfg_json")
+    if [ -n "$(jq -r '.commands.mutation // empty | strings' <<<"$cfg_json")" ]; then
+      if ! todo=$("$BASH" "$here/mutation-files" 2>&1 >/dev/null); then no "the files for mutation testing cannot be listed (${todo#mutation-files: })"
+      else
+        todo=$("$BASH" "$here/mutation-files" 2>/dev/null | jq -Rr --slurpfile e "$ev" '[., inputs] - ($e[0].checks.mutation.files // [])
+          | if length > 5 then .[:5] + ["\(length - 5) more"] else . end | join(", ")')
+        r=$(jq -r '.checks.mutation | select(.result == "failed") | .reason // "it gave no reason"' "$ev")
+        if [ -z "$todo" ]; then :
+        elif [ -z "$r" ]; then no "mutation testing was not run on $todo"
+        else no "mutation testing did not run on $todo ($r): make commands.mutation work here and verify again, or take it out of .claude/paths.json on ${base#origin/}"; fi
+      fi
+    fi
     if [ ${#why[@]} -gt 0 ]; then
       list=$(printf '; %s' "${why[@]}"); list=${list#; }
       status blocked "$(last_step)" "not finished: $list"

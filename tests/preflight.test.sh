@@ -74,6 +74,11 @@ echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPho
 sed -i.bak 's/"lint": /"mutation": "muter run --files-to-mutate", "lint": /' "$wt/.claude/paths.json"; rm "$wt/.claude/paths.json.bak"
 has 'muter.conf.yml' "$(pf)" 'mutation testing without its configuration'
 printf 'arguments:\n- platform=iOS Simulator,name=iPhone 5\n' >"$wt/muter.conf.yml"
+# dart run finds only what pubspec.yaml lists: every unit would end blocked on its mutation run
+cp "$wt/.claude/paths.json" "$tmp/swift.json"; echo '{"stack": "flutter", "src": ["lib/*"], "test": ["test/*"], "commands": {"test": "true", "mutation": "dart run mutation_test"}}' >"$wt/.claude/paths.json"
+echo 'name: x' >"$wt/pubspec.yaml"; has 'dart pub add dev:mutation_test' "$(pf)" 'the mutation tool is not in pubspec.yaml'
+printf 'dev_dependencies:\n  mutation_test: ^1.0.0\n' >"$wt/pubspec.yaml"; hasnt 'dev:mutation_test' "$(pf)" 'it is'
+rm "$wt/pubspec.yaml"; cp "$tmp/swift.json" "$wt/.claude/paths.json"
 echo '{}' >"$HOME/.claude.json"
 out=$(GH_OUT=1 pf); is 3 $? 'gaps: exit 3'
 for g in 'gh ' 'iPhone 99' 'nosuchtool' 'alsomissing' 'trust' 'not committed'; do has "$g" "$out" "lists: $g"; done

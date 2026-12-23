@@ -372,7 +372,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit) return 0 ;;
   esac
   return 1
 }
@@ -522,7 +522,7 @@ unit_here() {   # unit_here CAMPAIGN UNIT : that unit works on the branch checke
 
 # gate_start : the verifier starts a gate as paths.json spells it, whole. evidence.sh records how it ends.
 gate_start() {
-  local k i=1 id key="" keys=() mine=("${W[@]}") dir="$gitdir/tdd-team/gates"
+  local k i=1 id key="" keys=() files=() mine=("${W[@]}") dir="$gitdir/tdd-team/gates"
   id=$(jq -r '.tool_use_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
   [ -n "$id" ] && [ -n "$gitdir" ] || return 0
   case "${W[0]}" in
@@ -531,17 +531,24 @@ gate_start() {
       [ "${W[1]:-}" != --timeout ] || i=3
       key=${W[$i]:-}
       case "$key" in test|coverage) keys=("$key") ;; suite:*) keys=("test_suites:${key#suite:}") ;; esac
-      [ ${#W[@]} -eq $((i + 1)) ] || keys=() ;;
+      [ ${#W[@]} -eq $((i + 1)) ] || keys=()
+      if [ "$key" = mutation ] && [ ${#W[@]} -gt $((i + 1)) ]; then keys=(mutation) files=("${W[@]:$((i + 1))}"); fi ;;
     *)
       while IFS= read -r k; do
         [ -n "$k" ] && split "$(cfgcmd "$k")" && [ ${#W[@]} -gt 0 ] && [ "$(printf '%s\n' "${W[@]}")" = "$(printf '%s\n' "${mine[@]}")" ] && keys[${#keys[@]}]=$k
         W=("${mine[@]}")
-      done < <(printf 'test\ncoverage\nlint\nformat_check\n'; suite_names | sed 's/^/test_suites:/') ;;
+      done < <(printf 'test\ncoverage\nlint\nformat_check\n'; suite_names | sed 's/^/test_suites:/')
+      # muter without device-run: its files are one word, joined with commas
+      if is_cmd mutation && split "$(cfgcmd mutation)" && [ ${#mine[@]} -eq $((${#W[@]} + 1)) ]; then
+        keys[${#keys[@]}]=mutation; IFS=, read -ra files <<<"${mine[${#mine[@]}-1]}"
+      fi
+      W=("${mine[@]}") ;;
   esac
   [ ${#keys[@]} -gt 0 ] || return 0
   mkdir -p "$dir" && find "$dir" -name '*.json' -mtime +1 -delete
   printf '%s\n' "${keys[@]}" | jq -R . | jq -s --arg c "$(in_git rev-parse HEAD)" --arg cmd "$c" \
-    --argjson clean "$([ -z "$(in_git status --porcelain)" ] && echo true || echo false)" '{commit: $c, clean: $clean, command: $cmd, gates: .}' >"$dir/$id.json"
+    --argjson clean "$([ -z "$(in_git status --porcelain)" ] && echo true || echo false)" '{commit: $c, clean: $clean, command: $cmd, gates: .} + (if $ARGS.positional == [] then {} else {files: $ARGS.positional} end)' \
+    --args ${files[@]+"${files[@]}"} >"$dir/$id.json"
 }
 
 # optional extra test suites: paths.json → commands.test_suites (and top-level test_suites, which wins on a
@@ -974,6 +981,10 @@ case "${W[0]}" in
       --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || derived_bundle "${W[$((k + 1))]}" || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
       *) deny "diff-coverage: --lcov <file> or --xcresult <bundle>" ;;
     esac ;;
+  mutation-files)
+    [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
+    [ "${#W[@]}" -eq 1 ] && allow
+    deny "only 'mutation-files'" ;;
   wait-result)
     case "$role" in verifier|simulator-runner) ;; *) deny "$role does not wait for results" ;; esac
     [ "${#W[@]}" -eq 3 ] || deny "only 'wait-result <path> <timeout-min>'"

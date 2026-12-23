@@ -23,6 +23,8 @@
 #
 # mutation: one job at a time on this computer. muter's configuration is copied with this unit's simulator in
 # place of the one it names, and the project copy and logs muter makes beside the checkout are removed when it ends.
+# Its exit code says whether the run happened, never how good the score is: 0 also when the tool gave a score under its
+# own limit or found nothing to change in the files, else the tool's own code.
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); the command runs as long as it needs.
 # Exit: the command's own, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
@@ -81,6 +83,8 @@ why=$(settings_free_command "$tpl") && die "$why"
 . "$here/lock-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "$here/words-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "$here/root-lib.sh"
 gitdir=$(git rev-parse --absolute-git-dir) || die "no git directory"
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 unit=$(git symbolic-ref -q --short HEAD) || unit=""
@@ -152,7 +156,7 @@ fi
 mkdir -p "$slots" || die "cannot write $slots"
 poll=${TDD_DEVICE_POLL:-15}; [[ $poll =~ ^[1-9][0-9]*$ ]] || poll=15
 
-held=() mutlock="" copies=() mine="" was_booted=""
+held=() mutlock="" mutlog="" copies=() mine="" was_booted=""
 booted() { xcrun simctl list devices booted -j 2>/dev/null | jq -r '.devices[][] | select(.state == "Booted") | .udid' 2>/dev/null; }
 drop_copy() {   # the copies and the logs of a mutation run, and their records
   local c
@@ -171,6 +175,7 @@ release() {
   for d in ${held[@]+"${held[@]}"}; do rm -rf "$d"; done
   drop_copy
   [ -z "$mutlock" ] || lock_drop "$mutlock"
+  [ -z "$mutlog" ] || rm -f "$mutlog"
 }
 trap release EXIT
 trap 'exit 130' INT
@@ -255,4 +260,8 @@ fi
 
 case "$slot" in "") echo "device-run: ${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
 cd "$root" || die "cannot enter $root"
-"${W[@]}"
+if [ "$key" != mutation ]; then "${W[@]}"; exit; fi
+mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
+"${W[@]}" 2>&1 | tee "$mutlog"; rc=${PIPESTATUS[0]}
+[ "$rc" = 0 ] || ! mutation_ran <"$mutlog" || rc=0
+exit "$rc"

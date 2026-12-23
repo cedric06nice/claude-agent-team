@@ -31,6 +31,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tidy` | refactorer; verifier and committer (`check`) | only with `"boy_scout": true`: lists the files a small clean-up may change, checks its limits, puts the files back when it is dropped | git remote (`start`: is the branch pushed?) | `<git dir>/tdd-team/tidy.json`; `drop` restores the listed files and keeps what it undid in `tidy-dropped.patch` beside it |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
+| `mutation-files` | verifier (Full verify), `unit` | lists the changed source files mutation testing covers (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
 | `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `destination`, `udid`, `doctor`) | one set of simulators per branch (`xcrun simctl create`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
@@ -114,9 +115,11 @@ In `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, one JSON file each, alway
 | `questions/q1.json` | the unit | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
 | `answers/q1.json` | the session you reply in | `words` (exactly yours, they win over `choice`), `choice`, `source` (a link), `question_sha256`; written once, never replaced |
 | `approval.json` | the session you reply in | `commit`, `found`, `words`, `source`, `approved_at`; void once the unit goes back to work |
-| `evidence/<commit>.json` | copied by `campaign ready` | each gate's result, command and time |
+| `evidence/<commit>.json` | copied by `campaign ready` | each gate's result, command and time; for mutation testing also the files covered and why a run failed, never the score |
 
 **Finished is checked.** `campaign ready` accepts a commit only when it exists beyond the default branch, everything is committed, no question is open, and coverage (or `test`), every suite, lint, `format_check` and diff coverage passed on that exact commit. The passes come from a hook that watches the verifier's commands, not from what an agent says. Overall coverage and the mutation score are read by the verifier and shown to you; the hook does not judge them.
+
+**Mutation testing has to have run.** When `commands.mutation` is set and the branch changed source files, a recorded run on that commit must cover each of them. Any score will do (`mutation_min` stays the verifier's gate), and so does a run that found nothing to change in the files. When the tool is missing or could not start, the unit is `blocked` with the tool's own error and the two ways on: make the command work and verify the same commit again, or take `mutation` out of `paths.json` on the default branch. `preflight` reports a missing tool before the campaign starts where it can tell. Without `commands.mutation`, or when only tests, docs or resources changed, nothing is asked.
 
 **Answers and approvals are yours.** The guard refuses both from any agent, and compares the words with what you wrote in that session after the question was asked or the commit was finished. A message another session passed on, a tool's output or a summary of the conversation does not count. A session that took a unit with `unit start` writes no code itself and runs only the reporting commands; another session you open in that worktree is not limited.
 
