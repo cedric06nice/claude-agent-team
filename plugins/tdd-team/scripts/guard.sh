@@ -192,6 +192,13 @@ allow_own() {   # allow_own FILE : its folder made, and kept out of every commit
   allow
 }
 
+# The optional clean-up step ("boy_scout" in paths.json): open from tidy start until HEAD moves or tidy drop. Its
+# refusals are slips (NO_STOP): an optional step does not end an agent or block a campaign unit.
+tidy_open() {
+  [ -n "$gitdir" ] && [ -f "$gitdir/tdd-team/tidy.json" ] \
+    && [ "$(jq -r '.head // empty' "$gitdir/tdd-team/tidy.json" 2>/dev/null)" = "$(in_git rev-parse HEAD)" ]
+}
+
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
   fp=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input")
@@ -257,7 +264,11 @@ if [ "$tool" != Bash ]; then
       matches "$rel" test || deny "test-writer writes test files only (paths.json → test): $rel" ;;
     implementer|refactorer)
       matches "$rel" test && deny "tests belong to test-writer: $rel"
-      matches "$rel" src deps || deny "$role writes source files only (paths.json → src, deps): $rel" ;;
+      matches "$rel" src deps || deny "$role writes source files only (paths.json → src, deps): $rel"
+      if [ "$role" = refactorer ] && tidy_open && ! jq -e --arg f "$rel" '.files | index([$f])' "$gitdir/tdd-team/tidy.json" >/dev/null 2>&1; then
+        NO_STOP=1
+        deny "a clean-up may change only $(jq -r '.files | join(", ")' "$gitdir/tdd-team/tidy.json" 2>/dev/null): leave $rel as a found item (\"$run_dir/tidy\" drop ends the clean-up)"
+      fi ;;
     doc-writer)
       matches "$rel" docs || deny "doc-writer writes docs only (paths.json → docs): $rel" ;;
     version-manager)
@@ -361,7 +372,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|unit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit) return 0 ;;
   esac
   return 1
 }
@@ -645,6 +656,7 @@ is_exact() {
 # --- commit messages -------------------------------------------------------------
 # One line: <emoji> <type>[(scope)][!]: <summary> (coverage: XX.XX%), at most 72 characters.
 MSG_RE='^[^ ]+ [a-z]+(\([^)]*\))?!?: .+ \(coverage: [0-9]{1,3}\.[0-9]{2}%\)$'
+TIDY_RE='^[^ ]+ refactor(\([^)]*\))?: tidy [^ ]'
 commit_msg() {   # commit_msg : MSG = the -m/--message value of git commit; more than one -m is a body
   local k=2 a n=0
   MSG=""
@@ -936,6 +948,11 @@ case "${W[0]}" in
     # shellcheck disable=SC2086  # one or two plain words
     matches "$f" $kinds || deny "$role may delete only files it may write (paths.json → ${kinds// /, }): $f"
     allow ;;
+  tidy)   # the optional clean-up step; the script holds its limits
+    [ "${#W[@]}" -eq 2 ] || deny "only 'tidy start', 'tidy check' or 'tidy drop'"
+    NO_STOP=1
+    case "$role:${W[1]}" in refactorer:start|refactorer:check|refactorer:drop|verifier:check|committer:check) allow ;; esac
+    deny "$role may not run 'tidy ${W[1]}': the refactorer opens and drops a clean-up" ;;
   settings)   # read-only: the final commands and values on this computer
     [ "${#W[@]}" -eq 2 ] || deny "only 'settings show', 'settings json' or 'settings check'"
     case "${W[1]}" in show|json|check) allow ;; *) deny "only 'settings show', 'settings json' or 'settings check'" ;; esac ;;
@@ -1399,6 +1416,13 @@ case "$role" in
             pushed && deny "branch $cur is already pushed: never rewrite it"
             subj=$(in_git log -1 --format=%s || true)
             [[ $subj == 🔖* ]] && deny "HEAD is a 🔖 release commit: merge-guard drops it before an amend"
+          fi
+          if tidy_open && [ -n "$(in_git status --porcelain)" ]; then   # a clean-up is one commit of its own
+            NO_STOP=1
+            ! has --amend || deny "a clean-up is open: it gets a commit of its own, never an amend"
+            [[ ${MSG:-} =~ $TIDY_RE ]] || deny "a clean-up is open: its commit reads '♻️ refactor[(scope)]: tidy <what> (coverage: XX.XX%)', not: ${MSG:-no message}"
+            why=$(cd "$root" && "$BASH" "$run_dir/tidy" check 2>&1) || deny "${why#tidy: }"
+            has -a -am --all || in_git diff --quiet || deny "stage the whole clean-up: it is one commit"
           fi
           allow ;;
       esac

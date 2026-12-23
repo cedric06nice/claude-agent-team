@@ -28,6 +28,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
 | `settings` | you, every agent with Bash | prints the project's settings with their final values on this computer, and lists the ones it cannot resolve (read-only) | none | nothing |
 | `drop-file` | test-writer, implementer, refactorer | deletes one file the agent replaced, only when git can bring it back or an agent created it here | none | deletes that file |
+| `tidy` | refactorer; verifier and committer (`check`) | only with `"boy_scout": true`: lists the files a small clean-up may change, checks its limits, puts the files back when it is dropped | git remote (`start`: is the branch pushed?) | `<git dir>/tdd-team/tidy.json`; `drop` restores the listed files and keeps what it undid in `tidy-dropped.patch` beside it |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
@@ -56,6 +57,10 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 ```
 
 `"$TDD/scripts/settings" show` prints every final value and where it came from; `settings check` lists everything that does not resolve here, with its fix. A free shell command such as `$(which bun)` is refused on purpose: the guard must know the exact command before an agent runs it, and a repository you cloned could hide anything in one.
+
+## Small clean-ups (`boy_scout`)
+
+Off by default. With `"boy_scout": true` in `.claude/paths.json`, a run may also tidy a few older names, dead code and comments, only in files its branch already changed and that tests cover, at most 40 changed lines, without changing behaviour, in one commit of its own that you can revert alone. Everything else it notices stays a found item. What it does, what it never touches and what you will see in your pull request: [Small clean-ups in the repository README](../../README.md#small-clean-ups-the-boy-scout-rule).
 
 ## Targeted tests
 

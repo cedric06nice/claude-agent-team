@@ -13,7 +13,7 @@ Run scripts as `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>" …`, the path in quotes,
 It prints the issues to work and the files the plan expects. `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" status C U` shows earlier questions and answers: with a status from before, go on as in **Resume** of the orchestrator's page.
 
 ## Work it
-Steps 1 to 10 of the pipeline, without asking for anything between them. `branch-preparer` only checks the branch (`RESUME CHECK` with the branch and HEAD). Related found items are not folded in.
+Steps 1 to 10 of the pipeline, without asking for anything between them. `branch-preparer` only checks the branch (`RESUME CHECK` with the branch and HEAD). Related found items are not folded in. Step 9b (clean-ups) runs as on any branch, only where `paths.json` turns it on, and never in a security unit.
 At the start of each step: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" set C U running --step "<step>"`.
 
 - **A question** (it changes behaviour and the issue does not settle it, or a loop limit with a real choice): `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" ask C U --kind behaviour|scope|limit --question "…" --why "…" --option key="…" --option key="…" --recommended key`. Show the question whole in your last message and end the turn. Told that it is answered: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" answered C U <qid>`; the words win over the chosen option. When the person answers here instead, record it first: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" answer C U <qid> --words "<their exact words>" --source "<link to their message, or this session>"`.

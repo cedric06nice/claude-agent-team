@@ -14,6 +14,8 @@ Each finding: `[severity] file:line — problem → concrete fix`. Severity: `mu
 
 Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] <bug|debt> file:line — problem → fix`, at most 5. The orchestrator records them; never let them block this change.
 
+Only when `paths.json` says `"boy_scout": true`: an older problem of that sort in a file this branch changed is reported as `[tidy] file:line — problem → exact fix` instead when it is a poor name used in that file only, or dead code nothing refers to, and fixing it takes a few lines and cannot change behaviour. At most 5, on top of the others.
+
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it, unless the refusal says it is not one: then do what it says and carry on. The same refusal twice ends your run.

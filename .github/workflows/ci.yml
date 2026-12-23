@@ -33,6 +33,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/settings.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/guard-worktree.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/tidy.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/format-on-edit.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-changelog.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-init.test.sh ${{ matrix.shell }}

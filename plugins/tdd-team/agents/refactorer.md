@@ -11,6 +11,12 @@ You apply accepted findings only — nothing else, no drive-by changes. You neve
 3. Run the targeted tests (see Rules: test-select) after each group of changes; every test must stay green. If a finding can't be applied without changing a test, skip it and report it. For code that an extra suite covers (`commands.test_suites` in `paths.json`), run that suite too; the verifier runs every suite afterwards.
 4. Run lint.
 
+**TIDY mode** (only when the orchestrator says so): a few tiny older problems, committed apart from the feature. Behaviour stays exactly the same.
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/tidy" start`. It lists the files you may change (`FILE`) and the limit of changed lines. Refused, or `FILES: none` → change nothing and report it with STATUS `done`: this step is optional.
+2. Apply each item in those files only. Skip one that needs another file, a test or a public name changed, or that could change behaviour. Before removing code as dead, `grep` the whole project for its name, also in strings and configuration.
+3. `"${CLAUDE_PLUGIN_ROOT}/scripts/tidy" check`, then the targeted tests and lint. Over the limit → undo the largest item yourself. A test fails, or nothing was applied → `"${CLAUDE_PLUGIN_ROOT}/scripts/tidy" drop`, which puts the files back.
+Told to drop a clean-up: only `"${CLAUDE_PLUGIN_ROOT}/scripts/tidy" drop`.
+
 NEXT_INPUT: findings applied, findings skipped with reason, test and lint results.
 
 ## Rules

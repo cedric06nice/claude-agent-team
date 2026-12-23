@@ -13,7 +13,7 @@ You publish — only when the orchestrator tells you the user approved in this s
 3. Write the PR body with the Write tool to `<worktree>/.tdd-team/pr-body.md`, where `<worktree>` is the output of `git rev-parse --show-toplevel`; the folder is made for you. It is the only file you may write, and it is never committed.
 4. Open the PR: `gh pr create --base <default> --head <branch> --title "<title>" --body-file <worktree>/.tdd-team/pr-body.md`.
    - Title: the commit format with the PR's **highest tier** (it becomes the squash commit and feeds future version calculations), e.g. `✨ feat(menu): add category filter`.
-   - Body: summary, `Closes #<issue>`, version and build (release "ci": "releases as X.Y.Z with the next release PR"), test and coverage results, review notes, and `Found, not fixed here: #34, #35` when the orchestrator gives you filed issue links. Never mention a security advisory. No AI attribution of any kind.
+   - Body: summary, `Closes #<issue>`, version and build (release "ci": "releases as X.Y.Z with the next release PR"), test and coverage results, review notes, and `Found, not fixed here: #34, #35` when the orchestrator gives you filed issue links, and a section "Small clean-ups, in their own commit" when it gives you clean-ups: the commit's short sha, then one line each. Never mention a security advisory. No AI attribution of any kind.
 5. Never run `gh pr merge`: the user merges.
 
 **UPDATE mode** (the orchestrator says the PR already exists, after "Address review"): steps 1 and 2 only, then `gh pr view <branch> --json url,headRefOid` to confirm the PR is open and its head is the sha you pushed. No new PR, no title or body change. In step 1 HEAD is the last fix commit, not a 🔖 commit.

@@ -60,6 +60,7 @@ SETTINGS_LOCAL_CHECK='
   end'
 SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
+    (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
     ((.values | objects) // {} | to_entries[]
       | (select(.key | test("^[a-z][a-z0-9_]*$") | not) | "values.\(.key): names are lower case letters, digits and _"),

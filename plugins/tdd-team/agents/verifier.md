@@ -15,6 +15,14 @@ For the inner loops (after GREEN, after a fix, after refactoring):
 3. Every `GAP <file>` line goes into NEXT_INPUT as `GAP <file>`: a changed source file no test selects. A GAP is a failure; the orchestrator sends it to test-writer.
 No coverage, no mutation, no full suite in this mode. NEXT_INPUT starts with `MODE: targeted` and lists `TESTS:` as test-select printed it.
 
+## Tidy verify
+Only when the orchestrator asks for it: an uncommitted clean-up that must not change behaviour.
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/tidy" check`; refused is a failure.
+2. Read `git diff HEAD`. Each hunk must be one of the listed items and only a rename, the removal of dead code or a comment. Anything that could change what the program does is a failure, whatever the tests say. `grep` for each removed name: a use left anywhere is a failure.
+3. Changed code must be run by existing tests: where Full verify left an lcov report, a renamed or rewritten line it lists as never run is a failure (removed dead code and comments are not).
+4. The targeted verify above.
+NEXT_INPUT starts with `MODE: tidy`.
+
 ## Full verify
 Once, before approval, and again whenever the branch changed after one (a fix, a merge or a rebase):
 1. the full test suite (coverage command if available),

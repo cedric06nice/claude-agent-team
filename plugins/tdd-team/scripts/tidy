@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# tidy — the limits of the optional clean-up step ("boy_scout": true in .claude/paths.json; off by default).
+#
+#   tidy start    open the step: print the files that may be tidied, and record them for the guard
+#   tidy check    is what changed since then within the limits? The guard runs this before the commit
+#   tidy drop     close the step and put those files back; what was undone stays in tidy-dropped.patch
+#
+# A file may be tidied when this branch already changed it (a stacked campaign unit: when the unit itself did), it
+# existed before, it is source and not a test, version or release-notes file, and a test maps to it (test-select).
+# The step changes at most 40 lines, added and removed together, and adds or deletes no file.
+# Never on the default branch, on a pushed branch, on a security unit or over uncommitted work.
+# What no script can judge, that behaviour stays the same, is the verifier's and the person's to check.
+#
+# The record is <git dir>/tdd-team/tidy.json: {head, files}. It holds only while HEAD is that commit, so the commit
+# that ends the step also closes it.
+# Exit 0 done, 1 refused or over a limit, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C GIT_LITERAL_PATHSPECS=1
+
+max_lines=40
+die() { echo "tidy: $*" >&2; exit 1; }
+[ $# -eq 1 ] || { echo "usage: tidy start | check | drop" >&2; exit 2; }
+case "$1" in start|check|drop) ;; *) echo "usage: tidy start | check | drop" >&2; exit 2 ;; esac
+command -v jq >/dev/null 2>&1 || die "needs jq"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+cd "$root" || die "cannot enter $root"
+own="$(git rev-parse --absolute-git-dir)/tdd-team"
+record="$own/tidy.json"
+head=$(git rev-parse -q --verify HEAD) || die "no commit yet"
+is_open() { [ "$(jq -r '.head // empty' "$record" 2>/dev/null)" = "$head" ]; }
+listed() { jq -e --arg f "$1" '.files | index([$f])' "$record" >/dev/null; }
+
+case "$1" in
+  start)
+    # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+    . "$here/settings-lib.sh"
+    settings_load "$root" || die "$cfg_err"
+    [ "$(jq -r '.boy_scout // false' <<<"$cfg_json")" = true ] || die "clean-ups are off here (\"boy_scout\" in .claude/paths.json is not true)"
+    branch=$(git symbolic-ref -q --short HEAD) || die "HEAD is detached: work on the branch"
+    default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || default=origin/main
+    [ "$branch" != "${default#origin/}" ] || die "never on the default branch $branch"
+    [ -z "$(git status --porcelain)" ] || die "commit the work first: clean-ups get a commit of their own"
+    git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; rc=$?
+    case $rc in
+      0) die "$branch is already pushed: from then on only what its review asks for" ;;
+      2) ;;
+      *) die "cannot reach origin to see whether $branch is pushed" ;;
+    esac
+    base=$(git merge-base "$default" HEAD) || die "no merge base with $default"
+    common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+    for f in "$common"/tdd-team/campaigns/*/units.json; do
+      [ -f "$f" ] || continue
+      unit=$(jq -c --arg b "$branch" 'first(.[] | select(.branch == $b and (.state | IN("running", "approval"))))' "$f") || die "cannot read $f"
+      [ -n "$unit" ] || continue
+      [ "$(jq -r '.security // false' <<<"$unit")" != true ] || die "a security unit carries its fix and nothing else"
+      on=$(jq -r '.stacked_on // empty' <<<"$unit"); base=${on:-$base}
+      break
+    done
+    matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match across /)
+      local g
+      while IFS= read -r g; do
+        g=${g//\*\*/*}
+        # shellcheck disable=SC2053
+        [ -z "$g" ] || [[ $1 != $g ]] || return 0
+      done < <(jq -r --arg k "$2" '(.[$k] // [])[] | strings' <<<"$cfg_json")
+      return 1
+    }
+    selected=$("$BASH" "$here/test-select" --base "$base" 2>&1) || die "${selected#test-select: }"
+    files='[]' lines=""
+    while IFS= read -r -d '' f; do
+      [ -f "$f" ] && [ ! -L "$f" ] && [[ $f != *$'\n'* ]] || continue
+      matches "$f" src && ! matches "$f" test && ! matches "$f" version && ! matches "$f" notes || continue
+      if grep -qF -- "GAP $f (" <<<"$selected"; then lines="${lines}SKIP $f (no test covers it)"$'\n'; continue; fi
+      files=$(jq -c --arg f "$f" '. + [$f]' <<<"$files"); lines="${lines}FILE $f"$'\n'
+    done < <(git diff -z --name-only --no-renames --diff-filter=M "$base" HEAD)
+    printf '%s' "$lines"
+    if [ "$files" = '[]' ]; then rm -f "$record"; echo "FILES: none"; exit 0; fi
+    mkdir -p "$own" && jq -n --arg h "$head" --argjson f "$files" '{schema: 1, head: $h, files: $f}' >"$record.$$" && mv "$record.$$" "$record" \
+      || die "cannot write $record"
+    echo "LIMIT: $max_lines changed lines, added and removed together" ;;
+
+  check)
+    is_open || die "no clean-up is open on this commit (tidy start)"
+    while IFS= read -r -d '' state && IFS= read -r -d '' f; do
+      listed "$f" || die "$f is not one of the files this clean-up may change"
+      [ "$state" = M ] || die "a clean-up adds and deletes no file: $f"
+    done < <(git diff -z --name-status --no-renames HEAD)
+    while IFS= read -r -d '' f; do die "a clean-up adds no file: $f"; done < <(git ls-files -z --others --exclude-standard)
+    n=$(git diff --numstat --no-renames HEAD | awk '$1 == "-" { bad = 1 } { n += $1 + $2 } END { print bad ? "binary" : n + 0 }')
+    [ "$n" != binary ] || die "a clean-up changes text only"
+    [ "$n" -gt 0 ] || die "nothing was changed"
+    [ "$n" -le "$max_lines" ] || die "$n changed lines, the limit is $max_lines: keep the smallest ones and leave the rest as found items"
+    echo "tidy: within the limits, $n of $max_lines changed lines" ;;
+
+  drop)
+    if is_open; then
+      fs=(); while IFS= read -r f; do fs[${#fs[@]}]=$f; done < <(jq -r '.files[]' "$record")
+      if ! git diff --quiet HEAD -- "${fs[@]}"; then
+        git diff --binary HEAD -- "${fs[@]}" >"$own/tidy-dropped.patch" || die "cannot keep a copy of the changes: nothing undone"
+        git restore --source=HEAD --staged --worktree -- "${fs[@]}" || die "cannot put the files back"
+      fi
+    fi
+    rm -f "$record"
+    echo "tidy: closed, its files are as committed" ;;
+esac
