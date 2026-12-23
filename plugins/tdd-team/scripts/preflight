@@ -92,6 +92,7 @@ else note "the names in CLAUDE.md and paths.json could not be checked (tdd-init 
 [ -n "$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*')" ] || gap "there is no vX.Y.Z release tag: a unit's version is counted from the latest one" "tag the last release on ${def#origin/} and push the tag, for example git tag v0.1.0"
 m=$(jq -r '.commands.mutation // empty | strings' <<<"$cfg_json")
 if [[ $m == muter\ * ]] && [ ! -f muter.conf.yml ] && [ ! -f muter.conf.json ]; then gap "mutation testing has no muter.conf.yml" "run muter init once in the main checkout, check it, and commit it (or take \"mutation\" out of paths.json)"; fi
+if [[ $m == "dart run mutation_test"* ]] && ! grep -qE '^[[:space:]]+mutation_test:' pubspec.yaml 2>/dev/null; then gap "mutation testing: mutation_test is not in pubspec.yaml, and no unit is finished without a mutation run" "dart pub add dev:mutation_test in the main checkout, and commit it (or take \"mutation\" out of paths.json)"; fi
 swift=0; [ "$(jq -r '.stack // empty' <<<"$cfg_json")" != swift ] || swift=1
 specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}
 want=2; [ "$specs" = 0 ] || want=15

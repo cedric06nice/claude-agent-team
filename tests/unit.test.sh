@@ -148,6 +148,45 @@ out=$(ready); is 1 $? "evidence for another commit: $out"
 pre implementer 'bun test --coverage' >/dev/null; post PostToolUse
 [ ! -e "$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json" ] && ok || ko 'only the verifier makes evidence'
 
+# --- mutation testing: a run that covers every changed source file is asked for, its score never judged -----------
+M="\"$T/device-run\" mutation"; F="mutation testing"
+jq '.commands.mutation = "bunx stryker run --mutate" | .src = ["src/*"] | .test = ["test/*", "src/*.test.ts"]' "$wt/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$wt/.claude/paths.json"
+echo t >"$wt/src/a.test.ts"; echo '{}' >"$wt/src/strings.json"; echo d >"$wt/src/types.d.ts"; mkdir -p "$wt/src/[id]"; echo p >"$wt/src/[id]/page.tsx"
+git -C "$wt" add -A; git -C "$wt" commit -qm m
+moved() { ev="$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json"; }
+rest() { moved; gate 'bun test --coverage'; gate 'biome check'; gate 'bun run e2e'; gate "$D"; }   # every other gate
+files=$(cd "$wt" && "$shell" "$T/mutation-files" 2>"$tmp/err"); is 0 $? 'the changed source files'
+is "src/a.ts src/c.ts" "$(tr '\n' ' ' <<<"$files" | sed 's/ $//')" 'code only: no test, no data, no declarations'
+has '[id]/page.tsx' "$(cat "$tmp/err")" 'one whose name no command can take is named, not asked for'
+rest; out=$(ready); is 1 $? "no mutation run: not ready: $out"; has "$F was not run" "$out" 'says so'; has 'src/a.ts, src/c.ts' "$out" 'and on which files'
+hasnt 'lint' "$out" 'and nothing else is missing'
+gate "$M src/a.ts"; out=$(ready); is 1 $? 'a run on some of them'; has "$F was not run on src/c.ts" "$out" 'names the others'
+gate "$M src/c.ts" PostToolUseFailure; out=$(ready); is 1 $? 'a run that failed'; has 'src/c.ts' "$out" 'on that file'
+pre verifier "$M src/c.ts" >/dev/null
+jq -c '. + {hook_event_name: "PostToolUseFailure", error: "Exit code 1\ndevice-run: bunx stryker run --mutate src/c.ts\n\u001b[31mbunx: command not found: \"stryker\"\u001b[0m\nmore"}' "$tmp/p" | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/evidence.sh")
+out=$(ready); is 1 $? 'the tool is missing'; has 'bunx: command not found: "stryker"' "$out" 'the reason is its own error'; hasnt "$(printf '\033')" "$out" 'in plain text'
+has 'verify again' "$out" 'and the fix'; has 'paths.json' "$(st reason)" 'the unit is blocked with both ways out'
+o=$(pre verifier "$M src/c.ts"); mkdir -p "$wt/mutation-report"; echo r >"$wt/mutation-report/r"; post PostToolUse; rm -r "$wt/mutation-report"
+out=$(ready); is 0 $? "every file covered, in two runs, a report left behind: $out"
+is null "$(jq -r '.checks.mutation.reason' "$ev")" 'an earlier failure is forgotten'
+c set c1 u1 running >/dev/null; git -C "$wt" commit -q --allow-empty -m n; rest; out=$(ready); is 1 $? "another commit, another run: $out"; has "$F" "$out" 'says which'
+echo 9 >"$wt/src/a.ts"; o=$(pre verifier "$M src/a.ts src/c.ts"); post PostToolUse; git -C "$wt" checkout -q -- src/a.ts
+out=$(ready); is 1 $? "a run on uncommitted code: does not count: $out"
+# muter called directly: files joined by commas, and code nothing can be changed in is a run too
+jq '.stack = "swift" | .src = ["src/*"] | .commands.mutation = "muter run --files-to-mutate"' "$wt/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$wt/.claude/paths.json"
+echo s >"$wt/src/A.swift"; echo s >"$wt/src/B.swift"; git -C "$wt" add -A; git -C "$wt" commit -qm s; rest
+muter() { pre verifier "muter run --files-to-mutate $1" >/dev/null; jq -c --arg e "$2" '. + {hook_event_name: "PostToolUseFailure", error: $e}' "$tmp/p" | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/evidence.sh"); }
+muter src/A.swift,src/B.swift "$(printf 'Exit code 255\nMuter has encountered an error\nMuter noticed that your test suite initially failed to compile or produced a test failure.')"
+is failed "$(jq -r .checks.mutation.result "$ev")" 'the tests did not pass before any change'; is null "$(jq -c '.checks.mutation.files | if . == [] then null else . end' "$ev")" 'nothing covered'
+muter src/A.swift,src/B.swift "$(printf "Exit code 255\nMuter has encountered an error\nMuter wasn't able to discover any code it could mutation test.")"
+is '["src/A.swift","src/B.swift"]' "$(jq -c .checks.mutation.files "$ev")" 'nothing in them to mutate: looked at all the same'
+gate "\"$T/diff-coverage\" --xcresult build/r.xcresult"; out=$(ready); hasnt "$F" "$out" 'so mutation testing is done'
+# only docs and tests changed, or no mutation command: nothing is asked
+c set c1 u1 running >/dev/null; git -C "$wt" rm -q --cached -r src >/dev/null; rm -rf "${wt:?}/src"; echo x >"$wt/NOTES.md"; git -C "$wt" checkout -q "$head~1" -- .claude; jq '.commands.mutation = "bunx stryker run --mutate"' "$wt/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$wt/.claude/paths.json"
+git -C "$wt" add -A; git -C "$wt" commit -qm docs; rest; out=$(ready); is 0 $? "no source file changed: $out"
+c set c1 u1 running >/dev/null; git -C "$wt" checkout -q "$head~1" -- .claude; mkdir "$wt/src"; echo 1 >"$wt/src/a.ts"; echo 3 >"$wt/src/c.ts"; git -C "$wt" add -A; git -C "$wt" commit -qm plain; rest; out=$(ready); is 0 $? "no mutation command: as before: $out"
+c set c1 u1 running >/dev/null
+
 # --- who may say what ------------------------------------------------------------------------------------------
 yes() { local o; o=$(pre "$@"); is 0 $? "allowed [$1] $2 ($o)"; }
 no() { local o; o=$(pre "$@"); is 2 $? "refused [$1] $2 ($o)"; }

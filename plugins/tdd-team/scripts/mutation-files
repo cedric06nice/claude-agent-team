@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# mutation-files — the source files this branch changed that mutation testing covers, one per line.
+#
+#   mutation-files
+#
+# The verifier hands these to commands.mutation, and `unit check` asks for a recorded run on each: one list for
+# both, or a unit could be held up by a file nobody was told to run. Files changed since the merge base with
+# origin's default branch (deleted ones left out) that match `src` and not `test` in .claude/paths.json and hold
+# code of the project's stack: resources and .d.ts declarations have nothing to mutate.
+# A name no command can take (device-run's rule for a source file) is named on stderr and left out.
+# Prints nothing when there is none. Exit 0 done, 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "mutation-files: $*" >&2; exit 1; }
+[ $# -eq 0 ] || { echo "usage: mutation-files" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || die "needs jq"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+cd "$root" || die "cannot enter $root"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+mb=$(git merge-base "$base" HEAD 2>/dev/null) || die "no merge base between $base and HEAD"
+
+case "$(jq -r '.stack // empty' <<<"$cfg_json")" in
+  swift) code='[.]swift$' ;;
+  flutter) code='[.]dart$' ;;
+  typescript) code='[.]([cm]?[jt]s|[jt]sx|vue|svelte)$' ;;
+  *) code='.' ;;
+esac
+matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match across /)
+  local p
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    p=${p//\*\*/*}
+    # shellcheck disable=SC2053
+    [[ $1 == $p ]] && return 0
+  done < <(jq -r --arg k "$2" '(.[$k] // [])[] | strings' <<<"$cfg_json")
+  return 1
+}
+name_re='^[A-Za-z0-9_./ +@-]+$'
+while IFS= read -r -d '' f; do
+  if [[ ! $f =~ $code ]] || [[ $f =~ [.]d[.][cm]?ts$ ]] || ! matches "$f" src || matches "$f" test; then continue; fi
+  if [[ $f =~ $name_re ]] && [[ $f != -* ]]; then printf '%s\n' "$f"
+  else echo "mutation-files: left out, a command cannot take its name: $f" >&2; fi
+done < <(git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD)
+exit 0

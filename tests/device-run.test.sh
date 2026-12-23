@@ -40,6 +40,7 @@ printf '<%s>' "$@"; echo; [ -f .git ] && echo 'IN-A-LINKED-WORKTREE'; [ -f MyApp
 while [ $# -gt 0 ]; do [ "$1" = -c ] && cat "$2"; shift; done
 mkdir -p "${PWD}_mutated" "${PWD}_muter_logs"; echo log >"${PWD}_muter_logs/l"; echo copy >"${PWD}_mutated/f"
 [ -z "${MUTER_SLEEP:-}" ] || sleep "$MUTER_SLEEP"
+exit "${MUTER_EXIT:-0}"
 EOF
 chmod +x "$tmp/bin/"*
 export SIM_LOG="$tmp/sim.log" SIM_JSON="$tmp/sims.json"; : >"$SIM_LOG"
@@ -186,6 +187,14 @@ hasnt 'IN-A-LINKED-WORKTREE' "$out" 'muter copies a linked worktree incompletely
 has 'HAS-SOURCE' "$out" 'with the sources, uncommitted ones too'; hasnt 'HAS-BUILD' "$out" 'without build output'
 left=$(cd "$tmp" && ls -d w9_* 2>/dev/null); [ -z "$left" ] && ok || ko "mutation leftovers: $left"
 [ "$(jq length "$proj/.git/tdd-team/artifacts.json" 2>/dev/null || echo 0)" = 0 ] && ok || ko 'its record stayed'
+# however it ends, the exit trap gives back the slot and the turn, and removes the copies and the log
+clean() {   # clean WHAT : nothing of the last run is left
+  local l; l=$(find "$TDD_DEVICE_SLOTS" -mindepth 1 -maxdepth 1 \( -name 'slot-*' -o -name 'mutation.lock*' \); cd "$tmp" && ls -d w9_* own-tmp/device-run.* 2>/dev/null)
+  [ -z "$l" ] && ok || ko "$1: left $l"
+}
+mkdir -p "$tmp/own-tmp"
+TMPDIR="$tmp/own-tmp" mut mutation MyApp/A.swift >/dev/null; clean 'a mutation run that passed'
+out=$(TMPDIR="$tmp/own-tmp" MUTER_EXIT=3 mut mutation MyApp/A.swift); [ $? -eq 3 ] && ok || ko "muter failed: $out"; clean 'one that failed'
 MUTER_SLEEP=3 mut mutation MyApp/A.swift >/dev/null & sleep 1.5
 jq -e --arg p "${w}_muter_mutated" 'any(.[]; .path == $p and .kind == "mutation")' "$proj/.git/tdd-team/artifacts.json" >/dev/null && ok || ko 'the copy is recorded while it exists, in case the run dies'
 out=$(mut --timeout 0 mutation MyApp/B.swift); [ $? -eq 5 ] && ok || ko "a second mutation job waits: $out"
@@ -196,6 +205,19 @@ mkdir "${w}_muter"; out=$(mut mutation MyApp/A.swift); [ $? -eq 1 ] && ok || ko 
 for a in 'mutation' 'mutation ../x.swift' 'mutation -x' 'mutation /etc/hosts' 'mutation "a;b"'; do
   eval "set -- $a"; out=$(mut "$@"); [ $? -eq 2 ] && ok || ko "usage: $a ($out)"
 done
+
+
+# the score is the verifier's to judge: a run that gave one, or found nothing to change, ends with 0 whatever the tool says
+p2="$tmp/ts"; git init -q -b main "$p2"; mkdir -p "$p2/.claude" "$p2/src"; echo 1 >"$p2/src/a.ts"
+echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"mutation": "mutool run"}}' >"$p2/.claude/paths.json"
+printf '#!/bin/sh\necho "$MU_OUT"; exit "$MU_EXIT"\n' >"$tmp/bin/mutool"; chmod +x "$tmp/bin/mutool"
+mu() { (cd "$p2" && MU_OUT=$1 MU_EXIT=$2 "$shell" "$dr" mutation src/a.ts 2>&1); }
+for x in 'ERROR Final mutation score 40.00 under breaking threshold 80, setting exit code to 1 (failure).' 'Success: false, Quality rating: E' 'Mutation Score of Test Suite: 12%' "Muter wasn't able to discover any code it could mutation test."; do
+  out=$(mu "$x" 255); [ $? -eq 0 ] && ok || ko "it ran: $out"; has "$x" "$out" 'and its output is shown'
+done
+out=$(mu 'There were failed tests in the initial test run.' 1); [ $? -eq 1 ] && ok || ko "it never began: $out"
+out=$(mu 'all killed' 0); [ $? -eq 0 ] && ok || ko "a plain pass: $out"
+mv "$tmp/bin/mutool" "$tmp/bin/gone"; out=$(mu x 0); [ $? -eq 127 ] && ok || ko "the tool is missing: $out"; has 'not found' "$out" 'says so'
 
 echo "device-run tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# root-lib.sh — sourced by the hooks and preflight: which checkout a tool call works in, and what a check looked at.
+# root-lib.sh — sourced by the hooks, preflight and device-run: which checkout a tool call works in, and what a check
+# or a mutation run looked at.
 #
 # The app starts a session's hooks with CLAUDE_PROJECT_DIR set to the main checkout even when the session works
 # in a linked worktree; the payload's cwd is the worktree. work_root PROJECT_DIR CWD prints:
@@ -34,4 +35,9 @@ work_root() {
 # (SwiftFormat, SwiftLint, Biome, dart format, Ruff.)
 checked_nothing() {
   grep -qE '^(0 files formatted|0/0 files (require formatting|formatted)|Checked 0 files|Formatted no files|No files were processed|No lintable files found)|serious in 0 files|No Python files found' <<<"$1"
+}
+# A mutation tool may end with an error although it did its work: a score under the tool's own limit (Stryker,
+# mutation_test), or files that hold nothing it could change (muter). mutation_ran : its output, on stdin, says it ran.
+mutation_ran() {
+  grep -qE 'Final mutation score .* under breaking threshold|Quality rating:|Mutation Score of Test Suite:|able to discover any code it could mutation test'
 }

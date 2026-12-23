@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.3.0] - 2026-12-23
+
+### Added
+
+- **tdd-team:** Require a recorded mutation run
+
 ## [3.2.0] - 2026-12-23
 
 ### Added
