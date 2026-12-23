@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.1.0] - 2026-12-23
+
+### Added
+
+- **tdd-team:** Ready new worktrees for tests
+
 ## [3.0.1] - 2026-12-22
 
 ### Fixed
