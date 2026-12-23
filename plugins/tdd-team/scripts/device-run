@@ -28,7 +28,7 @@
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); the command runs as long as it needs.
 # Exit: the command's own, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
-# shellcheck disable=SC2016  # jq programs use $names bound with --arg
+# shellcheck disable=SC2016,SC2329  # jq programs use $names bound with --arg; release runs from a trap, take from wait_turn
 set -u
 export LC_ALL=C
 

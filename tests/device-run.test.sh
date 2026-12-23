@@ -40,6 +40,7 @@ printf '<%s>' "$@"; echo; [ -f .git ] && echo 'IN-A-LINKED-WORKTREE'; [ -f MyApp
 while [ $# -gt 0 ]; do [ "$1" = -c ] && cat "$2"; shift; done
 mkdir -p "${PWD}_mutated" "${PWD}_muter_logs"; echo log >"${PWD}_muter_logs/l"; echo copy >"${PWD}_mutated/f"
 [ -z "${MUTER_SLEEP:-}" ] || sleep "$MUTER_SLEEP"
+exit "${MUTER_EXIT:-0}"
 EOF
 chmod +x "$tmp/bin/"*
 export SIM_LOG="$tmp/sim.log" SIM_JSON="$tmp/sims.json"; : >"$SIM_LOG"
@@ -186,6 +187,14 @@ hasnt 'IN-A-LINKED-WORKTREE' "$out" 'muter copies a linked worktree incompletely
 has 'HAS-SOURCE' "$out" 'with the sources, uncommitted ones too'; hasnt 'HAS-BUILD' "$out" 'without build output'
 left=$(cd "$tmp" && ls -d w9_* 2>/dev/null); [ -z "$left" ] && ok || ko "mutation leftovers: $left"
 [ "$(jq length "$proj/.git/tdd-team/artifacts.json" 2>/dev/null || echo 0)" = 0 ] && ok || ko 'its record stayed'
+# however it ends, the exit trap gives back the slot and the turn, and removes the copies and the log
+clean() {   # clean WHAT : nothing of the last run is left
+  local l; l=$(find "$TDD_DEVICE_SLOTS" -mindepth 1 -maxdepth 1 \( -name 'slot-*' -o -name 'mutation.lock*' \); cd "$tmp" && ls -d w9_* own-tmp/device-run.* 2>/dev/null)
+  [ -z "$l" ] && ok || ko "$1: left $l"
+}
+mkdir -p "$tmp/own-tmp"
+TMPDIR="$tmp/own-tmp" mut mutation MyApp/A.swift >/dev/null; clean 'a mutation run that passed'
+out=$(TMPDIR="$tmp/own-tmp" MUTER_EXIT=3 mut mutation MyApp/A.swift); [ $? -eq 3 ] && ok || ko "muter failed: $out"; clean 'one that failed'
 MUTER_SLEEP=3 mut mutation MyApp/A.swift >/dev/null & sleep 1.5
 jq -e --arg p "${w}_muter_mutated" 'any(.[]; .path == $p and .kind == "mutation")' "$proj/.git/tdd-team/artifacts.json" >/dev/null && ok || ko 'the copy is recorded while it exists, in case the run dies'
 out=$(mut --timeout 0 mutation MyApp/B.swift); [ $? -eq 5 ] && ok || ko "a second mutation job waits: $out"

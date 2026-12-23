@@ -43,7 +43,7 @@ matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match
 }
 name_re='^[A-Za-z0-9_./ +@-]+$'
 while IFS= read -r -d '' f; do
-  [[ $f =~ $code ]] && [[ ! $f =~ [.]d[.][cm]?ts$ ]] && matches "$f" src && ! matches "$f" test || continue
+  if [[ ! $f =~ $code ]] || [[ $f =~ [.]d[.][cm]?ts$ ]] || ! matches "$f" src || matches "$f" test; then continue; fi
   if [[ $f =~ $name_re ]] && [[ $f != -* ]]; then printf '%s\n' "$f"
   else echo "mutation-files: left out, a command cannot take its name: $f" >&2; fi
 done < <(git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD)

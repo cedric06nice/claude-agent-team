@@ -57,7 +57,7 @@ f="$dir/$head.json"; [ -s "$f" ] || jq -n --arg c "$head" '{schema: 1, commit: $
 if [ "$mut" = 1 ]; then
   why=""
   if [ "$result" = failed ]; then   # the tool's own words: its first line about an error, else its last one
-    said=$(sed -e $'s/\033\\[[0-9;]*[A-Za-z]//g' <<<"$said" | tr -d '\000-\010\013-\037' | grep -vE '^(Exit code [0-9]+|\[exited with code [0-9]+\]|[[:space:]]*|.*Muter has encountered an error.*)$')
+    said=$(sed -E -e $'s/\033\\[[0-9;]*[A-Za-z]//g' -e '/^(Exit code [0-9]+|\[exited with code [0-9]+\]|[[:space:]]*|.*Muter has encountered an error.*)$/d' <<<"$said" | tr -d '\000-\010\013-\037')
     why=$(grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" <<<"$said") || why=$(tail -n 1 <<<"$said")
   fi
   jq --argjson s "$s" --arg r "$result" --arg w "${why:0:200}" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '(.checks.mutation.files // []) as $had
