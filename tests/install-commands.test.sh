@@ -93,7 +93,7 @@ for p in tdd-team reviewer-team; do
   expect_eq "$p uninstall removed every link" 0 "$left"
   expect_eq "$p uninstall kept other files" keep "$(cat "$bin/other-tool")"
   expect_has "$p uninstall summary" "removed $count link(s)" "$out"
-  rm -rf "$bin" "$HOME/my bin" "$HOME/sys"
+  rm -rf "$bin" "${HOME:?}/my bin" "${HOME:?}/sys"
 
   out=$("$shell" "$ic" --bogus 2>&1); expect_eq "$p usage error" 2 $?
 done

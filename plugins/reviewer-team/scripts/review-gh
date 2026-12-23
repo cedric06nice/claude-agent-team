@@ -39,9 +39,10 @@ esac
 command -v jq >/dev/null 2>&1 || die "jq is required"
 
 # words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
+# <<<, not a pipe: grep -q stops at the first match, and under pipefail the cut-off printf of a long text would hide it
 ai_ref() {
-  printf '%s' "$1" | grep -Eiq '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' && return 0
-  printf '%s' "$1" | grep -Eq '(^|[^[:alnum:]])AI([^[:alnum:]]|$)'
+  grep -Eiq '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' <<<"$1" && return 0
+  grep -Eq '(^|[^[:alnum:]])AI([^[:alnum:]]|$)' <<<"$1"
 }
 
 gitdir() { git rev-parse --absolute-git-dir 2>/dev/null || die "not inside a git repository"; }

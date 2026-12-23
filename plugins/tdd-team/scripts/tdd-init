@@ -304,7 +304,7 @@ if [ -n "$release" ] && [ "$(release_of)" != "$release" ]; then
 fi
 # a CHANGELOG.md the project already keeps: releases update it only when paths.json names it
 if [ -f CHANGELOG.md ] && [ ! -L CHANGELOG.md ] && jq -e 'type == "object" and (has("changelog") | not)' "$cfg" >/dev/null 2>&1; then
-  if grep -E '^## ' CHANGELOG.md | grep -qvE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]'; then
+  if grep -qvE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' < <(grep -E '^## ' CHANGELOG.md); then
     say "CHANGELOG.md is not updated by releases, and its headings are hand-written (not \"## [X.Y.Z] - date\"), so releases would drop them: run $(dirname "$self")/tdd-changelog --backfill --file CHANGELOG.md once to rebuild it from the release tags, then rerun init"
   elif ! notes_has_changelog; then
     say "CHANGELOG.md is not updated by releases: list it under \"notes\" and add \"changelog\": \"CHANGELOG.md\" in $cfg"
