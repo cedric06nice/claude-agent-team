@@ -5,6 +5,9 @@
 
 # split CMD → W (array). Single quotes are literal; double quotes may not contain $ ` or an escape.
 # Unquoted, only letters, digits, non-ASCII and _ . / : = @ % + , - are allowed (and ~ mid-word, as in HEAD~1).
+SPLIT_LAX=""
+# SPLIT_LAX=1 also reads what is only spelled wrong: an escaped quote or a closing $ inside double quotes, an unquoted
+# * or ?. The guard uses it to explain a command it refuses, never to allow one.
 split() {
   local s=$1 n=${#1} i=0 ch q="" cur="" have=0
   W=()
@@ -16,8 +19,11 @@ split() {
     elif [ "$q" = '"' ]; then
       case "$ch" in
         '"') q="" ;;
-        '$'|'`') SPLIT_ERR="no \$ or \` inside double quotes (single quotes keep them as they are)"; return 1 ;;
+        '$'|'`')
+          if [ -n "${SPLIT_LAX:-}" ] && [ "$ch" = '$' ]; then case "${s:$i:1}" in '"'|'|'|')'|' ') cur="$cur$ch"; continue ;; esac; fi
+          SPLIT_ERR="no \$ or \` inside double quotes (single quotes keep them as they are)"; return 1 ;;
         \\)   # the shell keeps it, except before one of these
+          if [ -n "${SPLIT_LAX:-}" ]; then case "${s:$i:1}" in '$'|'`'|'"'|\\) cur="$cur${s:$i:1}"; i=$((i + 1)); continue ;; esac; fi
           case "${s:$i:1}" in '$'|'`'|'"'|\\|'') SPLIT_ERR="no \\ before \$, \`, \" or \\ inside double quotes (use single quotes)"; return 1 ;; esac
           cur="$cur$ch" ;;
         *) cur="$cur$ch" ;;
@@ -32,6 +38,7 @@ split() {
           case "$have:${cur: -1}" in 0:*|*:=|*::) SPLIT_ERR="no ~ expansion"; return 1 ;; esac
           cur="$cur$ch" ;;
         *)
+          if [ -n "${SPLIT_LAX:-}" ]; then case "$ch" in '*'|'?') cur="$cur$ch"; have=1; continue ;; esac; fi
           case "$ch" in [[:print:]]|[[:cntrl:]]|[[:space:]])
             SPLIT_ERR="no chaining, pipes, redirects, globs, expansions or substitutions (found '$ch')"; return 1 ;;
           esac

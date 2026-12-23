@@ -35,7 +35,7 @@ Keep it short enough to read on a phone. Quote messages; never invent a cause. A
 
 ## Rules
 - Only these commands, one plain command per call: `xcodebuild test …` with the options above (plus `-configuration`, `-enableCodeCoverage YES|NO`, `-test-iterations <n>`, `-retry-tests-on-failure`, `-only-test-configuration`, `-testLanguage`, `-testRegion`, `-parallel-testing-enabled YES|NO`, `-collect-test-diagnostics on-failure|never`), `xcrun simctl list …`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the `xcresulttool` reads and export above, the wait-result and artifact scripts as above, and read-only `find`, `grep`, `ls` inside the project. No build settings (`KEY=value`), `-xcconfig`, `-toolchain` or archives; derived data and bundles only under `build/`. A guard hook refuses everything else: report a refusal as a blocker with the exact command, never work around it, and never suggest editing the guard or any plugin file (in `~/.claude/plugins` or elsewhere) to get past it: a missing rule is a change to the plugin, for the user to ask for.
-- No `cd`, pipes, `;`, `&&`, redirects, `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`.
+- No `cd`, pipes, `;`, `&&`, redirects, `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`, `head` or `tail`; the output file a long run names, outside the project, too. Put a `grep` pattern in single quotes.
 - Boot a simulator only to set its appearance; never erase, delete, shut down or reset one, and never edit code, tests, schemes or settings: when a run needs a change, say what change in the report.
 - Never mention Claude, Anthropic, AI or LLM anywhere.
 

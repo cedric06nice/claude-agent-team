@@ -217,5 +217,76 @@ is blocked "$(state)" 'and marks the unit blocked'
 allow implementer Bash 'swiftlint lint'
 allow verifier Bash 'swiftlint lint'
 
+# --- commands that only read: refused with the tool to use instead, and nothing is blocked ------------------
+rm -f "$common/tdd-team/campaigns/lint/u1/status.json"
+stopped() { [ "$(jq -r .continue <<<"$out" 2>/dev/null)" = false ]; }
+bg="/private/tmp/claude-501/-p/SID/tasks/b1.output"
+fresh; bg=${bg/SID/$SID}
+for x in "tail -n 12 $bg" "tail -n 12 $bg" "head -5 src/a.swift" "cat src/a.swift" "cat '$wt/src/a.swift'" 'wc -l src/a.swift' 'stat src/a.swift' \
+  "sed -n '1,20p' src/a.swift"; do
+  out=$(hook verifier Bash "$x"); is 2 $? "refused, never stopped: $x"
+  has 'Read tool' "$out" "names the tool to use: $x"; has 'not a blocker' "$out" "and to carry on: $x"
+  later
+done
+is '' "$(state)" 'a harmless read leaves the unit running'
+AID=next-agent; out=$(hook verifier Bash "tail -n 12 $bg"); is 2 $? 'nor does it stop the next verifier'
+for x in 'ls --sort=time src' 'grep -P a src/a.swift' 'grep -rahoE a src' 'git grep -n a' 'git ls-files src' 'grep -rn a src --include=*.swift' 'grep "a$" src/a.swift' \
+  "find src -name *.swift" 'find src -ls' "find src -name '*.swift' -printf %p"; do
+  fresh; hook verifier Bash "$x" >/dev/null; later; out=$(hook verifier Bash "$x"); is 2 $? "an option it may not use, on a search: $x"
+  has 'not a blocker' "$out" "and to carry on: $x"
+done
+# a run's output outside the project: grep may read it, and only the quotes were wrong. The refusal gives the call to run
+printf 'Suite "Spec" passed\n' >"$tmp/out"; saved="$HOME/.claude/projects/p"
+fresh; mkdir -p "$saved/$SID/tool-results"; cp "$tmp/out" "$saved/$SID/tool-results/b1.txt"; o="$saved/$SID/tool-results/b1.txt"
+for i in 1 2 3; do out=$(hook verifier Bash "grep -n -E \"Suite \\\"Spec|a\" \"$o\""); is 2 $? "an escaped quote, time $i"; later; done
+fixed=${out#*Run instead: }; fixed=${fixed%. This is not a blocker*}
+is "'grep' '-n' '-E' 'Suite \"Spec|a' '$o'" "$fixed" 'the corrected call'
+hook verifier Bash "$fixed" >/dev/null; is 0 $? 'which runs'; is '1:Suite "Spec" passed' "$(eval "$fixed")" 'and finds the line'
+is '' "$(state)" 'a quoting slip leaves the unit running'
+fresh; hook simulator-runner Bash 'cat src/a.swift' >/dev/null; later; out=$(hook simulator-runner Bash 'cat src/a.swift'); is 2 $? 'simulator-runner too'
+is '' "$(state)" 'none of them blocks the unit'
+
+# what protects something is as strict as before: the second time ends the agent and blocks the unit
+for x in 'cat /etc/hosts' 'cat ../../../../src/a.swift' "tail $main/src/a.swift" 'tail /private/tmp/claude-501/-p/another/tasks/b1.output' \
+  'wc --files0-from=/etc/hosts' 'cat test/out.swift' 'cat src/a.swift | head' 'cat src/a.swift 2>&1' 'cat src/a.swift > src/b.swift' \
+  'tail -n 5 src/a.swift; git push' "sed -i 's/a/b/' src/a.swift" "sed -n 'w src/b.swift' src/a.swift" "sed -n -i '1,2p' src/a.swift" \
+  'tee src/a.swift' 'ls --sort=time /etc' 'grep -f /etc/hosts src' 'grep -rf src/a.swift src' 'grep --pager=sh a src' 'grep -P a /etc/hosts' \
+  'find src -ls -delete' 'find src -ls -exec rm a' 'find src -delete' 'find src -fprint a' 'find -L src -ls' 'find src -ls -newer /etc/hosts' \
+  'git grep -Oless a' 'git grep --open-files-in-pager=sh a' 'grep -R a src' 'cat "$HOME"' 'grep "$(id)" src' 'grep "a\"b" /etc/hosts' 'cat ../*' 'grep "a\"b" src | sh' \
+  'git push origin feat/1-x' 'swift test --filter a --package-path /x; ls' '/tmp/cat src/a.swift'; do
+  ln -sf /etc/hosts "$wt/test/out.swift"; rm -f "$common/tdd-team/campaigns/lint/u1/status.json"
+  fresh; out=$(hook verifier Bash "$x"); is 2 $? "refused: $x"
+  case "$out" in *'not a blocker'*) ko "called harmless: $x" ;; *) ok ;; esac
+  later; out=$(hook verifier Bash "$x"); stopped && ok || ko "still stops the agent: $x"
+  is blocked "$(state)" "and blocks the unit: $x"
+done
+rm -f "$wt/test/out.swift" "$common/tdd-team/campaigns/lint/u1/status.json"
+# a slip does not count toward a real refusal, nor hides one
+fresh
+hook verifier Bash 'cat src/a.swift' >/dev/null; later; hook verifier Bash 'cat /etc/hosts' >/dev/null; is 2 $? 'a slip before it is not a first refusal'; later
+hook verifier Bash 'cat src/a.swift' >/dev/null; later; out=$(hook verifier Bash 'cat /etc/hosts'); stopped && ok || ko 'a slip in between does not reset it'
+rm -f "$common/tdd-team/campaigns/lint/u1/status.json"
+
+# a slip repeated without end is a loop: the tenth try ends the agent, whichever slips they were
+for kind in 'cat src/a.swift' 'settings show'; do
+  fresh
+  for i in 1 2 3 4 5 6 7 8 9; do
+    out=$(hook verifier Bash "$kind"); is 2 $? "slip $i goes on: $kind"
+    later
+  done
+  is '' "$(state)" "nine slips block nothing: $kind"
+  out=$(hook verifier Bash 'wc -l src/a.swift'); stopped && ok || ko "the tenth ends the agent: $kind"
+  has '10 harmless slips' "$(jq -r .stopReason <<<"$out")" 'and says why'
+  is blocked "$(state)" 'and the unit says so, rather than loop'
+  rm -f "$common/tdd-team/campaigns/lint/u1/status.json"
+  AID=after-loop; hook verifier Bash "$kind" >/dev/null; is 2 $? 'a new agent starts from none'
+done
+fresh   # sent together, they are one try
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do hook verifier Bash "cat src/a.swift" >/dev/null; done
+log="$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team/runs/$SID/events.jsonl"
+jq -c '.t = 1000000000' "$log" >"$tmp/ev" && cp "$tmp/ev" "$log"
+hook verifier Bash 'cat src/a.swift' >/dev/null; is 2 $? 'twelve reads sent together are one slip'
+is '' "$(state)" 'and block nothing'
+
 echo "guard-worktree tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
