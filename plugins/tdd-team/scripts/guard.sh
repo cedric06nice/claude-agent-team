@@ -380,6 +380,9 @@ is_cmd() {
 needs_outside() { [ "$(jq -r '.stack == "swift" and (.devices | arrays | length) > 0' <<<"$cfg_json")" = true ]; }
 start_outside() { ! needs_outside || outside_start "$(git_common "$root")" "$root" "$@" || true; }
 allow_outside() { start_outside "$@"; allow; }
+# the ignored folders the project lists must be in a new worktree before its tests run, and no sandboxed command can put
+# a package that is a git repository there. The hook runs outside the sandbox and waits for the copy (see worktree-copy).
+copy_ignored() { (cd "$root" && "$BASH" "${BASH_SOURCE[0]%/*}/worktree-copy" >/dev/null 2>&1 </dev/null) || true; }
 # said_by_person TEXT SINCE : the person wrote TEXT, as whole words, in this session after SINCE. Claude Code marks what
 # a person sent; what another session, a tool or a summary put in the transcript as a user entry does not count.
 # In a project thread the message arrives with the thread around it: only the one that arrived is read.
@@ -951,7 +954,8 @@ case "${W[0]}" in
     deny "$role may not run 'campaign $sub': the conductor keeps the campaign's record" ;;
   unit)
     case "$role:${W[1]:-}" in
-      unit-session:start|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:start) copy_ignored; allow ;;
+      unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
       unit-session:answer|conductor:answer)
         since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
@@ -963,6 +967,7 @@ case "${W[0]}" in
     [ "$role" = conductor ] || deny "only the conductor runs the preflight"
     [ "${#W[@]}" -eq 1 ] || { [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --quick ]; } || deny "only 'preflight' or 'preflight --quick'"
     pf="test"; [ -z "$(cfgcmd coverage)" ] || pf=coverage   # the calls preflight makes of the simulator scripts
+    copy_ignored
     start_outside devices doctor; start_outside devices delete
     [ "${#W[@]}" -eq 2 ] || start_outside device-run "$pf"
     allow ;;

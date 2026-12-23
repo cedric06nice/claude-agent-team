@@ -41,6 +41,13 @@ u start c1 u1 >/dev/null
 d="$main/.git/tdd-team/campaigns/c1/u1"
 st() { jq -r ".$1 // empty" "$d/status.json"; }
 
+# what the project lists in worktree_copy is brought along, and a folder that could not be is named
+printf 'deps/\n' >>"$main/.git/info/exclude"; mkdir "$main/deps"; echo d >"$main/deps/d"
+cp "$wt/.claude/paths.json" "$tmp/paths.json"; jq '.worktree_copy = ["deps", "gone"]' "$tmp/paths.json" >"$wt/.claude/paths.json"
+out=$(u start c1 u1); is 0 $? "taken all the same: $out"; [ -f "$wt/deps/d" ] && ok || ko 'copied'
+has 'NOT READY' "$out" 'says its tests may lack something'; has 'gone' "$out" 'and what'
+cp "$tmp/paths.json" "$wt/.claude/paths.json"
+
 # --- status ---------------------------------------------------------------------------------------------------
 out=$(u set c1 u1 running --step 'step 2: RED'); is 0 $? "set running: $out"
 is running "$(st state)" 'state'; is 'step 2: RED' "$(st step)" 'step'
@@ -207,6 +214,11 @@ lead Bash command "$C lead c1" >/dev/null; is 0 $? 'leading a campaign'
 for x in "$C next c1" "$C status c1" "$C unit c1 u9 --issue 1 --branch feat/x --files a" "$C set c1 u1 stopped" "$C clean c1 u1" "$C close c1" "\"$T/preflight\"" "$U status c1 u1" 'git log --oneline -3' 'git worktree list' 'gh pr view 5 --json state' 'gh pr list --state all' 'gh issue view 12 --json title' "\"$T/settings\" show"; do
   out=$(lead Bash command "$x"); is 0 $? "the conductor may: $x ($out)"
 done
+bw="$main/.claude/worktrees/boss"; git -C "$main" worktree add -q --detach "$bw"   # where the app has it
+jq '.worktree_copy = ["deps"]' "$main/.claude/paths.json" >"$bw/.claude/paths.json"
+plain Bash command "$C new c9" boss2 "$bw" >/dev/null; CWD=$bw c new c9 >/dev/null; plain Bash command "\"$T/preflight\"" boss2 "$bw" >/dev/null
+[ -f "$bw/deps/d" ] && ok || ko 'its preflight finds the ignored folders copied'
+git -C "$main" worktree remove --force "$bw"
 for x in 'git commit -m x' 'git push origin main' 'gh pr merge 4' 'gh pr edit 4 --title x' 'git worktree remove x' "$U clean c1 u1" "$C take c1 u1 --worktree /x" "$U set c1 u1 running" 'rm -rf src' "\"$T/device-run\" test"; do
   lead Bash command "$x" >/dev/null; is 2 $? "the conductor may not: $x"
 done

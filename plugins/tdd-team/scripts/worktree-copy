@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# worktree-copy — bring the ignored folders a project lists from the main checkout into this new worktree.
+#
+# A new worktree has only what git tracks: no node_modules, no resolved Swift packages. "worktree_copy" in paths.json
+# lists what the tests need, as paths or globs from the top of the project:
+#   "worktree_copy": ["tools/web/node_modules", "Packages/*/.build/checkouts"]
+# The Bash sandbox lets no command write a repository's .git/hooks or .git/config, so a package manager that clones
+# cannot run in it, and .worktreeinclude leaves out a folder that is a repository itself. The guard therefore starts
+# this outside the sandbox before `unit start` and `preflight`. It installs nothing and runs nothing of the project's:
+# it copies ignored files from the main checkout to the same place here, replaces nothing, and leaves out .claude.
+# `unit start` and `preflight` run it again, inside, to say what is missing.
+# Exit 0 all there, 3 something could not be copied (one line each on stderr). Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+command -v jq >/dev/null 2>&1 || exit 0
+root=$(git rev-parse --show-toplevel 2>/dev/null) && root=$(cd "$root" && pwd -P) || exit 0
+gitdir=$(git rev-parse --absolute-git-dir) common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+[ "$gitdir" != "$common" ] || exit 0
+main=${common%/.git}
+[ "$main" != "$common" ] && [ -f "$root/.claude/paths.json" ] || exit 0
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || exit 0   # preflight and the guard say why
+
+bad=0
+miss() { bad=1; printf '%s: %s\n' "$1" "$2" >&2; }
+through_link() {   # through_link PATH : a folder on the way to it, here, is a link and may lead out of the worktree
+  local p=$1
+  while [[ $p == */* ]]; do p=${p%/*}; [ ! -L "$root/$p" ] || return 0; done
+  return 1
+}
+tmp="$gitdir/tdd-copy-$$"   # beside no file of the project's, so that a copy cut short is never taken for a whole one
+trap 'rm -rf "${tmp:?}"' EXIT
+trap 'exit 1' INT TERM
+copy() {   # copy PATH
+  local p=$1
+  if [ -e "$root/$p" ] || [ -L "$root/$p" ]; then return 0; fi
+  if through_link "$p"; then miss "$p" "not copied, a folder on the way to it is a link"; return; fi
+  if [ -n "$(git -C "$root" ls-files -- "$p" | head -n 1)" ] || ! git -C "$main" check-ignore -q -- "$p" 2>/dev/null; then
+    miss "$p" "not copied, only files git ignores are"; return
+  fi
+  rm -rf "${tmp:?}"
+  # a copy that shares its blocks until one side changes, where the disk can make one
+  if { cp -cRPp "$main/$p" "$tmp" 2>/dev/null || { rm -rf "${tmp:?}"; cp -RPp "$main/$p" "$tmp"; }; } 2>/dev/null \
+     && mkdir -p "$(dirname "$root/$p")" && mv "$tmp" "$root/$p"; then echo "copied $p"
+  else miss "$p" "could not be copied from the main checkout"; fi
+}
+
+[ "$(jq -r '.worktree_copy // [] | type' <<<"$cfg_json")" = array ] || { miss worktree_copy "must be a list of paths"; exit 3; }
+while IFS= read -r g; do
+  [ -n "$g" ] || continue
+  lower=$(printf '%s' "$g" | tr '[:upper:]' '[:lower:]')
+  case "/$lower/" in
+    //*|*/../*|*/./*|/.claude*|/.git/*|/-*) miss "$g" "not copied, it must be a path inside the project, and never settings"; continue ;;
+  esac
+  found=0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    found=1; copy "$p"
+  done < <(cd "$main" && IFS='' && for f in $g; do [ ! -e "$f" ] || printf '%s\n' "${f%/}"; done)
+  [ $found = 1 ] || miss "$g" "is not in the main checkout"
+done < <(jq -r '(.worktree_copy // [])[] | strings' <<<"$cfg_json")
+exit $((bad * 3))

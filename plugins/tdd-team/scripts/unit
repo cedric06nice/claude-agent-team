@@ -145,7 +145,9 @@ case "$cmd" in
     if [ -n "$(open_questions)" ]; then status waiting "$(last_step)" "waits for an answer"; else status running "$(last_step)" ""; fi
     echo "$unit: taken, on $branch${from:+, stacked on ${from:0:7}}"
     jq -r --arg u "$unit" '.[] | select(.unit == $u) | (if .advisory then "advisory \(.advisory), neutral words everywhere" else "issues: " + (.issues | map("#\(.)") | join(", ")) end),
-      "files it is planned to change: " + (.files | join(", ")), (if .needs_device then "its tests need simulators" else empty end)' "$units" ;;
+      "files it is planned to change: " + (.files | join(", ")), (if .needs_device then "its tests need simulators" else empty end)' "$units"
+    # the guard has copied what git ignores and the tests need, outside the sandbox; this names what is still missing
+    lacks=$("$BASH" "$here/worktree-copy" 2>&1 >/dev/null </dev/null) || printf 'NOT READY, its tests may lack this (worktree_copy in paths.json):\n%s\n' "$lacks" ;;
 
   restack)
     [ "$here_branch" = "$branch" ] || die "restack $unit in its own worktree, on $branch"
