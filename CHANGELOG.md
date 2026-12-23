@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.3.1] - 2026-12-23
+
+### Fixed
+
+- **reviewer-team:** Check long reviews in full
+
 ## [3.3.0] - 2026-12-23
 
 ### Added
