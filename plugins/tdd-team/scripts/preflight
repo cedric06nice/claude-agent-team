@@ -174,7 +174,7 @@ if [ $quick = 0 ] && [ $sims = 1 ]; then
   done
   excluded=$(cat {"$root","$main","$HOME"}/.claude/settings.json {"$root","$main"}/.claude/settings.local.json 2>/dev/null | jq -r '.sandbox.excludedCommands? // [] | .[]? | strings' 2>/dev/null)
   while IFS=$'\t' read -r k t; do   # the extra suites: a unit is finished only when each has passed
-    [ -n "$k" ] && starts "$t" || continue
+    if [ -z "$k" ] || ! starts "$t"; then continue; fi
     case "${W[0]}" in swiftlint|xcodebuild|xcrun) note "suite $k was not run: ${W[0]} leaves the sandbox only as a command of its own"; continue ;; esac
     if grep -qxF -- "$t" <<<"$excluded"; then note "suite $k was not run: your settings run it outside the sandbox, and only as a command of its own"; continue; fi
     [ $open = 0 ] || { note "suite $k was not run: its command has a place to fill"; continue; }

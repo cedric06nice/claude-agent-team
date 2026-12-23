@@ -78,5 +78,5 @@ new '["tool/node_modules"]'
 guard s "\"$T/unit\" status c u"
 [ ! -e "$wt/tool/node_modules" ] && ok || ko 'another call copies nothing'
 
-echo "worktree-copy tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
+echo "worktree-copy tests: $pass passed, $fail failed ($("$shell" --version | head -n 1))"
 [ $fail -eq 0 ]
