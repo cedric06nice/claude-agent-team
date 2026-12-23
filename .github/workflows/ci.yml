@@ -60,6 +60,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/devices.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/device-run.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/preflight.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/worktree-copy.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/lock.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/campaign.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/unit.test.sh ${{ matrix.shell }}
