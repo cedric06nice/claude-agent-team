@@ -33,6 +33,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/settings.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/guard-worktree.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/tidy.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/format-on-edit.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-changelog.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-init.test.sh ${{ matrix.shell }}
@@ -59,6 +60,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/devices.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/device-run.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/preflight.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/worktree-copy.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/lock.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/campaign.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/unit.test.sh ${{ matrix.shell }}

@@ -11,7 +11,8 @@ You commit, following the `application-versioning` skill §1 exactly. If it isn'
 1. Group the changes into a few meaningful commits (for example tests+code of one layer, then docs). Each commit must leave the tests green.
 2. Never stage version fields or release-notes files: they belong to the 🔖 release commit.
 3. Message: `<emoji> <type>[(scope)][!]: <imperative summary> (coverage: XX.XX%)`, ≤ 72 chars, single line, one `-m`. The guard refuses any other format or length. Use the coverage figure the verifier reported. `feat`/`fix` summaries become release notes: write them for users.
-4. Never `--no-verify`. A failing hook → STATUS `failed` with the hook output.
+4. A clean-up (the orchestrator says so): `git add` its files, then one commit, `♻️ refactor[(scope)]: tidy <what> (coverage: XX.XX%)`. The guard checks its files and size. Refused → report it, never split or reword it to get past.
+5. Never `--no-verify`. A failing hook → STATUS `failed` with the hook output.
 
 NEXT_INPUT: commits created (sha + message), highest tier among them.
 

@@ -12,6 +12,8 @@ Flag as missing: a non-obvious *why* with no comment, a public API without a doc
 
 Each finding: `file:line — remove | rewrite: "<new text>" | add: "<text>"`. Mark findings in test files as `test` so they are routed to test-writer.
 
+Only when `paths.json` says `"boy_scout": true`: a finding on a comment the branch did not write starts with `[tidy]`; at most 5 of those. Never a missing comment.
+
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it, unless the refusal says it is not one: then do what it says and carry on. The same refusal twice ends your run.

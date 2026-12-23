@@ -19,7 +19,7 @@ The setup guide below goes from a bare Mac to a repository where the tdd-team op
   9. [reviewer-team: review, opt-in merge, nightly loop](#9-reviewer-team-review-opt-in-merge-nightly-loop)
   10. [Daily use](#10-daily-use)
   11. [Update the plugins](#11-update-the-plugins)
-- [Reference](#reference): repository layout, pipeline, mutation testing, run report, releases, least privilege, tests, releasing this repository
+- [Reference](#reference): repository layout, pipeline, mutation testing, run report, releases, [small clean-ups](#small-clean-ups-the-boy-scout-rule), least privilege, tests, releasing this repository
 
 # Setup guide
 
@@ -175,6 +175,7 @@ Then finish what it asks for, in the same session:
   ```
   Every agent that may run `test` may run any suite (plain arguments may follow, nothing the shell would interpret). test-writer, implementer and refactorer run the suite that covers what they are changing instead of the full `test`; the verifier runs `test` plus every suite, reports each as `SUITE <name>: passed|failed`, and a failing suite fails the gate. Coverage still comes only from `test`. Suites run inside the Bash sandbox like `test`, so pick a command that works there. Keep the suite's test files under the `test` globs (test-writer writes only there) and the code it tests under `src`. A malformed name or command is ignored, and the guard names it when it refuses the call.
 - Targeted tests (2.1.0): the templates set `commands.test_targeted` (the test command with a `{tests}` placeholder), `coverage_changed_min` and, for Flutter and TypeScript, `coverage_file`. Inner loops then run only the tests a change touches, and the full suite runs once before approval. Projects set up before 2.1.0 keep working on the full suite: add these keys by hand (see [Targeted tests](plugins/tdd-team/README.md#targeted-tests)).
+- Small clean-ups (optional, off by default): `"boy_scout": true` lets a run also tidy a few old names, dead code and comments in the files it changes, in a commit of their own. See [Small clean-ups](#small-clean-ups-the-boy-scout-rule) before you turn it on.
 - Fill in **Stack** and **Release notes** in `CLAUDE.md`.
 - Install the mutation tool it prints yourself: `bun add -d @stryker-mutator/core` (TypeScript), `dart pub add dev:mutation_test` (Flutter), `brew install muter-mutation-testing/formulae/muter` (Swift; init offers to run it and `muter init` for you, with `--install-mutation`, after your yes). Leave `mutation_min` unset until a few runs show real scores.
 - Restart `claude` once: the sandbox is on from the next session (`/sandbox` shows it).
@@ -434,6 +435,7 @@ claude-agent-team/
 │   ├── scripts/evidence.sh              hook: which gates passed on which commit
 │   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
 │   ├── scripts/worktree-copy            brings the ignored folders a project lists (worktree_copy) into a new worktree
+│   ├── scripts/tidy                     the limits of the optional small clean-ups ("boy_scout")
 │   ├── scripts/unit-stop.sh             hook: a unit's session never stops without saying how the unit stands
 │   ├── scripts/outside.sh               starts the simulator scripts outside the sandbox, for a call the guard allowed
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
@@ -482,12 +484,63 @@ claude-agent-team/
 | 4 | Verify | verifier (tests, lint, coverage, then mutation testing on the changed files; survivors → test-writer when `mutation_min` is set) |
 | 5 | Review | code-reviewer ‖ architecture-guard ‖ security-reviewer ‖ comment-cleaner |
 | 6 | Refactor + docs | refactorer → verifier → doc-writer |
-| 7 | Integrate | committer → merge-guard → version-manager |
+| 7 | Integrate | committer → (only with [`boy_scout`](#small-clean-ups-the-boy-scout-rule): refactorer → verifier → committer) → merge-guard → version-manager |
 | 8 | Ship | **you approve** (with the run report and the found items) → issue-filer (found items) → git-publisher (push branch + PR) |
 
 ## Found items
 
-Problems the run sees but does not fix are recorded instead of lost or fixed out of scope: reviewers report problems that predate the change as `[found]`, and the orchestrator adds `should` findings it dropped, mutants that survive without a `mutation_min` gate, questions you postponed and loop limits you stopped at. At approval it lists them; after your yes `issue-filer` files each through `scripts/tdd-issue`: a GitHub issue labelled `tdd-team:found` and `tdd-team:<kind>` (`bug`, `debt`, `test`, `docs`, `question`), with a hidden `<!-- tdd-team:found v1 {...} -->` block (kind, fingerprint, files) that tools can read back. The same item is never filed twice, and one closed as *not planned* is not filed again. A security problem is fixed on the branch when it is in the change's own lines; one that predates it becomes a **draft private security advisory** when the repository is public (it needs an admin or security-manager gh login, and is never downgraded to a public issue: a refusal stops and tells you), or an issue labelled `security` when the repository is private. The PR body links the filed issues and never names an advisory. At the start of each run the analyst runs `scripts/tdd-issue list` and the orchestrator asks whether related found items should be fixed on the same branch (`Closes #31`).
+Problems the run sees but does not fix are recorded instead of lost or fixed out of scope (tiny ones can be fixed on the spot if you turn on [small clean-ups](#small-clean-ups-the-boy-scout-rule)): reviewers report problems that predate the change as `[found]`, and the orchestrator adds `should` findings it dropped, mutants that survive without a `mutation_min` gate, questions you postponed and loop limits you stopped at. At approval it lists them; after your yes `issue-filer` files each through `scripts/tdd-issue`: a GitHub issue labelled `tdd-team:found` and `tdd-team:<kind>` (`bug`, `debt`, `test`, `docs`, `question`), with a hidden `<!-- tdd-team:found v1 {...} -->` block (kind, fingerprint, files) that tools can read back. The same item is never filed twice, and one closed as *not planned* is not filed again. A security problem is fixed on the branch when it is in the change's own lines; one that predates it becomes a **draft private security advisory** when the repository is public (it needs an admin or security-manager gh login, and is never downgraded to a public issue: a refusal stops and tells you), or an issue labelled `security` when the repository is private. The PR body links the filed issues and never names an advisory. At the start of each run the analyst runs `scripts/tdd-issue list` and the orchestrator asks whether related found items should be fixed on the same branch (`Closes #31`).
+
+## Small clean-ups (the Boy Scout Rule)
+
+The Boy Scout Rule says: leave the code a little cleaner than you found it. By default tdd-team does not follow it. A run changes only what its issue asks for, and older problems it notices are listed for you as [found items](#found-items), so a pull request never holds a surprise. The cost is that a one-line problem, such as an outdated comment, becomes an issue with a whole run of its own.
+
+This setting is the middle way. When it is on, a run may also fix a few tiny older problems in the files it is already changing. **It is off unless you turn it on, and with it off nothing changes.**
+
+**Turn it on** for a repository, in `.claude/paths.json` (commit it, so it holds for everyone):
+
+```json
+"boy_scout": true
+```
+
+Remove the line, or set it to `false`, to turn it off. It cannot be set for one computer only in `paths.local.json`.
+
+**What it may tidy.** At most five problems per run, each one of these:
+
+- a poor name that is used in that one file only;
+- dead code: something nothing in the project refers to;
+- a comment that is outdated, or only repeats what the code says.
+
+**What it never touches:**
+
+- a file the branch was not already changing, or one the branch itself added;
+- tests, documents, version files, release notes and settings;
+- code in a file that no test covers;
+- bugs, security problems and public names, however small: those stay found items for you to decide on;
+- anything that would change what the program does.
+
+It also never runs on a security unit, on a branch that is already pushed, or while addressing a review.
+
+**What you see.** The clean-ups come after the feature's own commits, together in one commit that starts with "tidy". For an issue about a cart total:
+
+```
+✨ feat(cart): show the total with tax (coverage: 84.10%)
+♻️ refactor(cart): tidy an old name and a stale comment (coverage: 84.10%)
+```
+
+They are listed when you are asked to approve the push, and again in the pull request:
+
+```
+Small clean-ups, in their own commit (3f2a91c):
+- src/cart.ts: renamed the local `x2` to `taxRate`
+- src/cart.ts: removed a comment about a discount that no longer exists
+```
+
+Don't want them in this pull request? Say so when you are asked to approve, or undo that one commit later with `git revert 3f2a91c`: the feature does not depend on it. A clean-up never changes the version number and does not appear in the changelog.
+
+**How the limits are kept.** A script, not only instructions, checks these before the commit is allowed: which files changed, that none was added or deleted, at most 40 changed lines (added and removed together), and that the clean-up is one separate commit. That behaviour stays the same is not something a script can prove. For that, a second agent reads every change, the tests that cover those files run unchanged, and the full test suite runs again before you are asked. If any of it fails, the clean-up is dropped, the feature goes on without it, and the problem is listed as a found item.
+
+**What it costs.** A few extra minutes per run that finds something to tidy, and one more run of your full test suite when the branch would not have needed one anyway. In a [campaign](plugins/tdd-team/README.md#campaigns) that last full run happens in any case. Units still never touch each other's files, because a clean-up stays inside the files its own unit changed.
 
 ## Simulator runs
 
@@ -519,10 +572,10 @@ Two modes, set by `release` in `.claude/paths.json`:
 | Agent | May write | May run |
 |---|---|---|
 | test-writer | `test` globs | git read, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `test` files |
-| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `src` and `deps` files |
+| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `src` and `deps` files; refactorer also `scripts/tidy start / check / drop`, and while a clean-up is open it writes only the files that script listed |
 | doc-writer | `docs` globs | — |
 | version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `scripts/tdd-changelog [--check]`, `scripts/tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
-| committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, test_suites, coverage |
+| committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, test_suites, coverage, `scripts/tidy check`; while a clean-up is open, only its one `refactor: tidy …` commit within the limits |
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test, test_suites |
 | issue-filer | its issue file (`.tdd-team/issue.md`, never committed) | git read, `scripts/tdd-issue list`, `scripts/tdd-issue file <kind> [<severity>]` |
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/`, `scripts/wait-result`, `scripts/artifact add` |
@@ -530,7 +583,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 | campaign-planner | — | git read, `gh issue view/list`, `scripts/campaign check / status / doctor`, `scripts/tdd-issue list` |
 | a session working a unit (`/tdd-team:unit`) | — | git read, `scripts/unit`, `scripts/campaign ready / may-push / approve / set <id> <unit> published --pr <n>`; answers and approvals as above |
 | git-publisher | its PR body file (`.tdd-team/pr-body.md`, never committed) | git read, `git push origin <current-branch>`, or an approved unit's branch in a session leading a campaign (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites and `scripts/test-select` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites and `scripts/test-select` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/tidy check`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
 
 With a `devices` list in `paths.json` (see [Simulator pool](plugins/tdd-team/README.md#simulator-pool)), every agent above that may run tests runs them only through `scripts/device-run`, and `xcodebuild` run directly is refused for all but simulator-runner. Agents may read the pool with the devices script's `list`, `destinations`, `udid` and `doctor`; creating and deleting them stays with you, `device-run` and the campaign's clean-up.
 
@@ -538,7 +591,7 @@ Every agent that has Bash may also search: on native macOS and Linux builds Clau
 
 On Swift, test-writer, test-reviewer, implementer, refactorer and the verifier may also read why a test failed from its result bundle, without asking you: `xcrun xcresulttool get test-results summary|tests|test-details [--test-id <id>] --path build/<name>.xcresult [--compact]`. Only those three read-only queries (never `export`, `merge`, `compare` or `metadata`, which write), and only on a bundle under `build/` in the project, symlinks included. The Swift template's test command passes `-derivedDataPath build/DerivedData`, so every run leaves its bundle in `build/DerivedData/Logs/Test/`, and `/tdd-team:init` adds `/build/` to `.git/info/exclude` unless git already ignores it.
 
-Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. In a linked worktree of the repository, that worktree is the project: an agent working there cannot write to the main checkout or to another unit's worktree. Outside the project an agent may read two things only: the output the app saved for its own session, and the Xcode DerivedData folder built from its own checkout. The second refusal of the same rule for the same agent (or of a call already refused to another agent of its role) ends that agent, with the refused call, the rule and the fix as its last words. Slips are refused every time, with what to do instead, but do not end an agent or block a campaign unit: a lint command from test-writer, since the verifier runs lint anyway; a plugin script called without quotes around its path or without its path; and one command that could only have read what the agent may read another way (`cat`, `head`, `tail`, `wc`, `sed -n '1,20p'`, `git grep`, a read-only `find`, `grep` or `ls` option it may not use, a search pattern with the wrong quotes). A command that writes, runs something, chains, redirects, follows links or names a file elsewhere is never a slip. The tenth slip of one agent is a loop and ends it like a repeated refusal; slips sent together count once. The guard compares against the final commands, after [calculated values](plugins/tdd-team/README.md#settings-shared-local-and-calculated) are filled in. The main session and other agents are not affected, except a session that took a campaign unit or leads a campaign. A branch that belongs to a campaign is pushed only at the exact commit you approved.
+Every command is split into words the way the shell would; anything the shell would interpret (pipes, `;`, `&&`, redirects, `$`, backticks, globs, braces, `~` expansion, newlines) is refused. Each allowed git and gh subcommand has its own flag allowlist, so unknown or abbreviated flags (`--upload-pack`, `--output`, `--exec`, `--force`, `-n` on commit, …) are refused too, and pushes must name exactly the current branch. `.claude/`, `.git/`, `.github/`, `CLAUDE.md` and writes through symlinks are never allowed. An internal error blocks the call instead of letting it through. In a linked worktree of the repository, that worktree is the project: an agent working there cannot write to the main checkout or to another unit's worktree. Outside the project an agent may read two things only: the output the app saved for its own session, and the Xcode DerivedData folder built from its own checkout. The second refusal of the same rule for the same agent (or of a call already refused to another agent of its role) ends that agent, with the refused call, the rule and the fix as its last words. Slips are refused every time, with what to do instead, but do not end an agent or block a campaign unit: a lint command from test-writer, since the verifier runs lint anyway; a plugin script called without quotes around its path or without its path; and one command that could only have read what the agent may read another way (`cat`, `head`, `tail`, `wc`, `sed -n '1,20p'`, `git grep`, a read-only `find`, `grep` or `ls` option it may not use, a search pattern with the wrong quotes); and a refused [clean-up](#small-clean-ups-the-boy-scout-rule), which is optional work. Apart from that, a command that writes, runs something, chains, redirects, follows links or names a file elsewhere is never a slip. The tenth slip of one agent is a loop and ends it like a repeated refusal; slips sent together count once. The guard compares against the final commands, after [calculated values](plugins/tdd-team/README.md#settings-shared-local-and-calculated) are filled in. The main session and other agents are not affected, except a session that took a campaign unit or leads a campaign. A branch that belongs to a campaign is pushed only at the exact commit you approved.
 
 The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Seatbelt on macOS), which `/tdd-team:init` turns on in the project's `.claude/settings.local.json` (kept out of git: its paths are per machine): `enabled`, `failIfUnavailable`, `allowUnsandboxedCommands: false`, the stack's package hosts plus GitHub under `network.allowedDomains`, its package cache under `filesystem.allowWrite`, and `enableWeakerNetworkIsolation` so `gh` can verify GitHub's certificate. On Swift with a `devices` list, the guard itself starts two of the plugin's scripts outside the sandbox, because a script cannot be excluded by its path: `device-run`, which runs only `xcodebuild test`, `xcodebuild build` and `muter run` as `paths.json` has them, and `devices`, which lists simulators and makes and deletes the campaign's own. It does so only for a call every rule has allowed, once per call, and the run ends when the call does. On Swift it also lists under `excludedCommands` the commands that cannot work inside Seatbelt: `xcodebuild test`/`build` and `muter run` (xctest needs a pseudo-terminal), `xcrun simctl list`/`ui`/`boot` (the simulator service is out of reach) and `swiftlint` (it fails there, so lint never exited 0); the guard still holds each agent to its own commands. When the repository's commits are signed through 1Password (`commit.gpgsign`, `gpg.format ssh`, `gpg.ssh.program` = `op-ssh-sign`), init also adds the 1Password agent socket, by its real path and nothing else, to `network.allowUnixSockets`, so committer can sign inside the sandbox; 1Password still asks you to approve signatures as it is set to. Other signers are not opened: init says so, and those commits have to be made outside the sandbox. The guard refuses any agent call that sets `dangerouslyDisableSandbox`, and the SessionStart hook warns when a repo with `paths.json` has the sandbox off, or has it on but lacks entries the installed init would add (settings written by an older plugin): it runs `scripts/tdd-init --check-sandbox`, which writes nothing, and names the missing entries so you know to rerun `/tdd-team:init`. Swift is the exception: `xcodebuild test` cannot run sandboxed (xctest needs a pseudo-terminal), so init excludes `xcodebuild test *` and `xcodebuild build *` and the guard's bare-command rule is the only control on them; it also allows writes to the per-user temp and cache folders (`getconf DARWIN_USER_TEMP_DIR`, `DARWIN_USER_CACHE_DIR`) for xccov and SwiftPM, and to `~/Library/Caches/com.apple.dt.Xcode/TestReport`, where `xcresulttool` leaves an empty folder per read (it finds that cache through `~/Library`, not `TMPDIR`). Rerun init in an existing Swift repo to pick up a new entry: it merges into the settings already there. A SwiftPM package's own `swift build` / `swift test` need `--disable-sandbox` in `paths.json`, since SwiftPM's sandbox cannot nest. The sandbox is not a full security boundary either: sandboxed commands can still read most files, so add `sandbox.credentials` entries for anything sensitive.
 
@@ -548,6 +601,7 @@ The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Se
 tests/guard.test.sh            # 690+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/guard-worktree.test.sh   # guard in a linked worktree, corrected commands, drop-file, stop after a repeated refusal
+tests/tidy.test.sh             # small clean-ups: off by default, which files, how many lines, one commit of their own
 tests/settings.test.sh         # paths.json with paths.local.json: calculated values, gates the local file cannot lower
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill
 tests/tdd-init.test.sh         # stack detection, paths.json kept without --force, CLAUDE.md merge, --check-facts, --release ci, sandbox block, mutation config, hints and the muter install
