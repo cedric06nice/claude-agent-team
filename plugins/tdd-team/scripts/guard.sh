@@ -70,19 +70,23 @@ run_log="$run_dir/run-log.sh"
 # counts once it is a few seconds old. The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
 # that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
 # NO_STOP=1 before deny: a slip, not a way around a rule, so repeating it blocks nothing. The refused step is another
-# agent's and runs anyway, or only the spelling of the plugin's path is wrong and the refusal gives the right one.
-NO_STOP=""
+# agent's and runs anyway, only the spelling is wrong, or the command could only have read what the agent may read
+# another way; the refusal says what to do instead. An agent that slips SLIP_LIMIT times is not reading it: that is a
+# loop, and ends like a repeated refusal.
+NO_STOP="" SLIP_LIMIT=10
 deny() {
-  local rule="line ${BASH_LINENO[0]}" what program said
+  local rule="line ${BASH_LINENO[0]}" what program said why=""
   what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input")
   program=$tool; [ "$tool" != Bash ] || { program=${what#"${what%%[![:space:]]*}"}; program=${program%%[[:space:]]*}; }
   said="tdd-team guard ($role): $*"
-  if [ -z "$NO_STOP" ] && refused_before "$rule" "$program" "$what"; then
-    said="Stopped after a repeated refusal ($role).
+  if [ -n "$NO_STOP" ]; then [ "$(slips_before)" -lt $((SLIP_LIMIT - 1)) ] || why="after $SLIP_LIMIT harmless slips"
+  elif refused_before "$rule" "$program" "$what"; then why="after a repeated refusal"; fi
+  { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" ${NO_STOP:+slip} <<<"$input"; } >/dev/null 2>&1 || true
+  if [ -n "$why" ]; then
+    said="Stopped $why ($role).
 Refused: $what
 Rule: $*
 Fix: do what the rule names, or have the person change the plan, .claude/paths.json or the role. Do not retry or work around it: report BLOCKED with these lines."
-    { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
     # a campaign's conductor reads this: the unit did not finish, it was stopped
     (cd "$root" && "$BASH" "$run_dir/unit" stopped-here --command "${what:0:1000}" --rule "$*" \
       --fix "do what the rule names, or change the plan, .claude/paths.json or the role") >/dev/null 2>&1 || true
@@ -90,19 +94,34 @@ Fix: do what the rule names, or have the person change the plan, .claude/paths.j
     jq -cn --arg r "$said" '{continue: false, stopReason: $r,
       hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}' && exit 0
   fi
-  { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" <<<"$input"; } >/dev/null 2>&1 || true
   echo "$said" >&2; exit 2
 }
-refused_before() {   # refused_before RULE PROGRAM CALL
+slip() { NO_STOP=1; deny "$*. This is not a blocker: do that and carry on"; }
+refusals() {   # refusals : the log of this session's refusals, or 1 for a main session, which has no agent id
   local session id log
   session=$(jq -r '.session_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
   id=$(jq -r '.agent_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
   [ -n "$session" ] && [ -n "$id" ] || return 1
   log="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)/tdd-team/runs/$session/events.jsonl"
-  [ -f "$log" ] || return 1
+  [ -f "$log" ] && printf '%s\n' "$log"
+}
+refused_before() {   # refused_before RULE PROGRAM CALL
+  local id log
+  log=$(refusals) || return 1
+  id=$(jq -r '.agent_id' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
   jq -Rne --argjson now "$(date +%s)" --arg role "$role" --arg id "$id" --arg rule "$1" --arg program "$2" --arg what "$3" '
-    any(inputs | fromjson? | select(.event == "refusal" and (.t // 0) < $now - 2 and .role == $role and .rule == $rule and .program == $program);
+    any(inputs | fromjson? | select(.event == "refusal" and .slip != true and (.t // 0) < $now - 2 and .role == $role and .rule == $rule and .program == $program);
       .agent_id == $id or .input == $what[0:300])' "$log" >/dev/null 2>&1
+}
+slips_before() {   # how many times this agent slipped before; calls sent together are one
+  local id log n=""
+  if log=$(refusals); then
+    id=$(jq -r '.agent_id' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
+    n=$(jq -Rn --argjson now "$(date +%s)" --arg id "$id" '
+      [inputs | fromjson? | select(.event == "refusal" and .slip == true and .agent_id == $id and (.t // 0) < $now - 2) | .t] | sort
+      | reduce .[] as $t ({n: 0, last: -9}; if $t - .last > 2 then .n += 1 else . end | .last = $t) | .n' "$log" 2>/dev/null)
+  fi
+  echo "${n:-0}"
 }
 allow() { exit 0; }
 
@@ -254,6 +273,81 @@ if [ "$tool" != Bash ]; then
   allow
 fi
 
+# --- what an agent may read ----------------------------------------------------
+proot=$(phys "$root")
+inside() {   # inside PATH : PATH, and every symlink on the way to it, stays in the project
+  local p=$1 d t n=0
+  [[ /$p/ == */../* ]] && return 1
+  [[ $p == /* ]] || p="$root/$p"
+  p=${p%/}; [ -n "$p" ] || return 1
+  [ "$p" = "$root" ] || [[ $p == "$root/"* ]] || return 1
+  while [ -L "$p" ] && [ ! -d "$p" ]; do   # a file symlink: follow it, at most 8 links
+    n=$((n + 1)); [ "$n" -le 8 ] || return 1
+    t=$(readlink "$p") || return 1
+    [[ $t == /* ]] || t="${p%/*}/$t"
+    p=$t
+  done
+  d=$p
+  [ -d "$d" ] || d=${d%/*}
+  while [ ! -d "$d" ] && [ -n "$d" ]; do d=${d%/*}; done
+  t=$(phys "${d:-/}")
+  [ -n "$t" ] && { [ "$t" = "$proot" ] || [[ $t == "$proot/"* ]]; }
+}
+# Two kinds of file outside the project may be read. Xcode keeps a run's results in its own DerivedData when the
+# command names no folder: readable when that folder's info.plist says it was built from this checkout. And
+# output the app saved for this very session: a background run's log, a long result.
+derived() {   # derived PATH : inside a DerivedData folder of this checkout
+  local base="${HOME:-/nonexistent}/Library/Developer/Xcode/DerivedData" name ws
+  [[ $1 == "$base/"?*/* ]] && [[ /$1/ != */../* ]] || return 1
+  name=${1#"$base/"}; name=${name%%/*}
+  ws=$(sed -n '/<key>WorkspacePath<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$base/$name/info.plist" 2>/dev/null)
+  [[ $ws == "$root/"* || $ws == "$proot/"* ]]
+}
+own_output() {   # own_output PATH : one output file of this session
+  local session transcript
+  [[ $1 == /* && /$1/ != */../* ]] || return 1
+  session=$(jq -r '.session_id // empty' <<<"$input")
+  [[ $session =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  [[ $1 =~ /claude(-[0-9]+)?/[^/]+/$session/tasks/[A-Za-z0-9_-]+\.output$ ]] && return 0
+  transcript=$(jq -r '.transcript_path // empty' <<<"$input")
+  [[ $transcript == */"$session.jsonl" ]] && [[ $1 == "${transcript%.jsonl}/tool-results/"* ]] && [[ ${1##*/tool-results/} != */* ]]
+}
+readable() { inside "$1" || derived "$1" || own_output "$1"; }
+# only_reads : W is one command that can only read, and only what this agent may read anyway. Such a call is refused
+# with what to use instead (slip). Whatever writes, runs something, follows links or names a file elsewhere is not one.
+only_reads() {
+  local i=1 a kind=${W[0]}
+  if [ "$kind" = git ]; then
+    case "${W[1]:-}" in grep|ls-files|ls-tree|blame|check-ignore) kind=git i=2 ;; *) return 1 ;; esac
+  fi
+  case "$kind" in
+    cat|head|tail|nl|wc|stat|ls|grep|find|git) ;;
+    sed) [ "${W[1]:-}" = -n ] && [[ ${W[2]:-} =~ ^[0-9]+(,([0-9]+|[$]))?p$ ]] || return 1; i=3 ;;
+    *) return 1 ;;
+  esac
+  for ((; i < ${#W[@]}; i++)); do
+    a=${W[$i]}
+    if [[ $a != -?* ]]; then readable "$a" || return 1; continue; fi
+    case "$kind:$a" in
+      *:--) ;;
+      ls:--dereference*|ls:*/*) return 1 ;;
+      ls:--*) ;;
+      ls:*) [[ $a != *[LH]* ]] || return 1 ;;
+      grep:--include=*|grep:--exclude=*|grep:--exclude-dir=*|grep:--max-count=*|grep:--context=*|grep:--color*|grep:--perl-regexp|\
+      grep:--only-matching|grep:--line-number|grep:--ignore-case|grep:--files-with-matches|grep:--count|grep:--word-regexp|\
+      grep:--fixed-strings|grep:--extended-regexp|grep:--recursive|grep:--invert-match|grep:--text|grep:--quiet) ;;
+      grep:--*|git:--*) return 1 ;;
+      grep:*|git:*) [[ $a != *[!A-Za-z0-9]*[!A-Za-z0-9]* && $a != *[fRSQzO]* ]] || return 1 ;;
+      find:-name|find:-iname|find:-path|find:-ipath|find:-wholename|find:-iwholename|find:-type|find:-maxdepth|find:-mindepth|\
+      find:-size|find:-mtime|find:-mmin|find:-regex|find:-iregex|find:-newer|find:-newermt|find:-perm|find:-ls|find:-printf|\
+      find:-not|find:-o|find:-or|find:-a|find:-and|find:-print|find:-print0|find:-prune|find:-empty|find:-depth|find:-P) ;;
+      find:*|sed:*|*:*/*) return 1 ;;
+      *:--*=*) [[ ${a#*=} != *[!0-9]* ]] || return 1 ;;
+    esac
+  done
+}
+READ_HINT="read a file, a run's output file too, with the Read tool (offset and limit for a part of it), search it with grep, count its lines with grep -c '' <file>"
+
 # --- shell commands: split into words ----------------------------------------
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "${BASH_SOURCE[0]%/*}/words-lib.sh"
@@ -290,6 +384,15 @@ if [[ $c != "\"$plugin_root/"* ]] && [[ $c == *CLAUDE_PLUGIN_ROOT* || $plugin_ro
   deny "the plugin's path must be one quoted word. Run exactly: $fixed"
 fi
 if ! split "$c"; then
+  split_err=$SPLIT_ERR
+  if SPLIT_LAX=1 split "$c" && [ ${#W[@]} -gt 0 ] && only_reads; then   # its spelling is all that is wrong
+    case "${W[0]}" in grep|find|ls) ;; *) slip "$split_err: $READ_HINT" ;; esac
+    if [[ "${W[*]}" == *\'* || $split_err == *"(found '"* ]]; then
+      slip "$split_err. Put the pattern in single quotes (--include='*.ts', -name '*.ts') and name folders, not globs"
+    fi
+    slip "$split_err. Run instead:$(printf " '%s'" "${W[@]}")"
+  fi
+  SPLIT_ERR=$split_err
   [[ $c =~ [{][a-z][a-z0-9_]*(:[A-Za-z0-9_.+-]+)?[}] ]] \
     && deny "${BASH_REMATCH[0]} is a setting, not shell text: run the final command that \"${BASH_SOURCE[0]%/*}/settings\" show prints ($c)"
   deny "$SPLIT_ERR: $c"
@@ -707,45 +810,6 @@ fi
 # Native builds give an agent that has Bash no Glob or Grep tool: it searches with find, grep and ls
 # (embedded bfs and ugrep). They stay read-only and inside the project: no actions that run or write,
 # no following symlinks out of it.
-proot=$(phys "$root")
-inside() {   # inside PATH : PATH, and every symlink on the way to it, stays in the project
-  local p=$1 d t n=0
-  [[ /$p/ == */../* ]] && return 1
-  [[ $p == /* ]] || p="$root/$p"
-  p=${p%/}; [ -n "$p" ] || return 1
-  [ "$p" = "$root" ] || [[ $p == "$root/"* ]] || return 1
-  while [ -L "$p" ] && [ ! -d "$p" ]; do   # a file symlink: follow it, at most 8 links
-    n=$((n + 1)); [ "$n" -le 8 ] || return 1
-    t=$(readlink "$p") || return 1
-    [[ $t == /* ]] || t="${p%/*}/$t"
-    p=$t
-  done
-  d=$p
-  [ -d "$d" ] || d=${d%/*}
-  while [ ! -d "$d" ] && [ -n "$d" ]; do d=${d%/*}; done
-  t=$(phys "${d:-/}")
-  [ -n "$t" ] && { [ "$t" = "$proot" ] || [[ $t == "$proot/"* ]]; }
-}
-# Two kinds of file outside the project may be read. Xcode keeps a run's results in its own DerivedData when the
-# command names no folder: readable when that folder's info.plist says it was built from this checkout. And
-# output the app saved for this very session: a background run's log, a long result.
-derived() {   # derived PATH : inside a DerivedData folder of this checkout
-  local base="${HOME:-/nonexistent}/Library/Developer/Xcode/DerivedData" name ws
-  [[ $1 == "$base/"?*/* ]] && [[ /$1/ != */../* ]] || return 1
-  name=${1#"$base/"}; name=${name%%/*}
-  ws=$(sed -n '/<key>WorkspacePath<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$base/$name/info.plist" 2>/dev/null)
-  [[ $ws == "$root/"* || $ws == "$proot/"* ]]
-}
-own_output() {   # own_output PATH : one output file of this session
-  local session transcript
-  [[ $1 == /* && /$1/ != */../* ]] || return 1
-  session=$(jq -r '.session_id // empty' <<<"$input")
-  [[ $session =~ ^[A-Za-z0-9_-]+$ ]] || return 1
-  [[ $1 =~ /claude(-[0-9]+)?/[^/]+/$session/tasks/[A-Za-z0-9_-]+\.output$ ]] && return 0
-  transcript=$(jq -r '.transcript_path // empty' <<<"$input")
-  [[ $transcript == */"$session.jsonl" ]] && [[ $1 == "${transcript%.jsonl}/tool-results/"* ]] && [[ ${1##*/tool-results/} != */* ]]
-}
-readable() { inside "$1" || derived "$1" || own_output "$1"; }
 search_find() {
   local i=1 n=${#W[@]} a
   while [ "$i" -lt "$n" ] && [ "${W[$i]}" = -P ]; do i=$((i + 1)); done
@@ -763,7 +827,8 @@ search_find() {
         [ "$a" = -newer ] && { inside "${W[$i]}" || deny "find stays inside the project: ${W[$i]}"; }
         i=$((i + 1)) ;;
       -not|-o|-or|-a|-and|-print|-print0|-prune|-empty|-depth|'('|')'|'!') ;;
-      *) deny "find: only read-only tests such as -name, -path, -type and -maxdepth (not $a)" ;;
+      *) only_reads && slip "find: without $a; for sizes and dates use ls -l"
+         deny "find: only read-only tests such as -name, -path, -type and -maxdepth (not $a)" ;;
     esac
   done
   allow
@@ -782,7 +847,10 @@ search_grep() {
       --line-number|--ignore-case|--files-with-matches|--files-without-match|--count|--word-regexp|\
       --fixed-strings|--extended-regexp|--recursive|--invert-match|--with-filename|--no-filename) continue ;;
       -?*)
-        [[ $a == --* || $a == *[!-rnilLcwxEFvohHsqI]* ]] && deny "grep: option not allowed: $a"
+        if [[ $a == --* || $a == *[!-rnilLcwxEFvohHsqI]* ]]; then
+          only_reads && slip "grep: without $a; -r -n -i -l -c -w -E -F -v -o -h are fine, the pattern in single quotes"
+          deny "grep: option not allowed: $a"
+        fi
         continue ;;
     esac
     # the pattern, unless -e gave it, then the paths
@@ -802,7 +870,11 @@ search_ls() {
   while [ "$i" -lt "${#W[@]}" ]; do
     a=${W[$i]}; i=$((i + 1))
     case "$a" in
-      -?*) [[ $a == --* || $a == *[!-lahRtrSdpFA1G]* ]] && deny "ls: option not allowed: $a" ;;
+      -?*)
+        if [[ $a == --* || $a == *[!-lahRtrSdpFA1G]* ]]; then
+          only_reads && slip "ls: without $a; -l -a -h -t -r -S -d -R -1 are fine"
+          deny "ls: option not allowed: $a"
+        fi ;;
       *) readable "$a" || deny "ls stays inside the project: $a" ;;
     esac
   done
@@ -1167,6 +1239,7 @@ if [ "$role" = simulator-runner ]; then
     done
     allow
   fi
+  only_reads && slip "${W[0]} is not a command here: $READ_HINT"
   deny "simulator-runner runs only 'xcodebuild test …', 'xcrun simctl list|ui|boot …', xcresulttool reads/exports and find/grep/ls: $c"
 fi
 
@@ -1462,4 +1535,5 @@ case "$role" in
       [ "$(npos)" -eq 0 ] || deny "gh repo view of this repository only"; allow; fi ;;
 esac
 
+only_reads && slip "${W[0]} ${W[1]:-} is not a command of $role: $READ_HINT"
 deny "command not allowed for $role: $c$SUITE_NOTE"
