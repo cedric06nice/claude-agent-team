@@ -71,14 +71,16 @@ case "$1" in
     files='[]' lines=""
     while IFS= read -r -d '' f; do
       [ -f "$f" ] && [ ! -L "$f" ] && [[ $f != *$'\n'* ]] || continue
-      matches "$f" src && ! matches "$f" test && ! matches "$f" version && ! matches "$f" notes || continue
+      matches "$f" src || continue
+      if matches "$f" test || matches "$f" version || matches "$f" notes; then continue; fi
       if grep -qF -- "GAP $f (" <<<"$selected"; then lines="${lines}SKIP $f (no test covers it)"$'\n'; continue; fi
       files=$(jq -c --arg f "$f" '. + [$f]' <<<"$files"); lines="${lines}FILE $f"$'\n'
     done < <(git diff -z --name-only --no-renames --diff-filter=M "$base" HEAD)
     printf '%s' "$lines"
     if [ "$files" = '[]' ]; then rm -f "$record"; echo "FILES: none"; exit 0; fi
-    mkdir -p "$own" && jq -n --arg h "$head" --argjson f "$files" '{schema: 1, head: $h, files: $f}' >"$record.$$" && mv "$record.$$" "$record" \
-      || die "cannot write $record"
+    if ! { mkdir -p "$own" && jq -n --arg h "$head" --argjson f "$files" '{schema: 1, head: $h, files: $f}' >"$record.$$" && mv "$record.$$" "$record"; }; then
+      die "cannot write $record"
+    fi
     echo "LIMIT: $max_lines changed lines, added and removed together" ;;
 
   check)
