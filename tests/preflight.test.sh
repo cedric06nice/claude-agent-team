@@ -49,6 +49,26 @@ is "$refs" "$(git -C "$main" for-each-ref)" 'no branch left'; is '' "$(git -C "$
 out=$(FREE_GB=1 pf); is 3 $? "a full disk: $out"; has 'only 1 GB of disk is free' "$out" 'is a gap'
 out=$(CWD=$main pf); is 3 $? "not in the main checkout: $out"; has 'worktree' "$out" 'says where'
 
+# every extra suite runs too: one that cannot pass in a new worktree is a gap before the plan, not after the work
+suites() { jq --argjson s "$1" '.test_suites = $s' "$main/.claude/paths.json" >"$wt/.claude/paths.json"; }
+suites '{"good": "true", "web": {"command": "false", "paths": ["web/*"]}, "sim": "xcodebuild test -scheme X", "open": "true {tests}"}'
+out=$(pf); is 3 $? "a suite that fails: a gap: $out"
+has 'GAP suite web fails' "$out" 'names it'; has 'worktree_copy' "$out" 'says how to bring what git ignores'
+has 'ok  suite good ran' "$out" 'one that passes'
+has 'NOTE suite sim was not run' "$out" 'xcodebuild leaves the sandbox only by itself'; has 'NOTE suite open was not run' "$out" 'a place to fill'
+suites '{"gpu": "false --snapshots", "other": "false --snapshots x"}'
+cp "$main/.claude/settings.local.json" "$tmp/local.json"; jq '.sandbox.excludedCommands = ["false --snapshots"]' "$tmp/local.json" >"$main/.claude/settings.local.json"
+out=$(pf); has 'NOTE suite gpu was not run' "$out" 'one the settings run outside the sandbox proves nothing in here'; has 'GAP suite other fails' "$out" 'only that very command'
+cp "$tmp/local.json" "$main/.claude/settings.local.json"
+suites '{"web": "false"}'
+out=$(cd "$wt" && "$shell" "$repo/plugins/tdd-team/scripts/preflight" --quick 2>&1); case "$out" in *'suite web'*) ko '--quick leaves the suites out' ;; *) ok ;; esac
+# the ignored folders the units need
+echo 'deps/' >>"$main/.git/info/exclude"; mkdir "$main/deps"; echo d >"$main/deps/d"
+jq '.worktree_copy = ["deps", "gone"] | .test_suites = {deps: "test -f deps/d"}' "$main/.claude/paths.json" >"$wt/.claude/paths.json"
+out=$(pf); has 'ok  suite deps ran' "$out" 'they are here before the suites run'
+has 'GAP worktree_copy: gone' "$out" 'one the main checkout lacks is a gap'
+git -C "$wt" checkout -q -- .claude/paths.json
+
 # several gaps at once, each with a fix; none hides another
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPhone 99"], "commands": {"test": "xcodebuild test {destinations}", "lint": "nosuchtool --strict", "format": "{tool:alsomissing} ."}}' >"$wt/.claude/paths.json"
 sed -i.bak 's/"lint": /"mutation": "muter run --files-to-mutate", "lint": /' "$wt/.claude/paths.json"; rm "$wt/.claude/paths.json.bak"

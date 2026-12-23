@@ -124,7 +124,18 @@ Keys in `.claude/paths.json` (all optional):
 | `campaign.max_parallel` | 3 | units running at once (`"auto"`: as many as have room for their simulators) |
 | `campaign.max_simulators` (older name: `max_devices_running`) | `"auto"`: one per 8 GiB of memory | test runs on simulators at once, across every worktree |
 
-Untracked files a new worktree needs (for example `.env.local`) go in a `.worktreeinclude` file, which Claude Code reads when it makes one.
+**What a new worktree lacks.** It has only what git tracks: no `node_modules`, no resolved Swift packages. The sandbox lets no command write a repository's `.git/hooks` or `.git/config`, so Swift Package Manager cannot clone a package there either. List what the tests need in `paths.json`, as paths or globs:
+
+```json
+"worktree_copy": [
+  "tools/web/node_modules",
+  "Packages/*/.build/checkouts", "Packages/*/.build/repositories", "Packages/*/.build/workspace-state.json"
+]
+```
+
+The guard hook copies them from the main checkout before `unit start` and `preflight`, outside the sandbox. It copies only files git ignores, replaces nothing, never touches `.claude`, and installs or runs nothing. So keep the main checkout installed and its packages resolved. A unit that itself adds or updates a package cannot fetch it in the sandbox: resolve it for that unit yourself. For small files such as `.env.local`, a `.worktreeinclude` file, which Claude Code reads when it makes a worktree, does as well; it leaves out folders that are git repositories themselves, as Swift packages are.
+
+**A suite the sandbox stops.** Some tests need what no sandbox setting opens, for example image snapshots of SwiftUI views, which are drawn with the graphics chip. Add that suite's exact command, without a wildcard, to `sandbox.excludedCommands` in `.claude/settings.local.json`: only that command then runs outside. `preflight` runs every other suite and names this one as not run.
 
 Needs git 2.20 or later, `gh` logged in and `jq`; `campaign check` says what is missing. Nothing is merged, force-pushed or pushed without your yes, and nothing touches the default branch.
 

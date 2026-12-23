@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # preflight — before any unit of a campaign starts: try everything its units will need, and report every gap at once.
 #
-#   preflight [--quick]      --quick leaves out the project's own tests, lint and coverage
+#   preflight [--quick]      --quick leaves out the project's own tests, extra suites, lint and coverage
 #
 # Run it where the units will run: in a worktree the app made, in a session with the same settings. Only there does a
 # pass prove anything. Every check runs even after one fails. Each gap is "GAP <what>" and "  fix: <exact fix>"; a NOTE
@@ -97,10 +97,15 @@ specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}
 want=2; [ "$specs" = 0 ] || want=15
 if [ "${free:-0}" -ge $want ]; then ok "disk: $free GB free"; else gap "only ${free:-0} GB of disk is free" "free at least $want GB: each unit has its own build, and mutation testing copies the project"; fi
 
+# the ignored folders a new worktree lacks: the guard copied them, this says which it could not
+if o=$("$BASH" "$here/worktree-copy" 2>&1 >/dev/null </dev/null); then [ "$(jq '.worktree_copy | arrays | length' <<<"$cfg_json")" = "" ] || ok "the folders in worktree_copy"
+else while IFS= read -r l; do gap "worktree_copy: $l" "install or build it in the main checkout, or correct \"worktree_copy\" in paths.json"; done <<<"$o"; fi
+
 # --- every program the commands start ---------------------------------------------------------------------------------
 filled() { printf '%s\n' "$1" | sed 's/[{][^}]*[}]/x/g'; }   # filled COMMAND : a word in each place left to fill
-runs() {   # runs KEY : its command as words in W, when its program is here; a missing one is a gap already. open=1 when a place is left to fill
-  local t; t=$(jq -r --arg k "$1" '.commands[$k] // empty | strings' <<<"$cfg_json"); open=0
+runs() { starts "$(jq -r --arg k "$1" '.commands[$k] // empty | strings' <<<"$cfg_json")"; }
+starts() {   # starts COMMAND : its words in W, when its program is here; a missing one is a gap already. open=1 when a place is left to fill
+  local t=$1; open=0
   [ -n "$t" ] && [[ $t != "{"* ]] || return 1
   if [[ $t == *"{"*"}"* ]]; then open=1; t=$(filled "$t"); fi
   split "$t" && [ ${#W[@]} -gt 0 ] && PATH="$PATH:$(settings_path_extra)" type -P "${W[0]}" >/dev/null
@@ -167,6 +172,15 @@ if [ $quick = 0 ] && [ $sims = 1 ]; then
       else ok "$k ran"; fi
     else gap "$k fails before any unit has changed anything: $(first "$o")" "make it pass on ${def#origin/} first"; fi
   done
+  excluded=$(cat {"$root","$main","$HOME"}/.claude/settings.json {"$root","$main"}/.claude/settings.local.json 2>/dev/null | jq -r '.sandbox.excludedCommands? // [] | .[]? | strings' 2>/dev/null)
+  while IFS=$'\t' read -r k t; do   # the extra suites: a unit is finished only when each has passed
+    [ -n "$k" ] && starts "$t" || continue
+    case "${W[0]}" in swiftlint|xcodebuild|xcrun) note "suite $k was not run: ${W[0]} leaves the sandbox only as a command of its own"; continue ;; esac
+    if grep -qxF -- "$t" <<<"$excluded"; then note "suite $k was not run: your settings run it outside the sandbox, and only as a command of its own"; continue; fi
+    [ $open = 0 ] || { note "suite $k was not run: its command has a place to fill"; continue; }
+    if o=$(PATH="$PATH:$(settings_path_extra)" "${W[@]}" 2>&1 </dev/null); then ok "suite $k ran"
+    else gap "suite $k fails before any unit has changed anything (exit $?): $(grep -v '^[[:space:]]*$' <<<"$o" | tail -n 1 | cut -c1-200)" "run it in the main checkout: if it fails there, make it pass on ${def#origin/} first; if it passes, a new worktree lacks something git ignores (list its folder in \"worktree_copy\" in paths.json) or the sandbox stops it"; fi
+  done < <(jq -r '(((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects)) | to_entries[] | [.key, (.value | if type == "object" then .command else . end | strings)] | @tsv' <<<"$cfg_json")
   after=$(git status --porcelain 2>/dev/null)
   [ "$after" = "$before" ] || gap "the project's commands leave files git does not ignore: $(comm -13 <(sort <<<"$before") <(sort <<<"$after") | cut -c4- | paste -sd ' ' - | cut -c1-200)" "add them to .gitignore (a unit counts as finished only with nothing uncommitted), then delete them here"
 fi

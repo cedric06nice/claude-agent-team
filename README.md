@@ -433,6 +433,7 @@ claude-agent-team/
 │   ├── scripts/unit                     what a unit reports: status, questions, answers, the finished check
 │   ├── scripts/evidence.sh              hook: which gates passed on which commit
 │   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
+│   ├── scripts/worktree-copy            brings the ignored folders a project lists (worktree_copy) into a new worktree
 │   ├── scripts/unit-stop.sh             hook: a unit's session never stops without saying how the unit stands
 │   ├── scripts/outside.sh               starts the simulator scripts outside the sandbox, for a call the guard allowed
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
@@ -557,6 +558,7 @@ tests/run-log.test.sh          # run log lines, hand-back capture, never blocks 
 tests/tdd-report.test.sh       # report per branch across sessions, token dedup, unknown fields, resume summary
 tests/tdd-issue.test.sh        # found items: issues, dedupe, private advisories on public repos
 tests/preflight.test.sh        # every gap in one list, each with its fix, and nothing left behind
+tests/worktree-copy.test.sh    # ignored folders for a new worktree: only listed, only ignored, never settings, never through a link
 tests/lock.test.sh             # locks between sessions: one holder at a time, a dead holder's lock taken over once
 tests/unit.test.sh             # a unit's status, questions, answers, evidence per commit, who may write each, and a silent stop
 tests/campaign.test.sh         # campaign record: wait or stack, what may start, approvals, restack, clean-up after a merge
