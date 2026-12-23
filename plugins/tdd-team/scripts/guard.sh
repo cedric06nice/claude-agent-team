@@ -69,7 +69,8 @@ run_log="$run_dir/run-log.sh"
 # Calls an agent sends together are one try: it has not read the first refusal when the second comes, so one only
 # counts once it is a few seconds old. The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
 # that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
-# NO_STOP=1 before deny: the refused step is another agent's and runs anyway, so repeating it blocks nothing.
+# NO_STOP=1 before deny: a slip, not a way around a rule, so repeating it blocks nothing. The refused step is another
+# agent's and runs anyway, or only the spelling of the plugin's path is wrong and the refusal gives the right one.
 NO_STOP=""
 deny() {
   local rule="line ${BASH_LINENO[0]}" what program said
@@ -285,6 +286,7 @@ requote() {   # requote COMMAND : the same call with the script path quoted, whe
   return 1
 }
 if [[ $c != "\"$plugin_root/"* ]] && [[ $c == *CLAUDE_PLUGIN_ROOT* || $plugin_root == *' '* ]] && fixed=$(requote "$c"); then
+  NO_STOP=1
   deny "the plugin's path must be one quoted word. Run exactly: $fixed"
 fi
 if ! split "$c"; then
@@ -304,7 +306,7 @@ if plugin_script "${w0##*/}"; then
     */*)
       [ "$(phys "${w0%/*}")" = "$plugin_root/scripts" ] || deny "${w0##*/} runs only from this plugin's scripts folder: \"$plugin_root/scripts/${w0##*/}\" (got $w0)"
       W[0]=${w0##*/} ;;
-    *) deny "call plugin scripts by full path: \"$plugin_root/scripts/$w0\"" ;;
+    *) NO_STOP=1; deny "call plugin scripts by full path: \"$plugin_root/scripts/$w0\"" ;;
   esac
 fi
 

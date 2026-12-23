@@ -192,6 +192,25 @@ done
 AID=next-agent; out=$(hook test-writer Bash 'swiftlint --strict'); is 2 $? 'nor does it stop the next test-writer'
 is '' "$(state)" 'the unit is not marked blocked'
 is 5 "$(cat "$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team/runs/$SID/events.jsonl" | jq -s 'map(select(.event == "refusal")) | length')" 'every lint refusal is still in the run report'
+# a plugin script whose path is only misspelled: the refusal gives the right call, so repeating the slip blocks nothing
+fresh
+for x in "$T/settings show" "$T/settings show" '${CLAUDE_PLUGIN_ROOT}/scripts/settings show' "${T// /\\ }/settings show" 'settings show' 'settings show'; do
+  out=$(hook verifier Bash "$x"); is 2 $? "refused, never stopped: $x"
+  has "\"$T/settings\"" "$out" "gives the path to use: $x"
+  later
+done
+AID=next-agent; out=$(hook verifier Bash "$T/settings show"); is 2 $? 'nor does it stop the next verifier'; later
+is '' "$(state)" 'a misspelled path leaves the unit running'
+hook verifier Bash "\"$T/settings\" show" >/dev/null; is 0 $? 'the call it gave runs'
+hook verifier Bash "$T/drop-file test/old.swift" >/dev/null; later
+hook verifier Bash "\"$T/drop-file\" test/old.swift" >/dev/null; is 2 $? 'the right spelling still meets every rule'; later
+out=$(hook verifier Bash "\"$T/drop-file\" test/old.swift"); is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'and breaking that rule twice stops the agent'
+is blocked "$(state)" 'and blocks the unit'; rm "$common/tdd-team/campaigns/lint/u1/status.json"
+fresh
+hook verifier Bash "$tmp/other/settings show" >/dev/null; later; out=$(hook verifier Bash "$tmp/other/settings show")
+is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'a script of the same name from another folder is not a spelling slip'
+rm -f "$common/tdd-team/campaigns/lint/u1/status.json"
+fresh
 hook test-writer Bash 'npm install a' >/dev/null; later; out=$(hook test-writer Bash 'npm install b')
 is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'any other repeated refusal still stops test-writer'
 is blocked "$(state)" 'and marks the unit blocked'
