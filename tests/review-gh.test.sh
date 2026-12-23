@@ -179,6 +179,10 @@ refuse_review 'AI in body'       '{"body":"Reviewed by Claude"}'
 refuse_review 'AI word'          '{"body":"An AI found this"}'
 refuse_review 'LLM in comment'   '{"body":"x","comments":[{"path":"src/menu/filter.ts","line":12,"body":"llm says"}]}'
 refuse_review 'generated with'   '{"body":"Generated with some tool"}'
+# more text than a pipe holds after the word: the check must still see it
+long=$(printf 'x%.0s' $(seq 1 60) | tr -d '\n'); long=$(for _ in $(seq 1 3000); do echo "$long"; done)
+refuse_review 'AI early in a long review' "$(jq -nc --arg l "$long" '{body: ("Reviewed by Claude\n" + $l)}')"
+refuse_review 'AI word early in a long review' "$(jq -nc --arg l "$long" '{body: ("An AI found this\n" + $l)}')"
 review '{"body":"Said: maintain, paid, AIM fine"}'
 reset; rg review 12; expect_eq 'review: words that merely contain ai pass' 0 $?
 rm -f "$ws/review.json"; reset; rg review 12; code=$?

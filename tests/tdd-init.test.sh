@@ -389,6 +389,8 @@ echo '{"stack": "typescript", "notes": ["CHANGELOG.md"]}' >"$proj/.claude/paths.
 run; expect_code 'hand-written changelog: succeeds' 0 $?
 expect_lacks 'hand-written changelog: no key (releases would drop its sections)' "$(paths)" '"changelog"'
 expect_out 'hand-written changelog: points at --backfill' 'tdd-changelog --backfill --file CHANGELOG.md'
+for i in $(seq 1 9000); do echo "## Old release $i"; done >>"$proj/CHANGELOG.md"
+run; expect_out 'a long hand-written changelog too' 'tdd-changelog --backfill --file CHANGELOG.md'
 
 # --- the Bash sandbox: .claude/settings.local.json ---------------------------------------
 local_json() { cat "$proj/.claude/settings.local.json" 2>/dev/null; }

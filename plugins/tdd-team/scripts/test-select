@@ -139,7 +139,7 @@ map_source() {   # map_source FILE : selects tests for one changed source file; 
         [ -n "$ty" ] || continue
         while IFS= read -r t; do
           [ -n "$t" ] && [ "${t##*.}" = swift ] || continue
-          if swift_classes "$t" | grep -qx "${ty}Tests"; then
+          if grep -qx "${ty}Tests" < <(swift_classes "$t"); then
             add_test "${t%%/*}/${ty}Tests" "$f" "tests $ty"; found=0
           elif grep -qE "(^|[^A-Za-z0-9_])${ty}([^A-Za-z0-9_]|$)" "$t" 2>/dev/null; then
             while IFS= read -r id; do [ -n "$id" ] && { add_test "$id" "$f" "uses $ty"; found=0; }; done < <(swift_ids "$t")
