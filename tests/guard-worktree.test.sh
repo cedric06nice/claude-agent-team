@@ -177,5 +177,26 @@ fresh
 hook verifier Bash 'git status | head' >/dev/null; later; out=$(hook verifier Bash 'git log | tail')
 is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'shell syntax twice'
 
+# lint asked of test-writer by mistake: refused each time, but the verifier lints next, so nothing is blocked
+state() { jq -r .state "$common/tdd-team/campaigns/lint/u1/status.json" 2>/dev/null; }
+common=$(git -C "$main" rev-parse --absolute-git-dir)
+mkdir -p "$common/tdd-team/campaigns/lint"
+echo '[{"unit": "u1", "branch": "feat/1-x", "state": "running", "issues": [1]}]' >"$common/tdd-team/campaigns/lint/units.json"
+fresh
+for x in 'swiftlint lint' 'swiftlint --strict' 'swiftlint --strict' 'bunx eslint .'; do
+  out=$(hook test-writer Bash "$x"); is 2 $? "test-writer never lints: $x"
+  has 'verifier' "$out" "says who lints: $x"; has 'not a blocker' "$out" "and to carry on: $x"
+  case "$out" in *'report BLOCKED'*|*continue*) ko "a lint refusal stopped the agent: $x" ;; *) ok ;; esac
+  later
+done
+AID=next-agent; out=$(hook test-writer Bash 'swiftlint --strict'); is 2 $? 'nor does it stop the next test-writer'
+is '' "$(state)" 'the unit is not marked blocked'
+is 5 "$(cat "$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team/runs/$SID/events.jsonl" | jq -s 'map(select(.event == "refusal")) | length')" 'every lint refusal is still in the run report'
+hook test-writer Bash 'npm install a' >/dev/null; later; out=$(hook test-writer Bash 'npm install b')
+is false "$(jq -r .continue <<<"$out" 2>/dev/null)" 'any other repeated refusal still stops test-writer'
+is blocked "$(state)" 'and marks the unit blocked'
+allow implementer Bash 'swiftlint lint'
+allow verifier Bash 'swiftlint lint'
+
 echo "guard-worktree tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
