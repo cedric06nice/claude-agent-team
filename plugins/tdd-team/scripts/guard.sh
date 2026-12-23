@@ -69,12 +69,15 @@ run_log="$run_dir/run-log.sh"
 # Calls an agent sends together are one try: it has not read the first refusal when the second comes, so one only
 # counts once it is a few seconds old. The same rule refused twice for one agent, or the exact call refused before to another agent of its role, ends
 # that agent: a third try would be a way around the rule. Its last words are the call, the rule and the fix.
+# NO_STOP=1 before deny: a slip, not a way around a rule, so repeating it blocks nothing. The refused step is another
+# agent's and runs anyway, or only the spelling of the plugin's path is wrong and the refusal gives the right one.
+NO_STOP=""
 deny() {
   local rule="line ${BASH_LINENO[0]}" what program said
   what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input")
   program=$tool; [ "$tool" != Bash ] || { program=${what#"${what%%[![:space:]]*}"}; program=${program%%[[:space:]]*}; }
   said="tdd-team guard ($role): $*"
-  if refused_before "$rule" "$program" "$what"; then
+  if [ -z "$NO_STOP" ] && refused_before "$rule" "$program" "$what"; then
     said="Stopped after a repeated refusal ($role).
 Refused: $what
 Rule: $*
@@ -283,6 +286,7 @@ requote() {   # requote COMMAND : the same call with the script path quoted, whe
   return 1
 }
 if [[ $c != "\"$plugin_root/"* ]] && [[ $c == *CLAUDE_PLUGIN_ROOT* || $plugin_root == *' '* ]] && fixed=$(requote "$c"); then
+  NO_STOP=1
   deny "the plugin's path must be one quoted word. Run exactly: $fixed"
 fi
 if ! split "$c"; then
@@ -302,7 +306,7 @@ if plugin_script "${w0##*/}"; then
     */*)
       [ "$(phys "${w0%/*}")" = "$plugin_root/scripts" ] || deny "${w0##*/} runs only from this plugin's scripts folder: \"$plugin_root/scripts/${w0##*/}\" (got $w0)"
       W[0]=${w0##*/} ;;
-    *) deny "call plugin scripts by full path: \"$plugin_root/scripts/$w0\"" ;;
+    *) NO_STOP=1; deny "call plugin scripts by full path: \"$plugin_root/scripts/$w0\"" ;;
   esac
 fi
 
@@ -511,6 +515,13 @@ is_targeted() {
     *) return 1 ;;
   esac
   return 0
+}
+
+# the project's lint command, or a linter called another way (swiftlint --strict, bunx eslint .)
+is_lint() {
+  is_cmd lint && return 0
+  case "${W[0]} ${W[1]:-}" in *lint\ *|"bunx "*lint|"npx "*lint) return 0 ;; esac
+  return 1
 }
 
 # the exact project command from paths.json, no extra words (read-only checks such as format_check,
@@ -1252,7 +1263,11 @@ case "$role" in
     is_cmd test coverage coverage_report && allow
     is_suite && allow
     is_targeted && allow
-    is_exact format_check && allow ;;
+    is_exact format_check && allow
+    if is_lint; then
+      NO_STOP=1
+      deny "test-writer does not lint: the verifier runs lint after you. Carry on without it; this is not a blocker"
+    fi ;;
 
   test-reviewer)
     is_cmd test coverage coverage_report && allow

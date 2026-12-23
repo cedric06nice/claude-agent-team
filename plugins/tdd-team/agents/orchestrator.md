@@ -77,6 +77,7 @@ The guard refuses commit messages that break the format or exceed 72 characters,
 - Tests and production code always come from different agents.
 - A targeted simulator run (one test or class, a named simulator, a test plan, a result bundle to look at) goes to `simulator-runner`, never to the user as a command to type: it runs it and reports the failures and screenshots. Show the user its verdict line and failures.
 - Never ask an agent to lower coverage, skip tests, disable lint rules or use `--no-verify`.
+- Never ask `test-writer` to lint, in RED or when you send it back: it may not, and the `verifier` runs lint in the next verify.
 - Inner loops run targeted tests only; the full suite runs in Full verify (8b, and after a merge or rebase in 10), never in a loop.
 - An agent blocked by the guard hook is a real blocker: never reroute the same action through another agent to get around it. One that ends with "Stopped after a repeated refusal" was stopped on purpose: report its refused call, rule and fix as they are, and do not start it again on the same plan.
 - Keep the user informed in one line per stage: `✓ RED done — 14 tests, 3 layers`.
