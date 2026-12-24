@@ -24,7 +24,7 @@ expect_eq() { if [ "$2" = "$3" ]; then ok; else ko "$1: got '$3', want '$2'"; fi
 # --- stub tools: each prints where it ran and with what, and exits with $STUB/rc-<name> or 0 -----------
 export STUB="$tmp/stub"
 mkdir -p "$STUB" "$tmp/bin"
-for t in faketest fakecov fakelint fakefmt fakemut bun flutter tdd-release; do
+for t in faketest fakecov fakelint fakefmt fakemut muter bun flutter tdd-release; do
   cat >"$tmp/bin/$t" <<EOF
 #!/usr/bin/env bash
 printf '%s|%s|' "$t" "\$PWD"; for a in "\$@"; do printf '[%s]' "\$a"; done; echo
@@ -128,6 +128,32 @@ jq -n --arg t "$wt/evil" '{tools: {faketest: $t}, values: {scheme: "Evil"}}' >"$
 rr 3 test; if [ ! -e "$tmp/pwned" ] && ! grep -q Evil "$tmp/out"; then ok; else ko "a local file the pull request brings was used: $(out)"; fi
 rm -f "$wt/.claude/paths.local.json" "$wt/evil"
 rr 3 lint; code=$?; if [ "$code" -ne 0 ] && ! grep -q '^fakelint|' "$tmp/out"; then ok; else ko "an unknown {value} never runs: $code $(out)"; fi
+
+# mutation_device: muter gets a copy of its file that names that simulator
+jq '.commands.mutation = "muter run --files-to-mutate" | .mutation_device = "iPhone Duo"' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
+git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null; git -C "$proj" fetch -q origin
+printf '%s\n' '- -destination' '- platform=iOS Simulator,name=iPhone 17,OS=27.3' >"$wt/muter.conf.yml"
+rr 3 mutation App/A.swift; expect_eq 'mutation_device: muter reads a changed copy' "muter|$wt|[run][-c][${wt%/wt}/muter.conf.yml][--files-to-mutate][App/A.swift]" "$(out | tail -1)"
+expect_eq 'which names that simulator' '- platform=iOS Simulator,name=iPhone Duo' "$(tail -1 "${wt%/wt}/muter.conf.yml")"
+expect_eq 'the pull request file stays' '- platform=iOS Simulator,name=iPhone 17,OS=27.3' "$(tail -1 "$wt/muter.conf.yml")"
+echo '{"mutation_device": "iPhone Air"}' >"$proj/.claude/paths.local.json"
+rr 3 mutation App/A.swift; expect_eq 'this computer may pick another' '- platform=iOS Simulator,name=iPhone Air' "$(tail -1 "${wt%/wt}/muter.conf.yml")"
+rm -f "$proj/.claude/paths.local.json" "$wt/muter.conf.yml"
+
+# mutation_packages: each package is mutated in its own folder, its files never beside others
+jq '.mutation_packages = ["Pk/Core"]' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
+git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null; git -C "$proj" fetch -q origin
+rr 3 mutation Pk/Core/S/a.swift; code=$?; if [ "$code" -ne 0 ] && grep -q 'no Package.swift' "$tmp/err"; then ok; else ko "a package that is not there: $code $(err)"; fi
+mkdir -p "$wt/Pk/Core_muter_logs" "$wt/Pk/Core/S"; echo p >"$wt/Pk/Core/Package.swift"; printf 'executable: /usr/bin/swift\narguments:\n- test\n' >"$wt/Pk/Core/muter.conf.yml"
+cp "$tmp/bin/muter" "$tmp/muter.keep"; echo 'case $PWD in */Pk/Core) mkdir "${PWD}_mutated" "${PWD}_muter_logs" || exit 9; exit "$(cat "$STUB/rc-pk" 2>/dev/null || echo 0)" ;; esac' >"$tmp/x"
+{ sed '$d' "$tmp/muter.keep"; cat "$tmp/x"; tail -1 "$tmp/muter.keep"; } >"$tmp/bin/muter"
+rr 3 mutation Pk/Core/S/a.swift App/A.swift Pk/Core/S/b.swift; expect_eq 'both runs passed' 0 $?
+expect_eq 'one run in the package, one for the rest' "muter|$wt/Pk/Core|[run][--files-to-mutate][S/a.swift,S/b.swift]
+muter|$wt|[run][--files-to-mutate][App/A.swift]" "$(grep '^muter|' "$tmp/out")"
+expect_eq 'nothing of it stays' 'Core' "$(ls "$wt/Pk")"
+echo 4 >"$STUB/rc-pk"; rr 3 mutation Pk/Core/S/a.swift App/A.swift; expect_eq 'one that failed is not hidden by the other' 4 $?; rm "$STUB/rc-pk"
+echo 5 >"$STUB/rc-muter"; rr 3 mutation Pk/Core/S/a.swift App/A.swift; expect_eq 'nor the other way round' 5 $?; rm "$STUB/rc-muter"
+cp "$tmp/muter.keep" "$tmp/bin/muter"; rm -r "$wt/Pk"
 
 # --- release checks through tdd-release -----------------------------------------------------------------------
 rr 3 release-dry-run; expect_eq 'release-dry-run' "tdd-release|$wt|[--dry-run]" "$(out | tail -1)"

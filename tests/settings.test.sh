@@ -82,6 +82,12 @@ has '{typo}' "$out" 'every gap is listed, not only the first'
 printf '#!/bin/sh\n' >"$tmp/bin/muter"; chmod +x "$tmp/bin/muter"
 echo '{"stack": "swift", "commands": {"mutation": "{tool:muter} run"}}' | shared
 is 'muter run' "$(get .commands.mutation)" 'a program that must leave the sandbox keeps its bare name'
+for v in '"Packages/Core"' '[""]' '["/abs"]' '["a/../b"]' '["../a"]' '["a/"]' '["./a"]' '["-x"]' '["a;b"]' '[3]'; do
+  echo "{\"stack\": \"swift\", \"mutation_packages\": $v}" | shared
+  has 'mutation_packages must be' "$(run json)" "mutation_packages: $v"
+done
+echo '{"stack": "swift", "mutation_packages": ["Packages/Core", "Packages/Core Kit/.Sub"]}' | shared
+is 'Packages/Core' "$(get '.mutation_packages[0]')" 'package folders'
 
 # --- the local file --------------------------------------------------------------------------------------
 shared <<'J'
@@ -102,6 +108,9 @@ out=$(run show)
 has 'paths.local.json' "$out" 'show says a value came from the local file'
 has "$tmp/other tools/fakebun" "$out" 'show prints the final command'
 
+mine <<<'{"mutation_device": "iPhone SE (3rd generation),OS=26.0"}'
+is 'iPhone SE (3rd generation),OS=26.0' "$(get .mutation_device)" 'this computer may pick its own simulator for mutation testing'
+
 refused() {   # refused WHAT JSON : this local file must be refused, naming WHAT
   local o c; mine <<<"$2"; o=$(run json); c=$?
   [ $c -ne 0 ] && ok || ko "local file accepted: $1"
@@ -111,6 +120,11 @@ refused coverage_min '{"coverage_min": 74.99}'
 refused coverage_changed_min '{"coverage_changed_min": 10}'
 refused mutation_min '{"mutation_min": "none"}'
 refused commands '{"commands": {"test": "true"}}'
+refused mutation_device '{"mutation_device": ["iPhone 17"]}'
+refused mutation_device '{"mutation_device": ""}'
+refused mutation_device '{"mutation_device": "iPhone 17\u0027 x"}'
+refused mutation_device '{"devices": [], "mutation_device": "iPhone 17"}'
+refused mutation_packages '{"mutation_packages": ["Packages/Core"]}'
 refused src '{"src": ["*"]}'
 refused test '{"test": ["*"]}'
 refused release '{"release": "ci"}'

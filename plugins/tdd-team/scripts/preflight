@@ -92,6 +92,11 @@ else note "the names in CLAUDE.md and paths.json could not be checked (tdd-init 
 [ -n "$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*')" ] || gap "there is no vX.Y.Z release tag: a unit's version is counted from the latest one" "tag the last release on ${def#origin/} and push the tag, for example git tag v0.1.0"
 m=$(jq -r '.commands.mutation // empty | strings' <<<"$cfg_json")
 if [[ $m == muter\ * ]] && [ ! -f muter.conf.yml ] && [ ! -f muter.conf.json ]; then gap "mutation testing has no muter.conf.yml" "run muter init once in the main checkout, check it, and commit it (or take \"mutation\" out of paths.json)"; fi
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  if [[ $m != muter\ run* ]]; then gap "mutation_packages is set, but commands.mutation is not muter run" "set commands.mutation to \"muter run --files-to-mutate\", or take \"mutation_packages\" out of paths.json"; break; fi
+  p=$(settings_package_gap . "$p"); [ -z "$p" ] || gap "mutation_packages: $p" "correct it in the main checkout and commit it (README: Mutation testing)"
+done < <(jq -r '(.mutation_packages // [])[]' <<<"$cfg_json")
 if [[ $m == "dart run mutation_test"* ]] && ! grep -qE '^[[:space:]]+mutation_test:' pubspec.yaml 2>/dev/null; then gap "mutation testing: mutation_test is not in pubspec.yaml, and no unit is finished without a mutation run" "dart pub add dev:mutation_test in the main checkout, and commit it (or take \"mutation\" out of paths.json)"; fi
 swift=0; [ "$(jq -r '.stack // empty' <<<"$cfg_json")" != swift ] || swift=1
 specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}
@@ -129,7 +134,7 @@ if [ "$specs" -gt 0 ]; then
     *)
       while IFS= read -r l; do
         case "$l" in
-          "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\"" ;;
+          "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\" (or \"mutation_device\")" ;;
           "devices: "*" as "*) ;;
           unrecorded:*) note "a simulator of an earlier run is left: ${l#unrecorded: }" ;;
         esac

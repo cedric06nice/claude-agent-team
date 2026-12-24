@@ -157,6 +157,7 @@ moved() { ev="$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json";
 rest() { moved; gate 'bun test --coverage'; gate 'biome check'; gate 'bun run e2e'; gate "$D"; }   # every other gate
 files=$(cd "$wt" && "$shell" "$T/mutation-files" 2>"$tmp/err"); is 0 $? 'the changed source files'
 is "src/a.ts src/c.ts" "$(tr '\n' ' ' <<<"$files" | sed 's/ $//')" 'code only: no test, no data, no declarations'
+is "\"$T/device-run\" mutation src/a.ts src/c.ts" "$(cd "$wt" && "$shell" "$T/mutation-files" --runs 2>/dev/null | sed "s/'//g")" '--runs: one command for them all'
 has '[id]/page.tsx' "$(cat "$tmp/err")" 'one whose name no command can take is named, not asked for'
 rest; out=$(ready); is 1 $? "no mutation run: not ready: $out"; has "$F was not run" "$out" 'says so'; has 'src/a.ts, src/c.ts' "$out" 'and on which files'
 hasnt 'lint' "$out" 'and nothing else is missing'
@@ -181,6 +182,17 @@ is failed "$(jq -r .checks.mutation.result "$ev")" 'the tests did not pass befor
 muter src/A.swift,src/B.swift "$(printf "Exit code 255\nMuter has encountered an error\nMuter wasn't able to discover any code it could mutation test.")"
 is '["src/A.swift","src/B.swift"]' "$(jq -c .checks.mutation.files "$ev")" 'nothing in them to mutate: looked at all the same'
 gate "\"$T/diff-coverage\" --xcresult build/r.xcresult"; out=$(ready); hasnt "$F" "$out" 'so mutation testing is done'
+# mutation_packages: --runs gives each package, and the rest, a command of its own; plain mutation-files stays as it was
+cp "$wt/.claude/paths.json" "$tmp/keep.json"
+mkdir -p "$wt/src/Core" "$wt/src/Core Kit"; for f in Core/x Core/y 'Core Kit/z'; do echo s >"$wt/src/$f.swift"; done; git -C "$wt" add -A; git -C "$wt" commit -qm pk
+runs() { jq "$1" "$tmp/keep.json" >"$wt/.claude/paths.json"; (cd "$wt" && "$shell" "$T/mutation-files" --runs 2>/dev/null | sed "s/'//g"); }
+P='.mutation_packages = ["src/Core", "src/Core Kit"]'
+is "muter run --files-to-mutate src/A.swift,src/B.swift
+\"$T/device-run\" mutation src/Core/x.swift src/Core/y.swift
+\"$T/device-run\" mutation src/Core Kit/z.swift" "$(runs "$P")" '--runs without a devices list'
+is "\"$T/device-run\" mutation src/A.swift src/B.swift" "$(runs "$P | .devices = [\"iPhone 17\"]" | head -1)" 'and with one'
+is 5 "$(cd "$wt" && "$shell" "$T/mutation-files" 2>/dev/null | grep -c swift)" 'the plain list'
+git -C "$wt" reset -q --hard HEAD~1
 # only docs and tests changed, or no mutation command: nothing is asked
 c set c1 u1 running >/dev/null; git -C "$wt" rm -q --cached -r src >/dev/null; rm -rf "${wt:?}/src"; echo x >"$wt/NOTES.md"; git -C "$wt" checkout -q "$head~1" -- .claude; jq '.commands.mutation = "bunx stryker run --mutate"' "$wt/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$wt/.claude/paths.json"
 git -C "$wt" add -A; git -C "$wt" commit -qm docs; rest; out=$(ready); is 0 $? "no source file changed: $out"

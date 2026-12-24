@@ -15,7 +15,7 @@
 # {destinations}, {destination}, {device:NAME}) are left alone. There is no free shell command: the guard has to
 # know the exact command before it runs, and a cloned repository could hide anything in one.
 #
-# The local file may set devices, campaign, values and tools, and may raise a quality gate. It can never lower
+# The local file may set devices, mutation_device, campaign, values and tools, and may raise a quality gate. It can never lower
 # one, nor change a command, a folder or the release mode.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016,SC2034  # jq programs use $names; the cfg_* results are read by the sourcing script
@@ -46,7 +46,7 @@ SETTINGS_LOCAL_CHECK='
        elif .[$k] < ($shared[$k] // 0) then "\($k) may not be lower than in paths.json (\($shared[$k]))" else empty end)
     else empty end;
   if type != "object" then "it is not a JSON object" else
-    ((keys - ["devices", "campaign", "values", "tools", "coverage_min", "coverage_changed_min", "mutation_min"])[]
+    ((keys - ["devices", "mutation_device", "campaign", "values", "tools", "coverage_min", "coverage_changed_min", "mutation_min"])[]
       | "\(.) can only be set in paths.json"),
     gate("coverage_min"), gate("coverage_changed_min"), gate("mutation_min"),
     (if has("devices") and ((.devices | type) != "array") then "devices must be a list" else empty end),
@@ -61,6 +61,11 @@ SETTINGS_LOCAL_CHECK='
 SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
+    (if has("mutation_packages") and ((.mutation_packages | type) != "array" or ([.mutation_packages[]
+        | select(type != "string" or (test("^[A-Za-z0-9_][A-Za-z0-9_./ +@-]*$") | not) or test("(^|/)[.]{0,2}(/|$)"))] != []))
+      then "mutation_packages must be a list of package folders inside the project (\"Packages/Core\")" else empty end),
+    (if has("mutation_device") and ((.mutation_device | type) != "string" or (.mutation_device | test("^[A-Za-z0-9][A-Za-z0-9 ().,=_+-]*$") | not))
+      then "mutation_device must be one device, written as in \"devices\" (\"iPhone 17\" or \"iPhone 17,OS=26.0\")" else empty end),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
     ((.values | objects) // {} | to_entries[]
       | (select(.key | test("^[a-z][a-z0-9_]*$") | not) | "values.\(.key): names are lower case letters, digits and _"),
@@ -109,6 +114,10 @@ settings_load() {
       + (if $l.tools then {tools: $l.tools} else {} end)' <<<"$cfg_json")
   fi
 
+  if jq -e 'has("mutation_device") and ((.devices | arrays | length) // 0) == 0' <<<"$cfg_json" >/dev/null; then
+    cfg_err="${cfg_local:-$file}: mutation_device needs a \"devices\" list, which gives each branch its own simulators"; return 1
+  fi
+
   # a gap, not a stop: one bad suite must not block the others, and neither the guard nor device-run runs it
   while IFS= read -r name; do
     [ -z "$name" ] || cfg_gaps="$cfg_gaps$(settings_free_command "$name")"$'\n'
@@ -146,6 +155,21 @@ settings_load() {
     (if (.commands | type) == "object" then .commands |= with_entries(if .key == "test_suites" then .value |= fill_suites else .value |= fill_command end) else . end)
     | (if has("test_suites") then .test_suites |= fill_suites else . end)' <<<"$cfg_json")
   return 0
+}
+
+settings_package() {   # settings_package FILE : the folder in "mutation_packages" that holds it, the deepest one, or nothing
+  jq -r --arg f "$1" '[(.mutation_packages // [])[] | select(. as $p | $f | startswith($p + "/"))] | max_by(length) // empty' <<<"$cfg_json"
+}
+settings_package_gap() {   # settings_package_gap ROOT PACKAGE : what keeps swift test from mutating it, or nothing
+  local f d="$1/$2"
+  [ -f "$d/Package.swift" ] || { echo "$2 has no Package.swift"; return; }
+  if [ -f "$d/muter.conf.yml" ]; then f="$d/muter.conf.yml"
+    awk '/^executable:/ { e = $2; gsub(/["\047]/, "", e); sub(/.*\//, "", e) } /^arguments:/ { a = 1; next } a == 1 { sub(/^[[:space:]]*-[[:space:]]*/, ""); gsub(/["\047]/, ""); sub(/[[:space:]]+$/, ""); t = $0; a = 2 }
+      /^buildSystem:/ { b = 1 } END { exit !(e == "swift" && t == "test" && !b) }' "$f" && return
+  elif [ -f "$d/muter.conf.json" ]; then f="$d/muter.conf.json"
+    jq -e '(.executable | split("/") | last) == "swift" and .arguments[0] == "test" and .buildSystem == null' "$f" >/dev/null 2>&1 && return
+  else echo "$2 has no muter.conf.yml"; return; fi
+  echo "$2/${f##*/} must run swift test: executable /usr/bin/swift, first argument test"
 }
 
 settings_max_simulators() {   # simulators this computer may run at once; "auto" is one per 8 GiB of memory

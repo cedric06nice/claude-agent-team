@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # mutation-files — the source files this branch changed that mutation testing covers, one per line.
 #
-#   mutation-files
+#   mutation-files          one file per line
+#   mutation-files --runs   the commands that cover them all, one per line: a package in "mutation_packages" is
+#                           mutated by its own tests, so its files never share a run with others
 #
 # The verifier hands these to commands.mutation, and `unit check` asks for a recorded run on each: one list for
 # both, or a unit could be held up by a file nobody was told to run. Files changed since the merge base with
@@ -13,7 +15,8 @@ set -uo pipefail
 export LC_ALL=C
 
 die() { echo "mutation-files: $*" >&2; exit 1; }
-[ $# -eq 0 ] || { echo "usage: mutation-files" >&2; exit 2; }
+runs=0; [ "$*" != --runs ] || { runs=1; shift; }
+[ $# -eq 0 ] || { echo "usage: mutation-files [--runs]" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "needs jq"
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
@@ -42,9 +45,28 @@ matches() {   # matches PATH KEY : PATH matches a glob under KEY (* and ** match
   return 1
 }
 name_re='^[A-Za-z0-9_./ +@-]+$'
-while IFS= read -r -d '' f; do
-  if [[ ! $f =~ $code ]] || [[ $f =~ [.]d[.][cm]?ts$ ]] || ! matches "$f" src || matches "$f" test; then continue; fi
-  if [[ $f =~ $name_re ]] && [[ $f != -* ]]; then printf '%s\n' "$f"
-  else echo "mutation-files: left out, a command cannot take its name: $f" >&2; fi
-done < <(git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD)
+list() {
+  while IFS= read -r -d '' f; do
+    if [[ ! $f =~ $code ]] || [[ $f =~ [.]d[.][cm]?ts$ ]] || ! matches "$f" src || matches "$f" test; then continue; fi
+    if [[ $f =~ $name_re ]] && [[ $f != -* ]]; then printf '%s\n' "$f"
+    else echo "mutation-files: left out, a command cannot take its name: $f" >&2; fi
+  done < <(git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD)
+}
+[ $runs = 1 ] || { list; exit 0; }
+# without a "devices" list the app's own files go to muter directly (see guard.sh), joined by commas
+direct=$(jq -r 'if .stack == "swift" and (.devices | type) != "array" then .commands.mutation // "" else "" end' <<<"$cfg_json")
+last=- files=()
+flush() {
+  local f line
+  [ ${#files[@]} -gt 0 ] || return 0
+  if [ -z "$last" ] && [ -n "$direct" ]; then line="$direct $(settings_word "$(IFS=,; echo "${files[*]}")")"
+  else line="\"$here/device-run\" mutation"; for f in "${files[@]}"; do line="$line $(settings_word "$f")"; done; fi
+  printf '%s\n' "$line"
+}
+while IFS= read -r l; do
+  [ -n "$l" ] || continue
+  if [ "${l%%$'\t'*}" != "$last" ]; then flush; last=${l%%$'\t'*} files=(); fi
+  files[${#files[@]}]=${l#*$'\t'}
+done < <(list | while IFS= read -r f; do printf '%s\t%s\n' "$(settings_package "$f")" "$f"; done | sort -s -t "$(printf '\t')" -k1,1)
+flush
 exit 0

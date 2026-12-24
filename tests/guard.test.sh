@@ -947,6 +947,9 @@ deny  simulator-runner "$T/test-select"
 deny  verifier 'test-select'                                    # bare name
 allow verifier "$T/mutation-files"
 deny  verifier "$T/mutation-files --base x"
+allow verifier "$T/mutation-files --runs"
+deny  verifier "$T/mutation-files --runs x"
+deny  test-writer "$T/mutation-files --runs"
 deny  test-writer "$T/mutation-files"
 allow verifier "$T/diff-coverage --lcov coverage/lcov.info"
 allow verifier "$T/diff-coverage --base origin/main --lcov coverage/lcov.info"
@@ -994,6 +997,21 @@ deny  implementer 'muter run --files-to-mutate src/a.ts'
 jq '.stack = "swift" | .devices = ["iPhone 16"] | .commands.mutation = "muter run --files-to-mutate"' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
 deny  verifier 'muter run --files-to-mutate src/a.ts'
 allow verifier "\"$T/device-run\" mutation src/a.ts"
+# mutation_packages: a package has a run of its own, through device-run, with or without a devices list
+pk='.stack = "swift" | .src += ["Pk/*"] | .mutation_packages = ["Pk/Core"] | .commands.mutation = "muter run --files-to-mutate"'
+mkdir -p "$proj/Pk/Core" "$proj/Pk/Kit"; touch "$proj/Pk/Core/"{a,b}.swift "$proj/Pk/Kit/a.swift"
+for d in '' ' | .devices = ["iPhone 16"]'; do
+  jq "$pk$d" "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+  allow verifier "\"$T/device-run\" mutation Pk/Core/a.swift Pk/Core/b.swift"
+  deny  verifier "\"$T/device-run\" mutation Pk/Core/a.swift src/a.ts"
+  deny  verifier "\"$T/device-run\" --timeout 9 mutation Pk/Kit/a.swift Pk/Core/a.swift"
+  says  verifier "\"$T/device-run\" mutation Pk/Core/a.swift src/a.ts" 'a run each'
+  deny  verifier 'muter run --files-to-mutate Pk/Core/a.swift'
+  deny  verifier 'muter run --files-to-mutate src/a.ts,Pk/Core/a.swift'
+done
+jq "$pk" "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+allow verifier 'muter run --files-to-mutate src/a.ts,Pk/Kit/a.swift'
+rm -r "$proj/Pk"
 jq '.devices = ["iPhone 16,OS=26.0"] | .commands.test = "xcodebuild test -scheme App {destinations} -quiet" | .commands.test_targeted = "xcodebuild test -scheme App {destinations} -only-testing:{tests}" | .commands.test_suites = {"ui": {"command": "xcodebuild test -scheme UI {destinations}", "paths": ["UI/*"]}}' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
 for a in test-writer test-reviewer implementer refactorer verifier committer version-manager merge-guard; do
   allow $a "$T/device-run test"

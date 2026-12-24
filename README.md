@@ -552,7 +552,35 @@ Two settings decide whether it can finish without you at the keyboard:
 
 ## Mutation testing
 
-`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier runs it as `scripts/device-run mutation <files>`: one mutation job at a time on the computer, on the branch's own simulator whatever device `muter.conf.yml` names, and the project copies muter leaves are removed. A Swift project without a `devices` list runs `muter` directly. The verifier reports `MUTATION: XX.XX%` and every surviving mutant. A campaign unit is ready only when a run on its commit covered every changed source file (`scripts/mutation-files` lists them), whatever the score; a missing or broken tool blocks it with the tool's error and the fix. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `scripts/tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
+`paths.json` → `commands.mutation` runs after the other checks, on the source files the branch changed: Stryker (command runner on `bun test`, `stryker.config.json` written by init) for TypeScript, `mutation_test` for Flutter, Muter for Swift (excluded from the sandbox like `xcodebuild test`, which it runs per mutant). The verifier runs it as `scripts/device-run mutation <files>`: one mutation job at a time on the computer, on the branch's own simulator whatever device `muter.conf.yml` names, and the project copies muter leaves are removed. A Swift project without a `devices` list runs `muter` directly. `scripts/mutation-files --runs` prints the commands to run. The verifier reports `MUTATION: XX.XX%` and every surviving mutant. A campaign unit is ready only when a run on its commit covered every changed source file (`scripts/mutation-files` lists them), whatever the score; a missing or broken tool blocks it with the tool's error and the fix. Without `mutation_min` the run is report-only and the survivors appear in the approval summary; with it, a lower score sends the survivors to test-writer for tests that kill them. Init prints the command to add the tool (`bun add -d @stryker-mutator/core`, `dart pub add dev:mutation_test`, `brew install muter-mutation-testing/formulae/muter`) and installs nothing, except for Swift on your yes: the init skill then reruns `scripts/tdd-init --install-mutation`, which installs muter with Homebrew when it is missing and runs `muter init` when the repository has no `muter.conf.yml`. Homebrew cannot work inside the Bash sandbox, so in a session where it is already on, init says to run the brew command yourself.
+
+**Swift packages without a simulator.** Muter runs the whole test command once per mutant, so an app test plan on a simulator is paid again for each one, also when a package's own tests already catch the mutant. List the packages whose tests run on the Mac, and their files are mutated with `swift test` instead:
+
+```json
+"mutation_packages": ["Packages/Core"]
+```
+
+Each package needs its own committed `muter.conf.yml`, with `swift` as the executable and `test` as the first argument:
+
+```yaml
+executable: /usr/bin/swift
+arguments:
+- test
+- --disable-sandbox
+exclude:
+- /Tests/
+- Package.swift
+excludeCalls: []
+coverageThreshold: 0
+mutationTestTimeout: 120
+mutationTestWorkers: 4
+```
+
+- `mutationTestWorkers` runs several mutants at once, which Muter only does with `swift`. `mutationTestTimeout` (seconds) must leave room for a mutant that makes the tests slow.
+- Files of a package and files of the app are mutated in separate runs, and the score counts all their mutants together. Package runs use no simulator slot, and one goes at a time on the computer.
+- What you give up: only the package's own tests count. A mutant that only an app test would catch survives, and code inside `#if os(iOS)` is not compiled on the Mac, so it is not mutated. Leave a package out of the list when that matters more than the time.
+- One mutant that does not compile stops the whole Muter run, which happens with SwiftUI code. The error names the file and line: put `// muter:disable` and `// muter:enable` around that code. `exclude` does not help here, because Muter ignores it for files named on the command line, as these are.
+- The setting belongs in `paths.json`, not in `paths.local.json`, so everyone measures the same score. Preflight reports a package whose folder or configuration is missing. reviewer-team follows the setting too, and needs tdd-team installed for it.
 
 ## Run report
 

@@ -135,6 +135,8 @@ for kind in other mutation; do
   if [ "$kind" = other ]; then [ -d "${proj}_mutated" ] && ok || ko 'a folder beside the work tree was removed without a mutation record'
   else [ ! -e "${proj}_mutated" ] && ok || ko 'the recorded mutation copy stayed'; fi
 done
+mkdir "${proj}_muter_package"; jq -n --arg p "${proj}_muter_package" --arg r "$proj" '[{path: $p, root: $r, branch: "feat/5-m", kind: "mutation", added: "x"}]' >"$manifest"
+run clean --yes --branch feat/5-m >/dev/null; [ ! -e "${proj}_muter_package" ] && ok || ko 'the recorded copy of a package run stayed'
 
 [ -d "$proj" ] && ok || ko 'the work tree itself went'
 

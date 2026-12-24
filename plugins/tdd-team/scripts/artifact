@@ -79,7 +79,7 @@ phys() {   # phys PATH: physical absolute path of an existing PATH, or nothing
 # device-run records what muter leaves beside the work tree (kind "mutation"): its copies and its logs, no other path
 safe() {
   local r=$1 p=$2 rel
-  if [ "${3:-}" = mutation ]; then case "$p" in "$r"_mutated|"$r"_muter_logs|"$r"_muter|"$r"_muter_mutated|"$r"_muter_muter_logs) return ;; esac; fi
+  if [ "${3:-}" = mutation ]; then case "$p" in "$r"_mutated|"$r"_muter_logs|"$r"_muter|"$r"_muter_mutated|"$r"_muter_muter_logs|"$r"_muter_package) return ;; esac; fi
   case "$p" in "$r"/?*) ;; *) echo "outside the work tree"; return ;; esac
   rel=${p#"$r"/}
   case "/$rel/" in */.git/*) echo "inside .git"; return ;; esac
