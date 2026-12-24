@@ -13,7 +13,9 @@
   "commands": {
     "test": "flutter test",
     "test_targeted": "flutter test {tests}",
-    "test_suites": {},
+    "test_suites": {
+      "ui": { "command": "flutter test integration_test", "paths": ["integration_test/*"], "final": true }
+    },
     "coverage": "flutter test --coverage",
     "lint": "flutter analyze",
     "format": "dart format lib test",

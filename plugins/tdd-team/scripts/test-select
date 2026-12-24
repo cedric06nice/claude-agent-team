@@ -12,8 +12,15 @@
 #   SKIP <file> (<reason>)                      a changed file that needs no test (docs, config)
 #   TESTS: <ids, space separated, or none>
 #   SUITES: <names, or none>
+#   FINAL_TEST <id> <- <changed file> (<reason>)  a changed test of a suite marked "final": true (UI tests), see below
 #   COMMAND: <commands.test_targeted with {tests} filled in, or none>; with "devices" in paths.json:
 #            "<scripts>/device-run" test_targeted <ids> (device-run fills in the simulators)
+#   FINAL_COMMAND: <the command for the FINAL_TEST ids of one final suite>; no line when there is none
+#
+# Final suites hold the slow tests, which run in full only once, at the end. So such a suite is never selected, its
+# tests are never picked for a changed source file and close no GAP: only one that was itself changed is listed. Its
+# command is the suite's own "test_targeted" when it has one (another runner, such as Playwright), else
+# commands.test_targeted. Swift always uses the latter, the only one device-run knows.
 #
 # Test ids: Flutter and TypeScript use the test file path; Swift uses Target/Class (the -only-testing form).
 # Mapping, per stack: a changed test file selects itself; a changed source file selects the test of the same
@@ -72,9 +79,24 @@ suites_json=$(jq -c '((.commands.test_suites // {}) | if type == "object" then .
 suite_paths() { jq -r --arg n "$1" '.[$n] | objects | (.paths // [])[] | strings' <<<"$suites_json"; }
 suite_list() { jq -r 'keys[]' <<<"$suites_json"; }
 
+is_final() { jq -e --arg n "$1" '.[$n] | objects | .final == true' <<<"$suites_json" >/dev/null; }
+final_names=$(suite_list | while IFS= read -r s; do is_final "$s" && echo "$s"; done)
+final_of() {   # final_of FILE → the final suite whose paths hold it; returns 1 if none
+  local s p
+  for s in $final_names; do
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      p=${p//\*\*/*}
+      # shellcheck disable=SC2053
+      [[ $1 == $p ]] && { echo "$s"; return 0; }
+    done < <(suite_paths "$s")
+  done
+  return 1
+}
+
 changed=$( { git diff --name-only "$mb" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
 all_tests=$( { git ls-files; git ls-files --others --exclude-standard; } | sort -u | while IFS= read -r f; do
-  [ -f "$f" ] && matches "$f" test && echo "$f"; done)
+  [ -f "$f" ] && matches "$f" test && ! final_of "$f" >/dev/null && echo "$f"; done)
 
 ID_RE='^[A-Za-z0-9_./-]+$'
 TESTS="" SUITES="" out=""
@@ -84,6 +106,16 @@ add_test() {   # add_test ID FROM REASON
   case " $TESTS " in *" $1 "*) return 0 ;; esac
   if [[ $1 =~ $ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; then
     TESTS="$TESTS $1"; emit "TEST $1 <- $2 ($3)"
+  else
+    emit "GAP $2 (test id \"$1\" has characters a command cannot take)"
+  fi
+}
+FINALS=""   # one "suite id" line per changed test of a final suite
+add_final() {   # add_final ID FROM SUITE
+  grep -qxF -- "$3 $1" <<<"$FINALS" && return 0
+  if [[ $1 =~ $ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; then
+    FINALS="$FINALS$3 $1
+"; emit "FINAL_TEST $1 <- $2 (changed test of the final suite $3)"
   else
     emit "GAP $2 (test id \"$1\" has characters a command cannot take)"
   fi
@@ -184,7 +216,9 @@ while IFS= read -r f; do
   [ -n "$f" ] || continue
   n=$((n + 1))
   hit=0
+  final=$(final_of "$f")
   for s in $(suite_list); do
+    ! is_final "$s" || continue
     while IFS= read -r p; do
       [ -n "$p" ] || continue
       p=${p//\*\*/*}
@@ -198,7 +232,7 @@ while IFS= read -r f; do
       [ "$stack" != swift ] || ! grep -qx -- - < <(swift_classes "$f") || free=1
       if [ -n "$ids" ]; then
         while IFS= read -r id; do
-          add_test "$id" "$f" "changed test"
+          if [ -n "$final" ]; then add_final "$id" "$f" "$final"; else add_test "$id" "$f" "changed test"; fi
         done <<<"$ids"
       elif [ $free = 0 ]; then emit "SKIP $f (test helper, no test declared in it)"; fi
       if [ $free = 1 ]; then
@@ -215,43 +249,42 @@ while IFS= read -r f; do
 done <<<"$changed"
 
 # --- the targeted command --------------------------------------------------------------------------
-tpl=$(jq -r '.commands.test_targeted // empty | strings' <<<"$cfg_json")
-cmdline="none"
-TESTS=${TESTS# } SUITES=${SUITES# }
-if [ -z "$tpl" ]; then
-  cmdline="none (commands.test_targeted is not set: run commands.test)"
-elif [ -n "$TESTS" ]; then
+pool=$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)
+fill() {   # fill TEMPLATE KEY IDS → the command that runs IDS, or none and why
+  local tpl=$1 key=$2 ids=$3 before after left right kind mid="" t
   # one placeholder, in an unquoted word; the rest of the template is kept byte for byte (quotes included)
-  if [[ $tpl != *'{tests'* ]]; then
-    cmdline="none (commands.test_targeted has no {tests} placeholder)"
-  else
-    before=${tpl%%\{tests*} after=${tpl#*\{tests}
-    left=${before##*[[:space:]]}; before=${before%"$left"}
-    case "$after" in
-      '}'*) kind=each; after=${after#\}} ;;
-      ':|}'*) kind='join'; after=${after#:|\}} ;;
-      *) kind=bad ;;
-    esac
-    right=${after%%[[:space:]]*}; after=${after#"$right"}
-    if [ "$kind" = bad ]; then cmdline="none (unknown placeholder in commands.test_targeted)"
-    elif [ "$kind" = join ]; then cmdline="$before$left$(tr ' ' '|' <<<"$TESTS")$right$after"
-    else
-      mid=""
-      for t in $TESTS; do mid="$mid $left$t$right"; done
-      cmdline="$before${mid# }$after"
-    fi
-  fi
-fi
-
-# with a simulator pool ("devices" in paths.json) the run goes through device-run, which fills in the
-# destinations and holds a slot; the guard refuses xcodebuild run directly there
-if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [ -n "$tpl" ] && [ -n "$TESTS" ] && [[ $cmdline != none* ]]; then
-  cmdline="\"$here/device-run\" test_targeted $TESTS"
-fi
+  [ -n "$tpl" ] || { echo "none ($key is not set: run commands.test)"; return; }
+  [ -n "$ids" ] || { echo none; return; }
+  [[ $tpl == *'{tests'* ]] || { echo "none ($key has no {tests} placeholder)"; return; }
+  before=${tpl%%\{tests*} after=${tpl#*\{tests}
+  left=${before##*[[:space:]]}; before=${before%"$left"}
+  case "$after" in
+    '}'*) kind=each; after=${after#\}} ;;
+    ':|}'*) kind='join'; after=${after#:|\}} ;;
+    *) echo "none (unknown placeholder in $key)"; return ;;
+  esac
+  # with a simulator pool ("devices" in paths.json) the run goes through device-run, which fills in the
+  # destinations and holds a slot; the guard refuses xcodebuild run directly there
+  if [ "$pool" != 0 ] && [ "$key" = commands.test_targeted ]; then echo "\"$here/device-run\" test_targeted $ids"; return; fi
+  right=${after%%[[:space:]]*}; after=${after#"$right"}
+  if [ "$kind" = join ]; then echo "$before$left$(tr ' ' '|' <<<"$ids")$right$after"; return; fi
+  for t in $ids; do mid="$mid $left$t$right"; done
+  echo "$before${mid# }$after"
+}
+tpl=$(jq -r '.commands.test_targeted // empty | strings' <<<"$cfg_json")
+TESTS=${TESTS# } SUITES=${SUITES# }
 
 echo "test-select: $n changed file(s) since ${mb:0:7} ($base)"
 printf '%s' "$out"
 echo "TESTS: ${TESTS:-none}"
 echo "SUITES: ${SUITES:-none}"
-echo "COMMAND: $cmdline"
+echo "COMMAND: $(fill "$tpl" commands.test_targeted "$TESTS")"
+for s in $final_names; do
+  ids=$(sed -n "s/^$s //p" <<<"$FINALS" | paste -sd ' ' -)
+  [ -n "$ids" ] || continue
+  own=""; [ "$stack" = swift ] || own=$(jq -r --arg n "$s" '.[$n].test_targeted // empty | strings' <<<"$suites_json")
+  if [ -z "$own$tpl" ]; then echo "FINAL_COMMAND: none (no targeted command: they run at the end)"
+  elif [ -n "$own" ]; then echo "FINAL_COMMAND: $(fill "$own" "test_suites.$s.test_targeted" "$ids")"
+  else echo "FINAL_COMMAND: $(fill "$tpl" commands.test_targeted "$ids")"; fi
+done
 exit 0

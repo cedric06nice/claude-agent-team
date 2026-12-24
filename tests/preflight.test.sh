@@ -60,6 +60,8 @@ suites '{"gpu": "false --snapshots", "other": "false --snapshots x"}'
 cp "$main/.claude/settings.local.json" "$tmp/local.json"; jq '.sandbox.excludedCommands = ["false --snapshots"]' "$tmp/local.json" >"$main/.claude/settings.local.json"
 out=$(pf); has 'NOTE suite gpu was not run' "$out" 'one the settings run outside the sandbox proves nothing in here'; has 'GAP suite other fails' "$out" 'only that very command'
 cp "$tmp/local.json" "$main/.claude/settings.local.json"
+suites '{"ui": {"command": "false", "paths": ["ui/*"], "final": true}}'
+out=$(pf); has 'NOTE suite ui was not run: it is marked "final"' "$out" 'a final suite waits for the end'; hasnt 'GAP suite ui' "$out" 'and is no gap'
 suites '{"web": "false"}'
 out=$(cd "$wt" && "$shell" "$repo/plugins/tdd-team/scripts/preflight" --quick 2>&1); case "$out" in *'suite web'*) ko '--quick leaves the suites out' ;; *) ok ;; esac
 # the ignored folders the units need

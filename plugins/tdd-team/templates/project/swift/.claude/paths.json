@@ -10,9 +10,11 @@
   "coverage_min": 75,
   "coverage_changed_min": 80,
   "commands": {
-    "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -quiet",
+    "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -skip-testing:MyAppUITests -quiet",
     "test_targeted": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -only-testing:{tests} -quiet",
-    "test_suites": {},
+    "test_suites": {
+      "ui": { "command": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -derivedDataPath build/DerivedData -only-testing:MyAppUITests -quiet", "paths": ["MyAppUITests/*"], "final": true }
+    },
     "coverage_report": "xcrun xccov view --report --only-targets",
     "lint": "swiftlint lint --strict",
     "format": "swift format --in-place --recursive MyApp MyAppTests",

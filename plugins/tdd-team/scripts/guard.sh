@@ -558,11 +558,13 @@ gate_start() {
 # optional extra test suites: paths.json → commands.test_suites (and top-level test_suites, which wins on a
 # shared name), a map from a name ([a-z0-9_-]+) to a command, or to {"command": ..., "paths": [globs]}: the
 # paths say which changes select the suite in a targeted run (test-select). Every role that may run test may
-# run any suite, with the same prefix rule as is_cmd. Coverage still comes only from commands.test. A
+# run any suite, with the same prefix rule as is_cmd, except one marked "final": true (UI tests), which runs whole
+# only at the end: verifier alone runs it, the others only its changed tests. Coverage still comes only from commands.test. A
 # malformed map or entry is skipped, never trusted, and named in the refusal so the user can fix paths.json.
 SUITE_NOTE=""
 SUITES_JQ='((.commands.test_suites // {}) | if type == "object" then . else {} end) + ((.test_suites // {}) | if type == "object" then . else {} end)'
-SUITE_OK='(.key | test("^[a-z0-9_-]+$")) and ((.value | type == "string" and length > 0) or (.value | type == "object" and (.command | type == "string" and length > 0)))'
+SUITE_OK='(.key | test("^[a-z0-9_-]+$")) and ((.value | type == "string" and length > 0) or (.value | type == "object" and (.command | type == "string" and length > 0)
+  and ((has("final") | not) or (.final | type) == "boolean")))'
 suite_names() {
   jq -r "$SUITES_JQ | to_entries[] | select($SUITE_OK) | .key" <<<"$cfg_json"
 }
@@ -570,8 +572,13 @@ suite_bad() {   # one line naming what is wrong with the suites, or nothing
   jq -r "(if (.commands.test_suites // {} | type) != \"object\" then \"commands.test_suites is not an object\" else empty end),
     (if (.test_suites // {} | type) != \"object\" then \"test_suites is not an object\" else empty end),
     ([$SUITES_JQ | to_entries[] | select(($SUITE_OK) | not) | .key | tojson]
-      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths}): \" + join(\", \") else empty end)" <<<"$cfg_json" \
+      | if length > 0 then \"test_suites entries ignored (name must be [a-z0-9_-]+, command a non-empty string or {command, paths, final: true or false}): \" + join(\", \") else empty end)" <<<"$cfg_json" \
     | paste -sd ';' - | sed 's/;/; /g'
+}
+suite_final() { jq -e --arg n "$1" "$SUITES_JQ"' | .[$n] | objects | .final == true' <<<"$cfg_json" >/dev/null; }
+final_denied() {   # final_denied NAME : the refusal for a whole final suite
+  NO_STOP=1
+  deny "the suite $1 is marked \"final\": only the verifier runs it whole, once, at the end. Run the FINAL_COMMAND line of test-select for the tests you changed, if it prints one, and carry on; this is not a blocker"
 }
 is_suite() {
   local n v bad ok=1
@@ -586,7 +593,10 @@ is_suite() {
       bad="${bad:+$bad; }test_suites.$n ignored: $SPLIT_ERR"; W=("${mine[@]}"); continue
     fi
     W=("${mine[@]}")
-    is_cmd "test_suites:$n" && { ok=0; break; }
+    if is_cmd "test_suites:$n"; then
+      [ "$role" = verifier ] || ! suite_final "$n" || final_denied "$n"
+      ok=0; break
+    fi
   done
   W=("${mine[@]}")
   [ -n "$bad" ] && SUITE_NOTE=" ($bad)"
@@ -600,10 +610,19 @@ is_suite() {
 # Target/Class name: letters, digits and _ . / - only, never an option, never a .. segment.
 TEST_ID_RE='^[A-Za-z0-9_./-]+$'
 test_id() { [[ $1 =~ $TEST_ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; }
-is_targeted() {
-  local v i p=-1 n m left right mid ph id
+is_targeted() {   # commands.test_targeted, or the "test_targeted" of a final suite with a runner of its own
+  local n t
+  is_targeted_by "$(cfgcmd test_targeted)" && return 0
+  while IFS= read -r n; do
+    if [ -z "$n" ] || ! suite_final "$n"; then continue; fi
+    t=$(jq -r --arg n "$n" "if .stack == \"swift\" then empty else $SUITES_JQ end"' | .[$n].test_targeted // empty | strings' <<<"$cfg_json")
+    is_targeted_by "$t" && return 0
+  done < <(suite_names)
+  return 1
+}
+is_targeted_by() {
+  local v=$1 i p=-1 n m left right mid ph id
   local -a mine tw ids
-  v=$(cfgcmd test_targeted)
   [ -n "$v" ] || return 1
   mine=("${W[@]}")
   # { and | are not shell-word characters: stand them in with @-markers before splitting the template
@@ -1033,6 +1052,7 @@ case "${W[0]}" in
       suite:*)
         [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
         [[ ${dkey#suite:} =~ ^[a-z0-9_-]+$ ]] && [ -n "$(cfgcmd "test_suites:${dkey#suite:}")" ] || deny "device-run: no such suite: ${dkey#suite:}"
+        [ "$role" = verifier ] || ! suite_final "${dkey#suite:}" || final_denied "${dkey#suite:}"
         allow_outside "${W[@]}" ;;
       mutation)
         [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
@@ -1369,8 +1389,8 @@ case "$role" in
 
   test-writer)
     is_cmd test coverage coverage_report && allow
-    is_suite && allow
     is_targeted && allow
+    is_suite && allow
     is_exact format_check && allow
     if is_lint; then
       NO_STOP=1
@@ -1379,13 +1399,13 @@ case "$role" in
 
   test-reviewer)
     is_cmd test coverage coverage_report && allow
-    is_suite && allow
-    is_targeted && allow ;;
+    is_targeted && allow
+    is_suite && allow ;;
 
   implementer|refactorer)
     is_cmd test coverage coverage_report lint format deps_add && allow
-    is_suite && allow
     is_targeted && allow
+    is_suite && allow
     is_exact format_check && allow ;;
 
   verifier)
@@ -1401,8 +1421,8 @@ case "$role" in
       allow
     fi
     is_cmd mutation && deny "run mutation testing as: \"$plugin_root/scripts/device-run\" mutation <file> <file>…"
-    is_suite && allow
     is_targeted && allow
+    is_suite && allow
     is_exact format_check && allow ;;
 
   committer|version-manager|merge-guard)

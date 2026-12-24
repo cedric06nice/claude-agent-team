@@ -178,6 +178,53 @@ has 'SKIP MyAppTests/F.swift (test helper' "$out" 'helpers stay helpers'
 has 'SKIP MyAppTests/G.swift (test helper' "$out" '@Test in a string or a comment is no test'
 has 'TEST CoreTests/SumRules <- Packages/Core/Tests/CoreTests/SumRules.swift (changed test)' "$out" 'a package test belongs to the target after Tests/'
 
+# --- final suites: UI tests run last, never in a loop --------------------------------------------------------------
+repo_for swift '{"stack":"swift","src":["MyApp/*"],"test":["MyAppTests/*","MyAppUITests/*"],
+ "commands":{"test":"xcodebuild test -skip-testing:MyAppUITests","test_targeted":"xcodebuild test -only-testing:{tests}",
+ "test_suites":{"ui":{"command":"xcodebuild test -only-testing:MyAppUITests","paths":["MyAppUITests/*"],"final":true}}}}'
+mkdir -p MyApp MyAppTests MyAppUITests
+echo 'struct Tab {}' >MyApp/Tab.swift
+printf 'import XCTest\nfinal class TabTests: XCTestCase {}\n' >MyAppUITests/TabTests.swift
+echo 'png' >MyAppUITests/a.png
+seed "$tmp/o$n.git"
+echo 'struct Tab { var n = 0 }' >MyApp/Tab.swift
+out=$(run)
+has 'GAP MyApp/Tab.swift (no test maps to it)' "$out" 'a UI test does not stand in for a unit test'
+has 'TESTS: none' "$out" 'and is not selected by a source change'
+hasnt 'FINAL_' "$out" 'no final test changed: no line about them'
+printf 'import Testing\n@Suite struct FlowTests {}\n' >MyAppUITests/FlowTests.swift
+printf 'import Testing\n@Suite struct TabRules { let t = Tab() }\n' >MyAppTests/TabRules.swift
+echo 'png2' >MyAppUITests/a.png
+out=$(run)
+has 'TEST MyAppTests/TabRules' "$out" 'the unit test is selected'
+has 'FINAL_TEST MyAppUITests/FlowTests <- MyAppUITests/FlowTests.swift (changed test of the final suite ui)' "$out" 'a changed UI test is listed apart'
+hasnt 'SUITE ui' "$out" 'the whole final suite is never selected'
+has 'SUITES: none' "$out" 'nor listed'
+has 'TESTS: MyAppTests/TabRules' "$out" 'TESTS holds the unit tests only'
+has 'COMMAND: xcodebuild test -only-testing:MyAppTests/TabRules' "$out" 'COMMAND too'
+has 'FINAL_COMMAND: xcodebuild test -only-testing:MyAppUITests/FlowTests' "$out" 'the changed UI test has a command of its own'
+hasnt 'TabTests' "$out" 'the other UI tests wait for the end'
+jq '.devices = ["iPhone 17"]' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has "FINAL_COMMAND: \"$repo/plugins/tdd-team/scripts/device-run\" test_targeted MyAppUITests/FlowTests" "$out" 'on the branch simulators'
+jq 'del(.devices, .commands.test_targeted)' .claude/paths.json >p && git show :.claude/paths.json >q; cp p .claude/paths.json
+out=$(run); has 'FINAL_COMMAND: none (no targeted command: they run at the end)' "$out" 'never sent to the main command, which leaves them out'
+cp q .claude/paths.json; rm p q
+jq 'del(.devices) | .commands.test_suites.ui.final = false' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has 'SUITES: ui' "$out" 'not final: selected by its paths as before'; hasnt 'FINAL_' "$out" 'and nothing final'
+
+repo_for typescript '{"stack":"typescript","src":["src/*"],"test":["test/*","e2e/*"],
+ "commands":{"test":"bun test","test_targeted":"bun test {tests}"},
+ "test_suites":{"e2e":{"command":"bunx playwright test","test_targeted":"bunx playwright test {tests}","paths":["e2e/*"],"final":true}}}'
+mkdir -p src test e2e
+echo 'export const f = 1' >src/menu.ts
+echo "import { f } from '../src/menu'" >e2e/menu.test.ts
+seed "$tmp/o$n.git"
+echo 'export const f = 2' >src/menu.ts; echo '// more' >>e2e/menu.test.ts
+out=$(run)
+has 'GAP src/menu.ts' "$out" 'typescript: an end-to-end test closes no gap'
+has 'FINAL_COMMAND: bunx playwright test e2e/menu.test.ts' "$out" 'a suite may name its own targeted command'
+has $'\nCOMMAND: none' "$out" 'and nothing for the main runner'
+
 # usage and errors
 out=$(run --bogus); [ $? -eq 2 ] && ok || ko "usage: $out"
 out=$(run --base nope); [ $? -eq 1 ] && ok || ko "unknown base: $out"

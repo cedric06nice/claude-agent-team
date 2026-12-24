@@ -898,6 +898,25 @@ allow verifier 'zsh top.zsh'                                  # top-level test_s
 allow implementer 'zsh top.zsh'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 
+# --- final suites (UI tests): whole only by the verifier, one changed test by whoever works on it ---------------
+suites '{"e2e": {"command": "bunx playwright test", "test_targeted": "bunx playwright test {tests}", "paths": ["e2e/*"], "final": true}, "shell": "zsh run.zsh"}'
+allow verifier 'bunx playwright test'
+for a in test-writer test-reviewer implementer refactorer committer version-manager merge-guard; do
+  deny  $a 'bunx playwright test'
+  allow $a 'zsh run.zsh'                                      # other suites as before
+done
+says  implementer 'bunx playwright test' 'this is not a blocker'
+for a in test-writer test-reviewer implementer refactorer verifier; do allow $a 'bunx playwright test e2e/menu.test.ts'; done
+deny  test-writer 'bunx playwright test --ui'
+deny  test-writer 'bunx playwright test e2e/menu.test.ts --headed'
+deny  committer 'bunx playwright test e2e/menu.test.ts'
+suites '{"e2e": {"command": "bunx playwright test", "test_targeted": "bunx playwright test {tests}", "final": false}}'
+allow implementer 'bunx playwright test'                      # not final
+suites '{"e2e": {"command": "bunx playwright test", "final": "yes"}}'
+deny  verifier 'bunx playwright test'
+says  verifier 'bunx playwright test' 'test_suites entries ignored'
+cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
+
 # --- targeted test command: commands.test_targeted with {tests} --------------------------------------
 cp "$proj/.claude/paths.json" "$tmp/paths.tt.json"
 tt() { jq --arg t "$1" '.commands.test_targeted = $t' "$tmp/paths.tt.json" >"$proj/.claude/paths.json"; }
@@ -1029,6 +1048,12 @@ deny  verifier "$T/device-run test_targeted ../a"
 deny  verifier "$T/device-run test extra"
 deny  verifier "$T/device-run lint"
 deny  verifier "$T/device-run suite:nope"
+jq '.commands.test_suites.ui.final = true' "$proj/.claude/paths.json" >"$tmp/final.json" && cp "$proj/.claude/paths.json" "$tmp/notfinal.json" && cp "$tmp/final.json" "$proj/.claude/paths.json"
+allow verifier "$T/device-run suite:ui"
+for a in test-writer test-reviewer implementer refactorer committer version-manager merge-guard; do deny $a "$T/device-run suite:ui"; done
+says  test-writer "$T/device-run suite:ui" 'this is not a blocker'
+allow test-writer "$T/device-run test_targeted AppUITests/FlowTests"
+cp "$tmp/notfinal.json" "$proj/.claude/paths.json"
 deny  verifier "$T/device-run --timeout 999 test"
 deny  verifier "$T/device-run --timeout x test"
 for a in doc-writer git-publisher issue-filer requirements-analyst simulator-runner; do deny $a "$T/device-run test"; done
