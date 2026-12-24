@@ -3,6 +3,17 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.5.0] - 2026-12-24
+
+### Added
+
+- Ask for unit tests first, in Swift Testing
+- **tdd-team:** Run UI tests once, as the last step
+
+### Fixed
+
+- **tdd-team:** Run every Swift Testing suite
+
 ## [3.4.0] - 2026-12-24
 
 ### Added
