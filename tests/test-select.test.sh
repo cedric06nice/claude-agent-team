@@ -152,6 +152,32 @@ out=$(run); has 'COMMAND: none (commands.test_targeted has no {tests} placeholde
 printf 'final class Weird_Tests: XCTestCase {}\n' >'MyAppTests/We ird.swift'
 out=$(run); has 'TEST MyAppTests/Weird_Tests <- MyAppTests/We ird.swift (changed test)' "$out" 'swift id from the class'
 
+# --- Swift Testing: suites found by what they hold, not only by their name ---------------------------------------
+repo_for swift '{"stack":"swift","src":["MyApp/*","Packages/Core/Sources/*"],"test":["MyAppTests/*","Packages/Core/Tests/*"],
+ "commands":{"test":"xcodebuild test","test_targeted":"xcodebuild test -only-testing:{tests}"}}'
+mkdir -p MyApp MyAppTests Packages/Core/Sources Packages/Core/Tests/CoreTests
+echo 'struct Seed {}' >MyApp/Seed.swift
+seed "$tmp/o$n.git"
+printf 'import Testing\n\nstruct CartBehaviour {\n    @Test func adds() {}\n\n    struct Helper {}\n}\n' >MyAppTests/A.swift
+printf 'import Testing\n\n@Suite("A class of prices", .serialized)\n@MainActor\nfinal class PriceRules {\n    struct Inner {\n        @Test func rounds() {}\n    }\n}\n' >MyAppTests/B.swift
+printf 'import Testing\n\n#if os(iOS)\n    @Suite(.tags(.menu)) struct MenuChecks {\n        @Test func opens() {}\n    }\n#endif\n' >MyAppTests/C.swift
+printf 'import Testing\n\nextension CartBehaviour {\n    @Test func removes() {}\n}\n' >MyAppTests/D.swift
+printf 'import Testing\n\n@Test func totalIsZero() {}\n' >MyAppTests/E.swift
+printf 'struct FakeStore {}\n\nextension XCTestCase {\n    func wait() {}\n}\n' >MyAppTests/F.swift
+printf 'struct Sample {\n    let code = """\n    struct Hidden {\n        @Test func no() {}\n    }\n    """\n    // @Test in a comment\n}\n' >MyAppTests/G.swift
+printf 'import Testing\n\n@Suite\nstruct SumRules {}\n' >Packages/Core/Tests/CoreTests/SumRules.swift
+out=$(run)
+has 'TEST MyAppTests/CartBehaviour <- MyAppTests/A.swift (changed test)' "$out" 'a type that holds @Test needs no @Suite and no Tests in its name'
+has 'TEST MyAppTests/PriceRules <- MyAppTests/B.swift (changed test)' "$out" '@Suite on a line of its own; the outer type runs the nested ones'
+hasnt '/Inner' "$out" 'a nested suite is not an id of its own'
+hasnt '/Helper' "$out" 'nor is a nested helper'
+has 'TEST MyAppTests/MenuChecks <- MyAppTests/C.swift (changed test)' "$out" 'indented inside #if'
+hasnt 'SKIP MyAppTests/D.swift' "$out" 'an extension that holds @Test selects the type it extends'
+has 'GAP MyAppTests/E.swift (its @Test functions are in no type: put them in a struct, so they can be run alone)' "$out" 'a free @Test function has no id a command can take'
+has 'SKIP MyAppTests/F.swift (test helper' "$out" 'helpers stay helpers'
+has 'SKIP MyAppTests/G.swift (test helper' "$out" '@Test in a string or a comment is no test'
+has 'TEST CoreTests/SumRules <- Packages/Core/Tests/CoreTests/SumRules.swift (changed test)' "$out" 'a package test belongs to the target after Tests/'
+
 # usage and errors
 out=$(run --bogus); [ $? -eq 2 ] && ok || ko "usage: $out"
 out=$(run --base nope); [ $? -eq 1 ] && ok || ko "unknown base: $out"

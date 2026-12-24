@@ -94,14 +94,36 @@ add_suite() {
 }
 
 # --- per-stack mapping ---------------------------------------------------------------------------
-swift_classes() {   # swift_classes FILE → test classes and suites declared in it
-  grep -E '^[[:space:]]*(@Suite[^ ]*[[:space:]]+)?((public|internal|final|private|fileprivate|@MainActor)[[:space:]]+)*(class|struct)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "$1" 2>/dev/null \
-    | sed -E 's/.*(class|struct)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2 &/' \
-    | awk '$1 ~ /Tests?$/ || /XCTestCase/ || /@Suite/ { print $1 }' | sort -u
+swift_classes() {   # swift_classes FILE → the outermost test types in it; "-" when a @Test function is in no type
+  # A type counts when it is named …Test(s), inherits XCTestCase, has @Suite (on its line or above it) or holds a
+  # @Test. Nested ones run with the outermost. Told apart by indentation, so braces in strings do no harm.
+  awk '
+    function flush() { if (name != "" && hit) print name; name = ""; hit = 0 }
+    {
+      line = $0
+      quotes = gsub(/"""/, "", line)
+      if (instring) { if (quotes % 2) instring = 0; next }
+      if (quotes % 2) instring = 1
+      gsub(/\\"/, "", line); gsub(/"[^"]*"/, "", line); sub(/\/\/.*/, "", line)
+      if (line !~ /[^[:space:]]/) next
+      match(line, /^[[:space:]]*/); at = RLENGTH
+      inside = (name != "" && at > indent)
+      if (!inside && line ~ /@Suite([^A-Za-z0-9_]|$)/) suite = 1
+      if (!inside && match(line, /(^|[[:space:])])(struct|class|actor|enum|extension)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        flush()
+        decl = substr(line, RSTART, RLENGTH); sub(/^[[:space:])]+/, "", decl)
+        split(decl, w, /[[:space:]]+/); name = w[2]; indent = at
+        hit = suite || (w[1] != "extension" && (name ~ /Tests?$/ || line ~ /XCTestCase/))
+        suite = 0; inside = 1
+      }
+      if (line ~ /@Test([^A-Za-z0-9_]|$)/) { if (inside) hit = 1; else free = 1 }
+    }
+    END { flush(); if (free) print "-" }' "$1" 2>/dev/null | sort -u
 }
 swift_ids() {   # swift_ids TESTFILE → Target/Class for each class in it
   local target=${1%%/*} c
-  for c in $(swift_classes "$1"); do echo "$target/$c"; done
+  case "/$1" in */Tests/*/*) target=/$1; target=${target##*/Tests/}; target=${target%%/*} ;; esac   # a package: Tests/<target>/
+  for c in $(swift_classes "$1"); do [ "$c" = - ] || echo "$target/$c"; done
 }
 test_ids() {   # test_ids TESTFILE → the ids to run for that file
   case "$stack" in
@@ -140,7 +162,7 @@ map_source() {   # map_source FILE : selects tests for one changed source file; 
         while IFS= read -r t; do
           [ -n "$t" ] && [ "${t##*.}" = swift ] || continue
           if grep -qx "${ty}Tests" < <(swift_classes "$t"); then
-            add_test "${t%%/*}/${ty}Tests" "$f" "tests $ty"; found=0
+            while IFS= read -r id; do [ "${id##*/}" = "${ty}Tests" ] && { add_test "$id" "$f" "tests $ty"; found=0; }; done < <(swift_ids "$t")
           elif grep -qE "(^|[^A-Za-z0-9_])${ty}([^A-Za-z0-9_]|$)" "$t" 2>/dev/null; then
             while IFS= read -r id; do [ -n "$id" ] && { add_test "$id" "$f" "uses $ty"; found=0; }; done < <(swift_ids "$t")
           fi
@@ -172,9 +194,15 @@ while IFS= read -r f; do
   done
   if matches "$f" test; then
     if [ -f "$f" ]; then
-      ids=$(test_ids "$f")
-      if [ -n "$ids" ]; then while IFS= read -r id; do add_test "$id" "$f" "changed test"; done <<<"$ids"
-      else emit "SKIP $f (test helper, no test declared in it)"; fi
+      ids=$(test_ids "$f") free=0
+      [ "$stack" != swift ] || ! grep -qx -- - < <(swift_classes "$f") || free=1
+      if [ -n "$ids" ]; then
+        while IFS= read -r id; do
+          add_test "$id" "$f" "changed test"
+        done <<<"$ids"
+      elif [ $free = 0 ]; then emit "SKIP $f (test helper, no test declared in it)"; fi
+      if [ $free = 1 ]; then
+        emit "GAP $f (its @Test functions are in no type: put them in a struct, so they can be run alone)"; fi
     else emit "SKIP $f (deleted test)"; fi
   elif matches "$f" src; then
     if [ ! -f "$f" ]; then emit "SKIP $f (deleted)"
