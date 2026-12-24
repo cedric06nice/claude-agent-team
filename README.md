@@ -579,7 +579,7 @@ mutationTestWorkers: 4
 - `mutationTestWorkers` runs several mutants at once, which Muter only does with `swift`. `mutationTestTimeout` (seconds) must leave room for a mutant that makes the tests slow.
 - Files of a package and files of the app are mutated in separate runs, and the score counts all their mutants together. Package runs use no simulator slot, and one goes at a time on the computer.
 - What you give up: only the package's own tests count. A mutant that only an app test would catch survives, and code inside `#if os(iOS)` is not compiled on the Mac, so it is not mutated. Leave a package out of the list when that matters more than the time.
-- One mutant that does not compile stops the whole Muter run, which happens with SwiftUI code. Put that file under `exclude`, or `// muter:disable` around the line.
+- One mutant that does not compile stops the whole Muter run, which happens with SwiftUI code. The error names the file and line: put `// muter:disable` and `// muter:enable` around that code. `exclude` does not help here, because Muter ignores it for files named on the command line, as these are.
 - The setting belongs in `paths.json`, not in `paths.local.json`, so everyone measures the same score. Preflight reports a package whose folder or configuration is missing. reviewer-team follows the setting too, and needs tdd-team installed for it.
 
 ## Run report
