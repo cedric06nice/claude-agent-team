@@ -82,6 +82,12 @@ has '{typo}' "$out" 'every gap is listed, not only the first'
 printf '#!/bin/sh\n' >"$tmp/bin/muter"; chmod +x "$tmp/bin/muter"
 echo '{"stack": "swift", "commands": {"mutation": "{tool:muter} run"}}' | shared
 is 'muter run' "$(get .commands.mutation)" 'a program that must leave the sandbox keeps its bare name'
+for v in '"Packages/Core"' '[""]' '["/abs"]' '["a/../b"]' '["../a"]' '["a/"]' '["./a"]' '["-x"]' '["a;b"]' '[3]'; do
+  echo "{\"stack\": \"swift\", \"mutation_packages\": $v}" | shared
+  has 'mutation_packages must be' "$(run json)" "mutation_packages: $v"
+done
+echo '{"stack": "swift", "mutation_packages": ["Packages/Core", "Packages/Core Kit/.Sub"]}' | shared
+is 'Packages/Core' "$(get '.mutation_packages[0]')" 'package folders'
 
 # --- the local file --------------------------------------------------------------------------------------
 shared <<'J'
@@ -118,6 +124,7 @@ refused mutation_device '{"mutation_device": ["iPhone 17"]}'
 refused mutation_device '{"mutation_device": ""}'
 refused mutation_device '{"mutation_device": "iPhone 17\u0027 x"}'
 refused mutation_device '{"devices": [], "mutation_device": "iPhone 17"}'
+refused mutation_packages '{"mutation_packages": ["Packages/Core"]}'
 refused src '{"src": ["*"]}'
 refused test '{"test": ["*"]}'
 refused release '{"release": "ci"}'

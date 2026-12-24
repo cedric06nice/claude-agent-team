@@ -494,9 +494,13 @@ is_cmd() {
 }
 
 # allow_outside SCRIPT ARGS… : allow the call, and start the script it names outside the sandbox, where the simulators
-# are. Every rule has passed by now; only a Swift project with a "devices" list needs it (see outside.sh).
+# are. Every rule has passed by now; only a Swift project with a "devices" list or "mutation_packages" needs it (see outside.sh).
 needs_outside() { [ "$(jq -r '.stack == "swift" and (.devices | arrays | length) > 0' <<<"$cfg_json")" = true ]; }
-start_outside() { ! needs_outside || outside_start "$(git_common "$root")" "$root" "$@" || true; }
+mutates_package() {   # device-run on a package: swift test may need what the sandbox keeps away (the GPU), as muter itself does
+  case "$1 ${2:-} ${4:-}" in "device-run mutation "*|"device-run --timeout mutation") ;; *) return 1 ;; esac
+  jq -e '.stack == "swift" and (.mutation_packages // []) != []' <<<"$cfg_json" >/dev/null
+}
+start_outside() { { needs_outside || mutates_package "$@"; } && outside_start "$(git_common "$root")" "$root" "$@"; return 0; }
 allow_outside() { start_outside "$@"; allow; }
 # the ignored folders the project lists must be in a new worktree before its tests run, and no sandboxed command can put
 # a package that is a git repository there. The hook runs outside the sandbox and waits for the copy (see worktree-copy).
@@ -984,7 +988,8 @@ case "${W[0]}" in
   mutation-files)
     [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
     [ "${#W[@]}" -eq 1 ] && allow
-    deny "only 'mutation-files'" ;;
+    [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --runs ] && allow
+    deny "only 'mutation-files' or 'mutation-files --runs'" ;;
   wait-result)
     case "$role" in verifier|simulator-runner) ;; *) deny "$role does not wait for results" ;; esac
     [ "${#W[@]}" -eq 3 ] || deny "only 'wait-result <path> <timeout-min>'"
@@ -1036,6 +1041,8 @@ case "${W[0]}" in
           f=${W[$j]}
           { [[ $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f"; } \
             || deny "device-run mutation takes source files of this project (paths.json → src), one word each: $f"
+          [ "$(settings_package "$f")" = "$(settings_package "${W[$((k + 1))]}")" ] \
+            || deny "${W[$((k + 1))]} and $f need a run each, because a package is mutated by its own tests: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
         done
         [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
         allow_outside "${W[@]}" ;;
@@ -1386,7 +1393,13 @@ case "$role" in
     # one mutation job at a time on the whole computer: device-run holds the turn and removes the copies
     # without a "devices" list device-run is not needed for Swift, and it may not reach the simulator service:
     # it runs inside the sandbox, which only plain xcodebuild and muter commands are let out of
-    if jq -e '.stack == "swift" and (.devices | type) != "array"' <<<"$cfg_json" >/dev/null; then is_cmd mutation && allow; fi
+    if jq -e '.stack == "swift" and (.devices | type) != "array"' <<<"$cfg_json" >/dev/null && is_cmd mutation; then
+      IFS=, read -ra files <<<"${W[${#W[@]}-1]}"
+      for f in ${files[@]+"${files[@]}"}; do
+        [ -z "$(settings_package "$f")" ] || deny "$f is mutated by its package's own tests: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
+      done
+      allow
+    fi
     is_cmd mutation && deny "run mutation testing as: \"$plugin_root/scripts/device-run\" mutation <file> <file>…"
     is_suite && allow
     is_targeted && allow

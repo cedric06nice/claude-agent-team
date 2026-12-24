@@ -74,6 +74,13 @@ echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPho
 sed -i.bak 's/"lint": /"mutation": "muter run --files-to-mutate", "lint": /' "$wt/.claude/paths.json"; rm "$wt/.claude/paths.json.bak"
 has 'muter.conf.yml' "$(pf)" 'mutation testing without its configuration'
 printf 'arguments:\n- platform=iOS Simulator,name=iPhone 5\n' >"$wt/muter.conf.yml"
+jq '.mutation_packages = ["Pk/Core"]' "$wt/.claude/paths.json" >"$tmp/p" && cp "$wt/.claude/paths.json" "$tmp/nopk.json" && cp "$tmp/p" "$wt/.claude/paths.json"
+has 'GAP mutation_packages: Pk/Core has no Package.swift' "$(pf)" 'a package that is not there'
+mkdir -p "$wt/Pk/Core"; echo p >"$wt/Pk/Core/Package.swift"; has 'Pk/Core has no muter.conf.yml' "$(pf)" 'one without its configuration'
+printf 'executable: /usr/bin/xcodebuild\narguments:\n- test\n' >"$wt/Pk/Core/muter.conf.yml"; has 'must run swift test' "$(pf)" 'one that needs a simulator'
+printf 'executable: "/usr/bin/swift"\narguments:\n- test\n' >"$wt/Pk/Core/muter.conf.yml"; hasnt 'mutation_packages' "$(pf)" 'one that is ready'
+jq '.commands.mutation = "true"' "$tmp/p" >"$wt/.claude/paths.json"; has 'commands.mutation is not muter run' "$(pf)" 'another tool'
+rm -r "$wt/Pk"; cp "$tmp/nopk.json" "$wt/.claude/paths.json"
 # dart run finds only what pubspec.yaml lists: every unit would end blocked on its mutation run
 cp "$wt/.claude/paths.json" "$tmp/swift.json"; echo '{"stack": "flutter", "src": ["lib/*"], "test": ["test/*"], "commands": {"test": "true", "mutation": "dart run mutation_test"}}' >"$wt/.claude/paths.json"
 echo 'name: x' >"$wt/pubspec.yaml"; has 'dart pub add dev:mutation_test' "$(pf)" 'the mutation tool is not in pubspec.yaml'

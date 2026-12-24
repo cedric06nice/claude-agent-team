@@ -216,6 +216,44 @@ for a in 'mutation' 'mutation ../x.swift' 'mutation -x' 'mutation /etc/hosts' 'm
   eval "set -- $a"; out=$(mut "$@"); [ $? -eq 2 ] && ok || ko "usage: $a ($out)"
 done
 
+rmdir "${w}_muter"
+# mutation_packages: swift test in the package, in a plain copy, without a simulator or its slot or turn
+jq '.src += ["Packages/*"] | .mutation_packages = ["Packages/Core", "Packages/Core Kit"]' "$tmp/p" >"$w/.claude/paths.json"
+for p in Core 'Core Kit'; do
+  mkdir -p "$w/Packages/$p/Sources" "$w/Packages/$p/.build"; echo p >"$w/Packages/$p/Package.swift"; echo s >"$w/Packages/$p/Sources/C.swift"; echo b >"$w/Packages/$p/.build/big"
+  printf '%s\n' 'executable: /usr/bin/swift' 'arguments:' '- test' '- --disable-sandbox' >"$w/Packages/$p/muter.conf.yml"
+done
+mv "$tmp/bin/muter" "$tmp/bin/muter.app"
+cat >"$tmp/bin/muter" <<'X'
+#!/usr/bin/env bash
+echo "PWD=$PWD"; find . -name big; [ -f Sources/C.swift ] && [ -f Package.swift ] && echo HAS-PACKAGE; [ -f ../../MyApp/A.swift ] && echo HAS-REST
+exec "$(dirname "$0")/muter.app" "$@"
+X
+chmod +x "$tmp/bin/muter"; : >"$SIM_LOG"
+out=$(mut mutation Packages/Core/Sources/C.swift Packages/Core/Sources/D.swift); [ $? -eq 0 ] && ok || ko "package run: $out"
+has "PWD=${w}_muter_package/Packages/Core" "$out" 'in the package folder of the copy'
+has '<run><--files-to-mutate><Sources/C.swift,Sources/D.swift>' "$out" 'files named from the package, no -c'
+has HAS-PACKAGE "$out" 'the package is there'; has HAS-REST "$out" 'and what lies beside it'; hasnt '/big' "$out" 'without build output'
+[ ! -s "$SIM_LOG" ] && ok || ko "a simulator was asked for: $(cat "$SIM_LOG")"
+clean 'a package run'
+out=$(mut mutation 'Packages/Core Kit/Sources/C.swift'); has "PWD=${w}_muter_package/Packages/Core Kit" "$out" 'a folder with a space, beside one whose name it starts with'
+out=$(cd "$proj" && cp "$w/.claude/paths.json" .claude/paths.json && cp -R "$w/Packages" . && "$shell" "$dr" mutation Packages/Core/Sources/C.swift 2>&1); has "PWD=${proj}_muter_package/Packages/Core" "$out" 'a copy in the main checkout too'
+git -C "$proj" checkout -q -- .claude; rm -r "$proj/Packages"; [ ! -e "${proj}_muter_package" ] && ok || ko 'its copy stayed'
+for a in 'Packages/Core/Sources/C.swift MyApp/A.swift' 'MyApp/A.swift Packages/Core/Sources/C.swift' 'Packages/Core/Sources/C.swift "Packages/Core Kit/Sources/C.swift"'; do
+  eval "set -- $a"; out=$(mut mutation "$@"); [ $? -eq 2 ] && ok || ko "mixed: $a ($out)"; has 'a run each' "$out" 'says why'
+done
+MUTER_SLEEP=4 mut mutation MyApp/A.swift >/dev/null & sleep 1.5
+out=$(mut --timeout 0 mutation Packages/Core/Sources/C.swift); [ $? -eq 0 ] && ok || ko "a package does not wait for the simulator's run: $out"
+wait
+MUTER_SLEEP=3 mut mutation Packages/Core/Sources/C.swift >/dev/null & sleep 1.5
+jq -e --arg p "${w}_muter_package" 'any(.[]; .path == $p and .kind == "mutation")' "$proj/.git/tdd-team/artifacts.json" >/dev/null && ok || ko 'its copy is recorded'
+out=$(mut --timeout 0 mutation Packages/Core/Sources/C.swift); [ $? -eq 5 ] && ok || ko "one package at a time: $out"
+wait; clean 'package runs'
+sed -i.bak 's/^- test$/- build/' "$w/Packages/Core/muter.conf.yml"; out=$(mut mutation Packages/Core/Sources/C.swift); [ $? -eq 1 ] && ok || ko "not swift test: $out"; has 'must run swift test' "$out" 'says so'
+printf 'executable: /usr/bin/xcodebuild\narguments:\n- test\n' >"$w/Packages/Core/muter.conf.yml"; has 'must run swift test' "$(mut mutation Packages/Core/Sources/C.swift)" 'xcodebuild would need a simulator'
+rm "$w/Packages/Core/muter.conf.yml"; has 'no muter.conf.yml' "$(mut mutation Packages/Core/Sources/C.swift)" 'no configuration'
+echo '{"executable": "/usr/bin/swift", "arguments": ["test"]}' >"$w/Packages/Core/muter.conf.json"; out=$(mut mutation Packages/Core/Sources/C.swift); [ $? -eq 0 ] && ok || ko "json configuration: $out"
+mv "$tmp/bin/muter.app" "$tmp/bin/muter"
 
 # the score is the verifier's to judge: a run that gave one, or found nothing to change, ends with 0 whatever the tool says
 p2="$tmp/ts"; git init -q -b main "$p2"; mkdir -p "$p2/.claude" "$p2/src"; echo 1 >"$p2/src/a.ts"
