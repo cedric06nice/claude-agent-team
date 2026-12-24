@@ -129,7 +129,7 @@ if [ "$specs" -gt 0 ]; then
     *)
       while IFS= read -r l; do
         case "$l" in
-          "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\"" ;;
+          "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\" (or \"mutation_device\")" ;;
           "devices: "*" as "*) ;;
           unrecorded:*) note "a simulator of an earlier run is left: ${l#unrecorded: }" ;;
         esac

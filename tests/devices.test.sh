@@ -135,6 +135,31 @@ out=$(run destination); [ "$(grep -c -- '-destination' <<<"$out")" = 1 ] && ok |
 for i in 1 2 3 4; do run clone --unit "par/$i" >/dev/null & done; wait
 [ "$(jq '[.[] | select(.unit | startswith("par/"))] | length' "$manifest")" = 8 ] && ok || ko "parallel clones all recorded: $(jq -c 'map(.unit)' "$manifest")"
 
+# --- the simulator for mutation testing (mutation_device) --------------------------------------------------
+cp "$proj/.claude/paths.json" "$tmp/plain.json"
+mdev() { jq --arg d "$1" '.mutation_device = $d' "$tmp/plain.json" >"$proj/.claude/paths.json"; }
+set1=$(run destination)
+out=$(run mutation); [ "$out" = "$set1" ] && ok || ko "no mutation_device: the first of the set ($out)"
+mdev 'iPad Pro 13-inch (M4)'; n=$(jq length "$manifest")
+out=$(run clone-mutation); [ $? -eq 0 ] && ok || ko "a listed device: $out"
+[ "$(jq length "$manifest")" = "$n" ] && ok || ko 'a listed device gets no second simulator'
+out=$(run mutation); has "id=$(run udid 'iPad Pro 13-inch (M4)')'" "$out" 'the simulator of the set it names'
+mdev 'iPhone 16'; out=$(run mutation); has "id=$(run udid 'iPhone 16')'" "$out" 'the OS version may be left out'
+mdev 'iPhone 16,OS=18.2'; before=$(run destinations)
+out=$(run mutation); has "name=iPhone 16,OS=18.2'" "$out" 'not listed, no simulator yet: by name'
+out=$(run clone-mutation); [ $? -eq 0 ] && [ "$(jq length "$manifest")" = $((n + 1)) ] && ok || ko "a device outside the list gets one of its own: $out"
+u=$(jq -r '.[] | select(.for == "mutation") | .udid' "$manifest")
+out=$(run mutation); has "id=$u'" "$out" 'and mutation testing uses it'
+[ "$(run destinations)" = "$before" ] && ok || ko 'the tests never run on it'
+run clone-mutation >/dev/null; [ "$(jq length "$manifest")" = $((n + 1)) ] && ok || ko 'made once'
+jq '.devices += ["iPhone 16,OS=18.2"]' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"
+run clone >/dev/null; has "id=$u'" "$(run destinations)" 'listed later: it joins the set'
+mdev 'iPhone 99'; out=$(run clone-mutation); [ $? -eq 1 ] && ok || ko "not installed: $out"
+has 'mutation_device' "$out" 'names the setting'
+has 'devices: iPhone 99 missing' "$(run doctor)" 'doctor reports it'
+run delete >/dev/null; [ "$(jq '[.[] | select(.unit == "feat/7-cart")] | length' "$manifest")" = 0 ] && ok || ko 'delete removes it with the set'
+cp "$tmp/plain.json" "$proj/.claude/paths.json"
+
 # --- errors and usage ----------------------------------------------------------------------------------
 jq '.devices = ["iPhone 99"]' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"
 out=$(run clone --unit z/1); [ $? -eq 1 ] && ok || ko "missing base device: $out"

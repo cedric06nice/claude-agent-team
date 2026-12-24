@@ -188,6 +188,15 @@ hasnt 'IN-A-LINKED-WORKTREE' "$out" 'muter copies a linked worktree incompletely
 has 'HAS-SOURCE' "$out" 'with the sources, uncommitted ones too'; hasnt 'HAS-BUILD' "$out" 'without build output'
 left=$(cd "$tmp" && ls -d w9_* 2>/dev/null); [ -z "$left" ] && ok || ko "mutation leftovers: $left"
 [ "$(jq length "$proj/.git/tdd-team/artifacts.json" 2>/dev/null || echo 0)" = 0 ] && ok || ko 'its record stayed'
+# mutation_device: another simulator than the one the tests use, made for the branch the first time
+jq '.mutation_device = "iPad mini"' "$w/.claude/paths.json" >"$tmp/p2" && cp "$tmp/p2" "$w/.claude/paths.json"
+out=$(mut mutation MyApp/A.swift); [ $? -eq 0 ] && ok || ko "mutation_device: $out"
+u=$(jq -r '.[] | select(.unit == "feat/9-w" and .base == "iPad mini") | .udid' "$proj/.git/tdd-team/devices.json")
+[ -n "$u" ] && ok || ko 'its simulator was not made'
+has "platform=iOS Simulator,id=$u" "$out" 'muter runs on mutation_device'
+grep -q "simctl shutdown $u" "$SIM_LOG" && ok || ko 'and it is shut down afterwards'
+hasnt "$u" "$(mut test)" 'the tests stay on their own'
+cp "$tmp/p" "$w/.claude/paths.json"
 # however it ends, the exit trap gives back the slot and the turn, and removes the copies and the log
 clean() {   # clean WHAT : nothing of the last run is left
   local l; l=$(find "$TDD_DEVICE_SLOTS" -mindepth 1 -maxdepth 1 \( -name 'slot-*' -o -name 'mutation.lock*' \); cd "$tmp" && ls -d w9_* own-tmp/device-run.* 2>/dev/null)

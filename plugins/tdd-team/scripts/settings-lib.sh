@@ -15,7 +15,7 @@
 # {destinations}, {destination}, {device:NAME}) are left alone. There is no free shell command: the guard has to
 # know the exact command before it runs, and a cloned repository could hide anything in one.
 #
-# The local file may set devices, campaign, values and tools, and may raise a quality gate. It can never lower
+# The local file may set devices, mutation_device, campaign, values and tools, and may raise a quality gate. It can never lower
 # one, nor change a command, a folder or the release mode.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016,SC2034  # jq programs use $names; the cfg_* results are read by the sourcing script
@@ -46,7 +46,7 @@ SETTINGS_LOCAL_CHECK='
        elif .[$k] < ($shared[$k] // 0) then "\($k) may not be lower than in paths.json (\($shared[$k]))" else empty end)
     else empty end;
   if type != "object" then "it is not a JSON object" else
-    ((keys - ["devices", "campaign", "values", "tools", "coverage_min", "coverage_changed_min", "mutation_min"])[]
+    ((keys - ["devices", "mutation_device", "campaign", "values", "tools", "coverage_min", "coverage_changed_min", "mutation_min"])[]
       | "\(.) can only be set in paths.json"),
     gate("coverage_min"), gate("coverage_changed_min"), gate("mutation_min"),
     (if has("devices") and ((.devices | type) != "array") then "devices must be a list" else empty end),
@@ -61,6 +61,8 @@ SETTINGS_LOCAL_CHECK='
 SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
+    (if has("mutation_device") and ((.mutation_device | type) != "string" or (.mutation_device | test("^[A-Za-z0-9][A-Za-z0-9 ().,=_+-]*$") | not))
+      then "mutation_device must be one device, written as in \"devices\" (\"iPhone 17\" or \"iPhone 17,OS=26.0\")" else empty end),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
     ((.values | objects) // {} | to_entries[]
       | (select(.key | test("^[a-z][a-z0-9_]*$") | not) | "values.\(.key): names are lower case letters, digits and _"),
@@ -107,6 +109,10 @@ settings_load() {
       + (if $l.campaign or .campaign then {campaign: ((.campaign // {}) + ($l.campaign // {}))} else {} end)
       + (if $l.values or .values then {values: ((.values // {}) + ($l.values // {}))} else {} end)
       + (if $l.tools then {tools: $l.tools} else {} end)' <<<"$cfg_json")
+  fi
+
+  if jq -e 'has("mutation_device") and ((.devices | arrays | length) // 0) == 0' <<<"$cfg_json" >/dev/null; then
+    cfg_err="${cfg_local:-$file}: mutation_device needs a \"devices\" list, which gives each branch its own simulators"; return 1
   fi
 
   # a gap, not a stop: one bad suite must not block the others, and neither the guard nor device-run runs it

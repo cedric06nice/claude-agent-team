@@ -4,6 +4,8 @@
 #   devices clone [--unit U]          make a new simulator of each device in paths.json "devices" for the unit
 #   devices destinations [--unit U]   the -destination words for the unit (its clones, else the base devices)
 #   devices destination [--unit U]    the same for its first simulator only
+#   devices clone-mutation            make the unit's simulator for mutation testing, when it has none yet
+#   devices mutation                  the -destination words for mutation testing
 #   devices udid BASE [--unit U]      the udid of the unit's clone of one base device
 #   devices list                      every recorded clone: unit, base, name, udid
 #   devices delete [--unit U]         delete the unit's clones (only simulators this script made)
@@ -15,12 +17,15 @@
 # "tdd-team <unit, / as -> <base name>" and recorded in <git common dir>/tdd-team/devices.json, shared by every
 # worktree. delete removes a simulator only when its udid still carries the recorded name; doctor --fix only
 # drops records of simulators that are gone, and never deletes a simulator.
+# paths.json "mutation_device" names the simulator for mutation testing, in the same form; unset, it is the unit's
+# first one. A device of the list is shared with the tests; any other gets a simulator of its own, recorded with
+# "for": "mutation", which the tests never use.
 # Exit 0 done, 1 refused or error (doctor: problems found), 2 usage. Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016  # jq programs use $names bound with --arg
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: devices clone|destinations|destination|delete [--unit U] | udid BASE [--unit U] | list | doctor [--fix]" >&2; exit 2; }
+usage() { echo "usage: devices clone|destinations|destination|delete [--unit U] | clone-mutation | mutation | udid BASE [--unit U] | list | doctor [--fix]" >&2; exit 2; }
 die() { echo "devices: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
@@ -33,7 +38,7 @@ cmd=$1; shift
 unit="" base="" fix=0
 case "$cmd" in
   udid) [ $# -ge 1 ] && [ -n "$1" ] || usage; base=$1; shift ;;
-  clone|destinations|destination|delete|list|doctor) ;;
+  clone|clone-mutation|mutation|destinations|destination|delete|list|doctor) ;;
   *) usage ;;
 esac
 while [ $# -gt 0 ]; do
@@ -61,7 +66,7 @@ mkdir -p "$common/tdd-team" || die "cannot write $common/tdd-team"
 [ -s "$manifest" ] || echo '[]' >"$manifest"
 jq -e 'type == "array"' "$manifest" >/dev/null 2>&1 || die "$manifest is not a JSON array"
 if [ -z "$unit" ]; then
-  case "$cmd" in clone|destinations|destination|delete|udid) unit=$(git symbolic-ref -q --short HEAD) || die "not on a branch: pass --unit" ;; esac
+  case "$cmd" in clone|clone-mutation|mutation|destinations|destination|delete|udid) unit=$(git symbolic-ref -q --short HEAD) || die "not on a branch: pass --unit" ;; esac
 fi
 tag=${unit//\//-}
 
@@ -75,6 +80,11 @@ bases() {   # the base device specs from paths.json, one per line
   [ -f "$cfg" ] || die "no .claude/paths.json"
   settings_load "$root" || die "$cfg_err"
   jq -r '.devices // empty | if type == "array" then .[] else error("devices is not a list") end | strings' <<<"$cfg_json" 2>/dev/null
+}
+mutation_spec() {   # the device mutation testing asks for, as the list spells it when it is there; nothing when unset
+  settings_load "$root" || die "$cfg_err"
+  jq -r '(.mutation_device // empty) as $m | [.devices[] | strings] as $d
+    | if any($d[]; . == $m) then $m else first($d[] | select(split(",OS=")[0] == $m)) // $m end' <<<"$cfg_json"
 }
 # read once; when simctl does not answer (inside the sandbox it cannot), nothing may be concluded about what exists
 SIMS=""
@@ -103,8 +113,13 @@ case "$cmd" in
     [ "$(jq length "$manifest")" -gt 0 ] || echo "no clones recorded"
     exit 0 ;;
 
-  clone)
+  clone|clone-mutation)
     specs=$(bases) || exit 1; [ -n "$specs" ] || die "paths.json has no \"devices\" list"
+    use=""
+    if [ "$cmd" = clone-mutation ]; then
+      m=$(mutation_spec) || exit 1
+      if [ -n "$m" ]; then grep -qxF -- "$m" <<<"$specs" || use=mutation; specs=$m; fi
+    fi
     load_sims
     while IFS= read -r u; do   # deleted by hand: forget it, so it is made again
       [ -z "$u" ] || exists "$u" || save 'map(select(.udid != $id))' --arg id "$u"
@@ -113,6 +128,7 @@ case "$cmd" in
     while IFS= read -r spec; do
       [ -n "$spec" ] || continue
       if jq -e --arg u "$unit" --arg b "$spec" 'any(.[]; .unit == $u and .base == $b)' "$manifest" >/dev/null; then
+        [ -n "$use" ] || save 'map(if .unit == $u and .base == $b then del(.for) else . end)' --arg u "$unit" --arg b "$spec"
         echo "already cloned $spec for $unit"; continue
       fi
       found=$(find_base "$spec")
@@ -122,21 +138,23 @@ case "$cmd" in
         set -- "${spec%%,OS=*}"
         case "$spec" in *,OS=*) os=${spec#*,OS=}; set -- "$1" "com.apple.CoreSimulator.SimRuntime.iOS-${os//./-}" ;; esac
       fi
-      new=$(xcrun simctl create "$name" "$@" 2>&1) || { echo "devices: cannot make a simulator of $spec: $new" >&2; rc=1; continue; }
+      new=$(xcrun simctl create "$name" "$@" 2>&1) || { echo "devices: cannot make a simulator of $spec${use:+ (mutation_device)}: $new" >&2; rc=1; continue; }
       new=$(tail -n 1 <<<"$new")
-      save '. + [{unit: $u, base: $b, name: $n, udid: $id}]' --arg u "$unit" --arg b "$spec" --arg n "$name" --arg id "$new"
+      save '. + [{unit: $u, base: $b, name: $n, udid: $id} + (if $f == "" then {} else {for: $f} end)]' --arg f "$use" --arg u "$unit" --arg b "$spec" --arg n "$name" --arg id "$new"
       echo "cloned $spec → $name ($new)"
     done <<<"$specs"
     exit $rc ;;
 
-  destinations|destination)
-    mine=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .udid' "$manifest")
+  destinations|destination|mutation)
+    m=""; [ "$cmd" != mutation ] || m=$(mutation_spec) || exit 1
+    mine=$(jq -r --arg u "$unit" --arg m "$m" '.[] | select(.unit == $u) | select(if $m == "" then .for == null else .base == $m end) | .udid' "$manifest")
     [ "$cmd" = destinations ] || mine=${mine%%$'\n'*}
     if [ -n "$mine" ]; then
       while IFS= read -r u; do printf -- "-destination 'platform=iOS Simulator,id=%s'\n" "$u"; done <<<"$mine"
     else
       specs=$(bases) || exit 1; [ -n "$specs" ] || die "paths.json has no \"devices\" list"
       [ "$cmd" = destinations ] || specs=${specs%%$'\n'*}
+      [ -z "$m" ] || specs=$m
       while IFS= read -r s; do [ -n "$s" ] && printf -- "-destination 'platform=iOS Simulator,name=%s'\n" "$s"; done <<<"$specs"
     fi
     exit 0 ;;
@@ -170,6 +188,8 @@ case "$cmd" in
     bad=0
     load_sims; all=$SIMS
     specs=$(bases)
+    m=$(mutation_spec 2>/dev/null)
+    [ -z "$m" ] || grep -qxF -- "$m" <<<"$specs" || specs="$specs"$'\n'"$m"
     if [ -z "$specs" ]; then echo "devices: none configured in paths.json"; fi
     while IFS= read -r s; do
       [ -n "$s" ] || continue

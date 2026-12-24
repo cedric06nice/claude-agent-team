@@ -76,7 +76,8 @@ case "$gate" in
       esac
     fi
     [ -n "$v" ] || skip "$gate is not configured in .claude/paths.json"
-    if [[ $v == *'{'* ]]; then
+    device=""; [[ "$gate $v" != "mutation muter run"* ]] || device=$(jq -r '.mutation_device // empty | strings' <<<"$cfg")
+    if [[ $v == *'{'* ]] || { [[ "$gate $v" == "mutation muter run"* ]] && tdd_release >/dev/null; }; then
       # calculated values and the project's simulators are tdd-team's to fill in
       rel=$(tdd_release) || die "commands.$gate uses {…} values: install the tdd-team plugin, which fills them in"
       # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
@@ -84,6 +85,7 @@ case "$gate" in
       # the local file of this checkout: one the pull request brings could name a program of its own
       settings_load "$ws/wt" "$cfg" "$(git rev-parse --show-toplevel)" || die "$cfg_err"
       v=$(jq -r --arg k "$gate" '.commands[$k] // empty | strings' <<<"$cfg_json")
+      [ "$gate" != mutation ] || device=$(jq -r '.mutation_device // empty' <<<"$cfg_json")
       [[ $v != *'{destination'* ]] || v=$(jq -r --arg v "$v" --arg q "'" '[(.devices // [])[] | "-destination " + $q + "platform=iOS Simulator,name=" + . + $q] as $d
         | $v | split("{destinations}") | join($d | join(" ")) | split("{destination}") | join($d[0] // "")' <<<"$cfg_json")
     fi
@@ -92,6 +94,14 @@ case "$gate" in
     cmd=("${W[@]}")
     if [ "$gate" = mutation ]; then
       [ $# -gt 0 ] || skip "mutation: no changed source files"
+      # "mutation_device" in place of the simulator muter's own file names, in a copy outside the pull request's files
+      if [[ $device =~ ^[A-Za-z0-9][A-Za-z0-9\ \(\).,=_+-]*$ ]] && [ "${cmd[0]} ${cmd[1]:-}" = "muter run" ]; then
+        for f in muter.conf.yml muter.conf.json; do
+          [ -f "$ws/wt/$f" ] || continue
+          awk -v d="platform=iOS Simulator,name=$device" '{ gsub(/platform=iOS Simulator,[^"\047]*|[{]destination[}]/, d); print }' "$ws/wt/$f" >"$ws/$f" || die "cannot copy $f"
+          cmd=("${cmd[0]}" "${cmd[1]}" -c "$ws/$f" "${cmd[@]:2}"); break
+        done
+      fi
       if [[ ${cmd[${#cmd[@]}-1]} == -* ]]; then
         files=$(IFS=,; echo "$*")
         cmd[${#cmd[@]}]=$files
