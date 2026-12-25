@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.6.0] - 2026-12-25
+
+### Added
+
+- Mutate app files with their tests on the Mac
+
 ## [3.5.0] - 2026-12-24
 
 ### Added
