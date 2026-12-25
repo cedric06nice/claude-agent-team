@@ -3,7 +3,8 @@
 #
 #   mutation-files          one file per line
 #   mutation-files --runs   the commands that cover them all, one per line: a package in "mutation_packages" is
-#                           mutated by its own tests, so its files never share a run with others
+#                           mutated by its own tests, and files in "mutation_mac" by the app's tests on the Mac, so
+#                           neither shares a run with others
 #
 # The verifier hands these to commands.mutation, and `unit check` asks for a recorded run on each: one list for
 # both, or a unit could be held up by a file nobody was told to run. Files changed since the merge base with
@@ -67,6 +68,6 @@ while IFS= read -r l; do
   [ -n "$l" ] || continue
   if [ "${l%%$'\t'*}" != "$last" ]; then flush; last=${l%%$'\t'*} files=(); fi
   files[${#files[@]}]=${l#*$'\t'}
-done < <(list | while IFS= read -r f; do printf '%s\t%s\n' "$(settings_package "$f")" "$f"; done | sort -s -t "$(printf '\t')" -k1,1)
+done < <(list | while IFS= read -r f; do printf '%s\t%s\n' "$(settings_mutation_group "$f")" "$f"; done | sort -s -t "$(printf '\t')" -k1,1)
 flush
 exit 0

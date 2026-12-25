@@ -155,6 +155,17 @@ echo 4 >"$STUB/rc-pk"; rr 3 mutation Pk/Core/S/a.swift App/A.swift; expect_eq 'o
 echo 5 >"$STUB/rc-muter"; rr 3 mutation Pk/Core/S/a.swift App/A.swift; expect_eq 'nor the other way round' 5 $?; rm "$STUB/rc-muter"
 cp "$tmp/muter.keep" "$tmp/bin/muter"; rm -r "$wt/Pk"
 
+# mutation_mac: a run of its own with the configuration for the Mac, never on mutation_device
+cp "$tmp/muter.keep" "$tmp/bin/muter"
+jq 'del(.mutation_packages) | .mutation_mac = ["App/Core"]' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
+git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null; git -C "$proj" fetch -q origin
+printf '%s\n' '- -destination' '- platform=macOS' >"$wt/muter.mac.conf.yml"
+rr 3 mutation App/Core/a.swift; code=$?; if [ "$code" -ne 0 ] && grep -q 'PRODUCT_BUNDLE_IDENTIFIER=' "$tmp/err"; then ok; else ko "the app under its own name: $code $(err)"; fi
+printf '%s\n' '- PRODUCT_BUNDLE_IDENTIFIER=x' '- CODE_SIGN_ENTITLEMENTS=' >>"$wt/muter.mac.conf.yml"
+rr 3 mutation App/Core/a.swift App/A.swift; expect_eq 'one run on the Mac, one for the rest' "muter|$wt|[run][-c][muter.mac.conf.yml][--files-to-mutate][App/Core/a.swift]
+muter|$wt|[run][--files-to-mutate][App/A.swift]" "$(grep '^muter|' "$tmp/out")"
+rm "$wt/muter.mac.conf.yml"
+
 # --- release checks through tdd-release -----------------------------------------------------------------------
 rr 3 release-dry-run; expect_eq 'release-dry-run' "tdd-release|$wt|[--dry-run]" "$(out | tail -1)"
 rr 3 check-title; expect_eq 'check-title: PR title against its commits' "tdd-release|$wt|[--check-title][✨ feat(menu): add filter][--range][origin/main..$sha]" "$(out | tail -1)"

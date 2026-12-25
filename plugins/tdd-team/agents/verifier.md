@@ -41,7 +41,7 @@ NEXT_INPUT starts with `MODE: final` (`MODE: full + final` when both), with one 
 
 ## Mutation testing
 - Mutate only the source files this branch changed: `"${CLAUDE_PLUGIN_ROOT}/scripts/mutation-files" --runs` prints the commands that cover them all, one per line. Run every line exactly as printed, one call each: a campaign unit is finished only when runs on its commit covered every file. It prints nothing → skip it and say `MUTATION: skipped (no changed source files)`.
-- There is more than one line when `paths.json` lists `mutation_packages`: a package is mutated by its own tests, so its files have a run of their own. `device-run` waits for its turn and removes the copies afterwards. Exit 5 means another job is still running: call that line again. Otherwise no retries; a line that fails does not stop the next ones.
+- There is more than one line when `paths.json` lists `mutation_packages` or `mutation_mac`: a package is mutated by its own tests, and the files in `mutation_mac` by the app's tests on the Mac, so they have runs of their own. `device-run` waits for its turn and removes the copies afterwards. Exit 5 means another job is still running: call that line again. Otherwise no retries; a line that fails does not stop the next ones.
 - Read the mutation score and every surviving mutant: file, line, mutator, and the changed code. Over several runs, the score is all killed mutants ÷ all valid mutants, never the average of the scores.
 - Add `MUTATION: XX.XX%` to NEXT_INPUT, then the survivors one per line as `file:line mutator: original → mutant`, grouped by layer.
 - `mutation_min` in `paths.json` is the gate: a score below it is a failure. Without `mutation_min` the run is report-only: survivors never make you fail.

@@ -191,6 +191,11 @@ is "muter run --files-to-mutate src/A.swift,src/B.swift
 \"$T/device-run\" mutation src/Core/x.swift src/Core/y.swift
 \"$T/device-run\" mutation src/Core Kit/z.swift" "$(runs "$P")" '--runs without a devices list'
 is "\"$T/device-run\" mutation src/A.swift src/B.swift" "$(runs "$P | .devices = [\"iPhone 17\"]" | head -1)" 'and with one'
+# mutation_mac: the files whose tests run on the Mac have a run of their own; a package goes before it
+is "muter run --files-to-mutate src/B.swift,src/Core Kit/z.swift
+\"$T/device-run\" mutation src/A.swift src/Core/x.swift src/Core/y.swift" "$(runs '.mutation_mac = ["src/Core", "src/A.swift"]')" 'a folder and a file on the Mac'
+is "\"$T/device-run\" mutation src/A.swift src/B.swift src/Core Kit/z.swift
+\"$T/device-run\" mutation src/Core/x.swift src/Core/y.swift" "$(runs '.mutation_mac = ["src"] | .mutation_packages = ["src/Core"]')" 'a package inside a Mac folder'
 is 5 "$(cd "$wt" && "$shell" "$T/mutation-files" 2>/dev/null | grep -c swift)" 'the plain list'
 git -C "$wt" reset -q --hard HEAD~1
 # only docs and tests changed, or no mutation command: nothing is asked

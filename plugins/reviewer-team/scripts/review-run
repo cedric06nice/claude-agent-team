@@ -56,7 +56,7 @@ tdd_release() {
   return 1
 }
 
-pkg=""
+pkg="" group=""
 case "$gate" in
   release-dry-run|check-title)
     rel=$(tdd_release) || skip "tdd-release not found: install the tdd-team plugin for release checks"
@@ -77,8 +77,8 @@ case "$gate" in
       esac
     fi
     [ -n "$v" ] || skip "$gate is not configured in .claude/paths.json"
-    [ "$gate" != mutation ] || ! jq -e '(.mutation_packages // []) != []' <<<"$cfg" >/dev/null || tdd_release >/dev/null \
-      || die "mutation_packages needs the tdd-team plugin, which reads it"
+    [ "$gate" != mutation ] || ! jq -e '((.mutation_packages // []) + (.mutation_mac // [])) != []' <<<"$cfg" >/dev/null || tdd_release >/dev/null \
+      || die "mutation_packages and mutation_mac need the tdd-team plugin, which reads them"
     device=""; [[ "$gate $v" != "mutation muter run"* ]] || device=$(jq -r '.mutation_device // empty | strings' <<<"$cfg")
     if [[ $v == *'{'* ]] || { [[ "$gate $v" == "mutation muter run"* ]] && tdd_release >/dev/null; }; then
       # calculated values and the project's simulators are tdd-team's to fill in
@@ -98,9 +98,9 @@ case "$gate" in
     if [ "$gate" = mutation ]; then
       [ $# -gt 0 ] || skip "mutation: no changed source files"
       if [ -n "${cfg_json:-}" ]; then
-        # a package is mutated by its own tests, so its files get a run of their own
-        pkg=$(settings_package "$1") mine=() rest=()
-        for f in "$@"; do if [ "$(settings_package "$f")" = "$pkg" ]; then mine[${#mine[@]}]=$f; else rest[${#rest[@]}]=$f; fi; done
+        # a package is mutated by its own tests, and mutation_mac on the Mac, so their files get a run of their own
+        group=$(settings_mutation_group "$1"); [ "$group" = :mac ] || pkg=$group; mine=() rest=()
+        for f in "$@"; do if [ "$(settings_mutation_group "$f")" = "$group" ]; then mine[${#mine[@]}]=$f; else rest[${#rest[@]}]=$f; fi; done
         if [ ${#rest[@]} -gt 0 ]; then
           "$BASH" "$self" "$n" mutation "${mine[@]}"; rc=$?
           "$BASH" "$self" "$n" mutation "${rest[@]}" || rc=$?
@@ -114,10 +114,14 @@ case "$gate" in
             rm -rf "${ws:?}/wt/$f"
           done
           set -- "${@#"$pkg"/}"
+        elif [ -n "$group" ]; then
+          [ "${cmd[0]} ${cmd[1]:-}" = "muter run" ] || die "mutation_mac needs commands.mutation to be muter run"
+          why=$(settings_mac_gap "$ws/wt"); [ -z "$why" ] || die "$why"
+          cmd=("${cmd[0]}" "${cmd[1]}" -c muter.mac.conf.yml "${cmd[@]:2}")
         fi
       fi
       # "mutation_device" in place of the simulator muter's own file names, in a copy outside the pull request's files
-      if [ -z "$pkg" ] && [[ $device =~ ^[A-Za-z0-9][A-Za-z0-9\ \(\).,=_+-]*$ ]] && [ "${cmd[0]} ${cmd[1]:-}" = "muter run" ]; then
+      if [ -z "$group" ] && [[ $device =~ ^[A-Za-z0-9][A-Za-z0-9\ \(\).,=_+-]*$ ]] && [ "${cmd[0]} ${cmd[1]:-}" = "muter run" ]; then
         for f in muter.conf.yml muter.conf.json; do
           [ -f "$ws/wt/$f" ] || continue
           awk -v d="platform=iOS Simulator,name=$device" '{ gsub(/platform=iOS Simulator,[^"\047]*|[{]destination[}]/, d); print }' "$ws/wt/$f" >"$ws/$f" || die "cannot copy $f"

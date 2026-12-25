@@ -583,6 +583,40 @@ mutationTestWorkers: 4
 - One mutant that does not compile stops the whole Muter run, which happens with SwiftUI code. The error names the file and line: put `// muter:disable` and `// muter:enable` around that code. `exclude` does not help here, because Muter ignores it for files named on the command line, as these are.
 - The setting belongs in `paths.json`, not in `paths.local.json`, so everyone measures the same score. Preflight reports a package whose folder or configuration is missing. reviewer-team follows the setting too, and needs tdd-team installed for it.
 
+**App files on the Mac.** When the app also runs on macOS, its logic files can be mutated there with the app's own tests, which often takes seconds per mutant instead of minutes. List the folders or files:
+
+```json
+"mutation_mac": ["MyApp/Services", "MyApp/Features/Cart/CartMath.swift"]
+```
+
+They need a committed `muter.mac.conf.yml` beside `muter.conf.yml`:
+
+```yaml
+executable: /usr/bin/xcodebuild
+arguments:
+- test
+- -scheme
+- MyApp
+- -destination
+- platform=macOS
+- -only-testing:MyAppTests
+- CODE_SIGN_STYLE=Manual
+- CODE_SIGN_IDENTITY=-
+- DEVELOPMENT_TEAM=
+- CODE_SIGN_ENTITLEMENTS=
+- PRODUCT_BUNDLE_IDENTIFIER=mutation.$(MUTATION_ID_$(TARGET_NAME):default=$(TARGET_NAME:rfc1034identifier))
+- MUTATION_ID_MyWidgets=MyApp.Widgets
+exclude: []
+excludeCalls: []
+coverageThreshold: 0
+```
+
+- **Your own data.** The app hosts its tests, so on the Mac it would open the data and the iCloud account you use it with. The run is refused unless the file passes `PRODUCT_BUNDLE_IDENTIFIER=` and `CODE_SIGN_ENTITLEMENTS=`. This checks that they are there, not what they say: give a name no installed app has, and no iCloud or app group. Keep the app sandbox on (`ENABLE_APP_SANDBOX` in the project, or an entitlements file with only that); without it, files are not kept apart by the name.
+- The identifier reaches every target, the resource bundles of Swift packages too, so keep the target's name in it as above: with one name for all, colours and images of a package are not found and tests fail. An extension's identifier must start with the app's, which is what a `MUTATION_ID_<target>` line is for, one for each extension.
+- List logic files, not views. Tests inside `#if os(iOS)` do not exist on the Mac, so a mutant only they would catch survives there. Leave out snapshot tests that have no reference for the Mac with `-skip-testing:`.
+- These runs use no simulator slot and take turns with package runs. Each one starts the app on your Mac, so its window may appear, and its container stays in `~/Library/Containers` under the name you gave.
+- Files of a listed package go with `mutation_packages`, also inside a `mutation_mac` folder. What is said above about code that does not compile, `paths.json` and preflight holds here too.
+
 ## Run report
 
 Every tdd-team agent run is logged by `scripts/run-log.sh` (SubagentStart and SubagentStop hooks) and every guard refusal by the guard itself, one JSON line each, in `<git-dir>/tdd-team/runs/<session>/events.jsonl`. Each line carries the role, agent id, branch, HEAD sha and time; a stop adds the agent's STATUS and transcript path, and its whole hand-back block is kept beside the log as `<agent-id>.handback`. After each agent stops, `scripts/tdd-report` rewrites `<git-dir>/tdd-team/report.md` for the current branch: runs, model, time and tokens per role, loop counts (test-review, verify, refactor rounds) and refusals grouped by reason. The orchestrator shows it at the approval step. Run `scripts/tdd-report [--branch NAME]` yourself to see any branch's run, across sessions when a run was resumed. Beside it, `<git-dir>/tdd-team/resume.md` (`scripts/tdd-report --resume`) lists every agent run of the branch in order with its pipeline step, status, HEAD and saved hand-back, the loop rounds used and the files the agents touched. Tell a new orchestrator session `Resume issue #42`: it reads that file, has branch-preparer check (without changing anything) that the branch and HEAD are as the run left them and that only the files the agents reported are uncommitted, rebuilds its context from the hand-backs and goes on at the first step that did not finish, with loop limits counting the rounds already run. When the old session can still be continued, `claude --resume` is simpler. Nothing in it is committed, and no agent can write there. Hook and transcript formats are not a stable contract, so anything missing shows as `unknown`.

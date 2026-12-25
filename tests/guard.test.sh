@@ -1030,6 +1030,13 @@ for d in '' ' | .devices = ["iPhone 16"]'; do
 done
 jq "$pk" "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
 allow verifier 'muter run --files-to-mutate src/a.ts,Pk/Kit/a.swift'
+# mutation_mac: the same for files whose tests run on the Mac
+for d in '' ' | .devices = ["iPhone 16"]'; do
+  jq "$pk | del(.mutation_packages) | .mutation_mac = [\"Pk/Core\"]$d" "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
+  allow verifier "\"$T/device-run\" mutation Pk/Core/a.swift Pk/Core/b.swift"
+  says  verifier "\"$T/device-run\" mutation Pk/Core/a.swift src/a.ts" 'a run each'
+  deny  verifier 'muter run --files-to-mutate src/a.ts,Pk/Core/a.swift'
+done
 rm -r "$proj/Pk"
 jq '.devices = ["iPhone 16,OS=26.0"] | .commands.test = "xcodebuild test -scheme App {destinations} -quiet" | .commands.test_targeted = "xcodebuild test -scheme App {destinations} -only-testing:{tests}" | .commands.test_suites = {"ui": {"command": "xcodebuild test -scheme UI {destinations}", "paths": ["UI/*"]}}' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
 for a in test-writer test-reviewer implementer refactorer verifier committer version-manager merge-guard; do

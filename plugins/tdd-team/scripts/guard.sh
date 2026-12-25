@@ -494,13 +494,13 @@ is_cmd() {
 }
 
 # allow_outside SCRIPT ARGS… : allow the call, and start the script it names outside the sandbox, where the simulators
-# are. Every rule has passed by now; only a Swift project with a "devices" list or "mutation_packages" needs it (see outside.sh).
+# are. Every rule has passed by now; only a Swift project with a "devices" list, "mutation_packages" or "mutation_mac" needs it (see outside.sh).
 needs_outside() { [ "$(jq -r '.stack == "swift" and (.devices | arrays | length) > 0' <<<"$cfg_json")" = true ]; }
-mutates_package() {   # device-run on a package: swift test may need what the sandbox keeps away (the GPU), as muter itself does
+mutates_on_mac() {   # device-run on a package or on the Mac: the tests may need what the sandbox keeps away (the GPU), as muter itself does
   case "$1 ${2:-} ${4:-}" in "device-run mutation "*|"device-run --timeout mutation") ;; *) return 1 ;; esac
-  jq -e '.stack == "swift" and (.mutation_packages // []) != []' <<<"$cfg_json" >/dev/null
+  jq -e '.stack == "swift" and ((.mutation_packages // []) + (.mutation_mac // [])) != []' <<<"$cfg_json" >/dev/null
 }
-start_outside() { { needs_outside || mutates_package "$@"; } && outside_start "$(git_common "$root")" "$root" "$@"; return 0; }
+start_outside() { { needs_outside || mutates_on_mac "$@"; } && outside_start "$(git_common "$root")" "$root" "$@"; return 0; }
 allow_outside() { start_outside "$@"; allow; }
 # the ignored folders the project lists must be in a new worktree before its tests run, and no sandboxed command can put
 # a package that is a git repository there. The hook runs outside the sandbox and waits for the copy (see worktree-copy).
@@ -1061,8 +1061,8 @@ case "${W[0]}" in
           f=${W[$j]}
           { [[ $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f"; } \
             || deny "device-run mutation takes source files of this project (paths.json → src), one word each: $f"
-          [ "$(settings_package "$f")" = "$(settings_package "${W[$((k + 1))]}")" ] \
-            || deny "${W[$((k + 1))]} and $f need a run each, because a package is mutated by its own tests: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
+          [ "$(settings_mutation_group "$f")" = "$(settings_mutation_group "${W[$((k + 1))]}")" ] \
+            || deny "${W[$((k + 1))]} and $f need a run each, because a package is mutated by its own tests, and mutation_mac by the app's on the Mac: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
         done
         [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
         allow_outside "${W[@]}" ;;
@@ -1416,7 +1416,7 @@ case "$role" in
     if jq -e '.stack == "swift" and (.devices | type) != "array"' <<<"$cfg_json" >/dev/null && is_cmd mutation; then
       IFS=, read -ra files <<<"${W[${#W[@]}-1]}"
       for f in ${files[@]+"${files[@]}"}; do
-        [ -z "$(settings_package "$f")" ] || deny "$f is mutated by its package's own tests: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
+        [ -z "$(settings_mutation_group "$f")" ] || deny "$f is mutated by its package's own tests, or on the Mac: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
       done
       allow
     fi

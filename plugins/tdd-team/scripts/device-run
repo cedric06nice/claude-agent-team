@@ -27,8 +27,11 @@
 # own limit or found nothing to change in the files, else the tool's own code.
 # A file in one of paths.json "mutation_packages" is mutated by its package's own tests: muter runs in that folder, with
 # the muter.conf.yml there, which must run swift test. That takes no simulator and has its own turn, so it does not wait
-# for a run on a simulator. Files of two packages, or of a package and the app, need a run each (mutation-files --runs):
+# for a run on a simulator. Files of two packages, of a package and the app, or of the app on and off the Mac, need a run each (mutation-files --runs):
 # together, one that worked would hide one that did not.
+# A file in one of paths.json "mutation_mac" is mutated by the app's own tests on the Mac, with the root's
+# muter.mac.conf.yml: no simulator either, and the same turn as a package. The app hosts those tests, so that file has to
+# give it a name and entitlements of its own, or it would open the person's data.
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); the command runs as long as it needs.
 # Exit: the command's own, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
@@ -94,16 +97,19 @@ common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 unit=$(git symbolic-ref -q --short HEAD) || unit=""
 stack=$(jq -r '.stack // empty' <<<"$cfg_json")
 muter=0; case "$tpl" in "muter run"|"muter run "*) muter=1 ;; esac
-pkg=""
+pkg="" group=""
 if [ "$key" = mutation ]; then
-  pkg=$(settings_package "${ids[0]}")
+  group=$(settings_mutation_group "${ids[0]}"); [ "$group" = :mac ] || pkg=$group
   for f in "${ids[@]}"; do
-    [ "$(settings_package "$f")" = "$pkg" ] || { echo "device-run: ${ids[0]} and $f need a run each: mutation-files --runs prints them" >&2; exit 2; }
+    [ "$(settings_mutation_group "$f")" = "$group" ] || { echo "device-run: ${ids[0]} and $f need a run each: mutation-files --runs prints them" >&2; exit 2; }
   done
   if [ -n "$pkg" ]; then
     [ $muter = 1 ] && [ "$stack" = swift ] || die "mutation_packages is for a Swift project whose commands.mutation is muter run"
     why=$(settings_package_gap "$root" "$pkg"); [ -z "$why" ] || die "$why"
     ids=("${ids[@]#"$pkg"/}")
+  elif [ -n "$group" ]; then
+    [ $muter = 1 ] && [ "$stack" = swift ] || die "mutation_mac is for a Swift project whose commands.mutation is muter run"
+    why=$(settings_mac_gap "$root"); [ -z "$why" ] || die "$why"
   fi
 fi
 
@@ -114,7 +120,7 @@ case "$tpl" in
   *'{destination}'*|*'{device:'*|xcodebuild*) need=1 ;;
   *) need=$muter ;;
 esac
-[ -z "$pkg" ] || need=0
+[ -z "$group" ] || need=0
 recorded() { jq -r --arg u "$unit" '.[] | select(.unit == $u and .for == null) | .udid' "$common/tdd-team/devices.json" 2>/dev/null; }
 if [ "$need" -gt 0 ] && [ "$specs" -gt 0 ] && [ -n "$unit" ] && [ "$gitdir" != "$common" ]; then
   # two runs of one unit must not both make its set
@@ -230,7 +236,7 @@ wait_turn() {   # wait_turn "WHAT IS BUSY" COMMAND... : until COMMAND works, or 
   done
 }
 if [ "$key" = mutation ]; then
-  turn="$slots/mutation${pkg:+-package}.lock"
+  turn="$slots/mutation${group:+-package}.lock"
   wait_turn "another mutation job is running" lock_try "$turn"
   mutlock=$turn
 fi
@@ -247,19 +253,22 @@ fi
 
 # --- mutation: this unit's simulator, and a copy that does not stay --------------------------------------------
 if [ $muter = 1 ]; then
-  conf=""; [ -n "$pkg" ] || for f in muter.conf.yml muter.conf.json; do [ -f "$root/$f" ] && conf=$f && break; done
+  conf=""; [ -n "$group" ] || for f in muter.conf.yml muter.conf.json; do [ -f "$root/$f" ] && conf=$f && break; done
   if [ -n "$conf" ] && [ "$specs" -gt 0 ]; then
     mkdir -p "$gitdir/tdd-team" || die "cannot write $gitdir/tdd-team"
     awk -v d="$dest" '{ gsub(/platform=iOS Simulator,[^"\047]*|[{]destination[}]/, d); print }' "$root/$conf" >"$gitdir/tdd-team/$conf" || die "cannot copy $conf"
     W=("${W[0]}" "${W[1]}" -c "$gitdir/tdd-team/$conf" "${W[@]:2}")
   fi
+  [ "$group" != :mac ] || W=("${W[0]}" "${W[1]}" -c muter.mac.conf.yml "${W[@]:2}")
   artifacts="$common/tdd-team/artifacts.json"
   mkdir -p "$common/tdd-team"; [ -s "$artifacts" ] || echo '[]' >"$artifacts"
   r=$(cd "$root" && pwd -P)
   # muter 17 skips part of a linked worktree when it copies the project (the .xcodeproj comes out empty, as if
   # the .git file there ended the folder), so there it runs in a plain copy without .git and build output
-  # and so does a package, always: its copies would land inside the checkout
+  # and so does a package, always: its copies would land inside the checkout. A run on the Mac too: it can go on beside
+  # one on a simulator, whose copies would have the same names
   if [ -n "$pkg" ]; then left=("${r}_muter_package")
+  elif [ -n "$group" ]; then left=("${r}_muter_mac" "${r}_muter_mac_mutated" "${r}_muter_mac_muter_logs")
   elif [ "$gitdir" != "$common" ]; then left=("${r}_muter" "${r}_muter_mutated" "${r}_muter_muter_logs")
   else left=("${r}_mutated" "${r}_muter_logs"); fi
   for c in "${left[@]}"; do
@@ -278,14 +287,14 @@ if [ $muter = 1 ]; then
     { mkdir "${r}_muter_package" && tar -C "$r" --exclude ./.git --exclude ./build --exclude .build --exclude DerivedData -cf - . | tar -C "${r}_muter_package" -xf -; } \
       || die "cannot copy the checkout to ${r}_muter_package"
     root="${r}_muter_package/$pkg"
-  elif [ "$gitdir" != "$common" ]; then
-    { mkdir "${r}_muter" && tar -C "$r" --exclude ./.git --exclude ./build --exclude ./.build --exclude ./DerivedData -cf - . | tar -C "${r}_muter" -xf -; } \
-      || die "cannot copy the checkout to ${r}_muter"
-    root="${r}_muter"
+  elif [ -n "$group" ] || [ "$gitdir" != "$common" ]; then
+    root=${left[0]}
+    { mkdir "$root" && tar -C "$r" --exclude ./.git --exclude ./build --exclude .build --exclude DerivedData -cf - . | tar -C "$root" -xf -; } \
+      || die "cannot copy the checkout to $root"
   fi
 fi
 
-case "$slot" in "") echo "device-run: ${pkg:+in $pkg, no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
+case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
 cd "$root" || die "cannot enter $root"
 if [ "$key" != mutation ]; then "${W[@]}"; exit; fi
 mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"

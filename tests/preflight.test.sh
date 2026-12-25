@@ -82,6 +82,17 @@ mkdir -p "$wt/Pk/Core"; echo p >"$wt/Pk/Core/Package.swift"; has 'Pk/Core has no
 printf 'executable: /usr/bin/xcodebuild\narguments:\n- test\n' >"$wt/Pk/Core/muter.conf.yml"; has 'must run swift test' "$(pf)" 'one that needs a simulator'
 printf 'executable: "/usr/bin/swift"\narguments:\n- test\n' >"$wt/Pk/Core/muter.conf.yml"; hasnt 'mutation_packages' "$(pf)" 'one that is ready'
 jq '.commands.mutation = "true"' "$tmp/p" >"$wt/.claude/paths.json"; has 'commands.mutation is not muter run' "$(pf)" 'another tool'
+jq '.mutation_mac = ["src/Core"]' "$tmp/nopk.json" >"$tmp/p"; cp "$tmp/p" "$wt/.claude/paths.json"
+has 'GAP mutation_mac: there is no src/Core' "$(pf)" 'a folder that is not there'
+mkdir -p "$wt/src/Core"; has 'no muter.mac.conf.yml' "$(pf)" 'no configuration for the Mac'
+macconf() { printf '%s\n' 'executable: /usr/bin/xcodebuild' 'arguments:' '- test' '- -destination' "$@" >"$wt/muter.mac.conf.yml"; }
+macconf '- platform=iOS Simulator,name=iPhone 17' '- PRODUCT_BUNDLE_IDENTIFIER=x' '- CODE_SIGN_ENTITLEMENTS='; has 'platform=macOS' "$(pf)" 'one that names a simulator'
+macconf '- platform=macOS' '- CODE_SIGN_ENTITLEMENTS='; has 'PRODUCT_BUNDLE_IDENTIFIER=' "$(pf)" "one that would open the person's own data"
+macconf '- platform=macOS' '- PRODUCT_BUNDLE_IDENTIFIER=x'; has 'CODE_SIGN_ENTITLEMENTS=' "$(pf)" 'or their iCloud'
+macconf '- platform=macOS' '# - PRODUCT_BUNDLE_IDENTIFIER=x' '- CODE_SIGN_ENTITLEMENTS='; has 'PRODUCT_BUNDLE_IDENTIFIER=' "$(pf)" 'a comment does not count'
+macconf '- "platform=macOS,arch=arm64"' '- PRODUCT_BUNDLE_IDENTIFIER=x' '- CODE_SIGN_ENTITLEMENTS='; hasnt 'mutation_mac' "$(pf)" 'one that is ready'
+jq '.commands.mutation = "true"' "$tmp/p" >"$wt/.claude/paths.json"; has 'mutation_mac is set, but' "$(pf)" 'another tool'
+rm -r "$wt/src/Core" "$wt/muter.mac.conf.yml"
 rm -r "$wt/Pk"; cp "$tmp/nopk.json" "$wt/.claude/paths.json"
 # dart run finds only what pubspec.yaml lists: every unit would end blocked on its mutation run
 cp "$wt/.claude/paths.json" "$tmp/swift.json"; echo '{"stack": "flutter", "src": ["lib/*"], "test": ["test/*"], "commands": {"test": "true", "mutation": "dart run mutation_test"}}' >"$wt/.claude/paths.json"
