@@ -9,6 +9,10 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 - Mutate app files with their tests on the Mac
 
+### Fixed
+
+- **tdd-team:** Copy no build folders on Linux
+
 ## [3.5.0] - 2026-12-24
 
 ### Added
