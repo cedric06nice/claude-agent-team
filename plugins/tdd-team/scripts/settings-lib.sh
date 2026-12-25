@@ -64,6 +64,9 @@ SETTINGS_CHECK='
     (if has("mutation_packages") and ((.mutation_packages | type) != "array" or ([.mutation_packages[]
         | select(type != "string" or (test("^[A-Za-z0-9_][A-Za-z0-9_./ +@-]*$") | not) or test("(^|/)[.]{0,2}(/|$)"))] != []))
       then "mutation_packages must be a list of package folders inside the project (\"Packages/Core\")" else empty end),
+    (if has("mutation_mac") and ((.mutation_mac | type) != "array" or ([.mutation_mac[]
+        | select(type != "string" or (test("^[A-Za-z0-9_][A-Za-z0-9_./ +@-]*$") | not) or test("(^|/)[.]{0,2}(/|$)"))] != []))
+      then "mutation_mac must be a list of folders or files inside the project (\"App/Services\")" else empty end),
     (if has("mutation_device") and ((.mutation_device | type) != "string" or (.mutation_device | test("^[A-Za-z0-9][A-Za-z0-9 ().,=_+-]*$") | not))
       then "mutation_device must be one device, written as in \"devices\" (\"iPhone 17\" or \"iPhone 17,OS=26.0\")" else empty end),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
@@ -159,6 +162,21 @@ settings_load() {
 
 settings_package() {   # settings_package FILE : the folder in "mutation_packages" that holds it, the deepest one, or nothing
   jq -r --arg f "$1" '[(.mutation_packages // [])[] | select(. as $p | $f | startswith($p + "/"))] | max_by(length) // empty' <<<"$cfg_json"
+}
+settings_mutation_group() {   # settings_mutation_group FILE : which run mutates it: its package, ":mac" (in "mutation_mac"), or nothing
+  local p; p=$(settings_package "$1")
+  [ -n "$p" ] || p=$(jq -r --arg f "$1" 'if any((.mutation_mac // [])[]; . as $p | $f == $p or ($f | startswith($p + "/"))) then ":mac" else empty end' <<<"$cfg_json")
+  printf '%s\n' "$p"
+}
+# The app hosts its own tests, and on the Mac it would open the person's own data and iCloud: the run has to give it
+# another name and other entitlements.
+settings_mac_gap() {   # settings_mac_gap ROOT : what keeps the app's tests from running on the Mac safely, or nothing
+  local f="$1/muter.mac.conf.yml" args
+  [ -f "$f" ] || { echo "there is no muter.mac.conf.yml"; return; }
+  args=$(sed -nE 's/^[[:space:]]*-[[:space:]]+//p' "$f" | tr -d "\"'")
+  if ! grep -q '^platform=macOS' <<<"$args" || grep -qi 'simulator' <<<"$args"; then echo "muter.mac.conf.yml must test on platform=macOS, and on no simulator"
+  elif ! grep -qE '^PRODUCT_BUNDLE_IDENTIFIER=.' <<<"$args"; then echo "muter.mac.conf.yml must give the app another name with a PRODUCT_BUNDLE_IDENTIFIER= argument, or its tests open your own data"
+  elif ! grep -q '^CODE_SIGN_ENTITLEMENTS=' <<<"$args"; then echo "muter.mac.conf.yml must replace the app's entitlements with a CODE_SIGN_ENTITLEMENTS= argument (empty for none), or its tests reach your iCloud"; fi
 }
 settings_package_gap() {   # settings_package_gap ROOT PACKAGE : what keeps swift test from mutating it, or nothing
   local f d="$1/$2"

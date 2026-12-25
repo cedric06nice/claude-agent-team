@@ -88,6 +88,12 @@ for v in '"Packages/Core"' '[""]' '["/abs"]' '["a/../b"]' '["../a"]' '["a/"]' '[
 done
 echo '{"stack": "swift", "mutation_packages": ["Packages/Core", "Packages/Core Kit/.Sub"]}' | shared
 is 'Packages/Core' "$(get '.mutation_packages[0]')" 'package folders'
+for v in '"App/Core"' '["/abs"]' '["a/../b"]' '["a/"]' '["-x"]' '["a;b"]' '[3]'; do
+  echo "{\"stack\": \"swift\", \"mutation_mac\": $v}" | shared
+  has 'mutation_mac must be' "$(run json)" "mutation_mac: $v"
+done
+echo '{"stack": "swift", "mutation_mac": ["App/Core", "App/Price.swift"]}' | shared
+is 'App/Price.swift' "$(get '.mutation_mac[1]')" 'folders and single files'
 
 # --- the local file --------------------------------------------------------------------------------------
 shared <<'J'
@@ -125,6 +131,7 @@ refused mutation_device '{"mutation_device": ""}'
 refused mutation_device '{"mutation_device": "iPhone 17\u0027 x"}'
 refused mutation_device '{"devices": [], "mutation_device": "iPhone 17"}'
 refused mutation_packages '{"mutation_packages": ["Packages/Core"]}'
+refused mutation_mac '{"mutation_mac": ["App/Core"]}'
 refused src '{"src": ["*"]}'
 refused test '{"test": ["*"]}'
 refused release '{"release": "ci"}'

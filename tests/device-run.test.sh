@@ -253,6 +253,23 @@ sed -i.bak 's/^- test$/- build/' "$w/Packages/Core/muter.conf.yml"; out=$(mut mu
 printf 'executable: /usr/bin/xcodebuild\narguments:\n- test\n' >"$w/Packages/Core/muter.conf.yml"; has 'must run swift test' "$(mut mutation Packages/Core/Sources/C.swift)" 'xcodebuild would need a simulator'
 rm "$w/Packages/Core/muter.conf.yml"; has 'no muter.conf.yml' "$(mut mutation Packages/Core/Sources/C.swift)" 'no configuration'
 echo '{"executable": "/usr/bin/swift", "arguments": ["test"]}' >"$w/Packages/Core/muter.conf.json"; out=$(mut mutation Packages/Core/Sources/C.swift); [ $? -eq 0 ] && ok || ko "json configuration: $out"
+# mutation_mac: the app's own tests on the Mac, with a configuration of their own, no simulator, and the package turn
+jq '.mutation_mac = ["MyApp/Core"] | .mutation_packages = ["Packages/Core"]' "$tmp/p" >"$w/.claude/paths.json"
+mkdir -p "$w/MyApp/Core"; echo c >"$w/MyApp/Core/C.swift"; : >"$SIM_LOG"
+has 'no muter.mac.conf.yml' "$(mut mutation MyApp/Core/C.swift)" 'no configuration for the Mac'
+printf '%s\n' 'executable: /usr/bin/xcodebuild' 'arguments:' '- test' '- -destination' '- platform=macOS' '- CODE_SIGN_ENTITLEMENTS=' >"$w/muter.mac.conf.yml"
+out=$(mut mutation MyApp/Core/C.swift); [ $? -eq 1 ] && ok || ko "the app under its own name: $out"; has 'PRODUCT_BUNDLE_IDENTIFIER=' "$out" 'says what is missing'; hasnt '<run>' "$out" 'and muter never starts'
+echo '- PRODUCT_BUNDLE_IDENTIFIER=mutation.app' >>"$w/muter.mac.conf.yml"
+out=$(mut mutation MyApp/Core/C.swift MyApp/Core/D.swift); [ $? -eq 0 ] && ok || ko "Mac run: $out"
+has "PWD=${w}_muter_mac" "$out" 'in a plain copy'; has '<run><-c><muter.mac.conf.yml><--files-to-mutate><MyApp/Core/C.swift,MyApp/Core/D.swift>' "$out" 'with the configuration for the Mac'
+hasnt '/big' "$out" 'without build output'; [ ! -s "$SIM_LOG" ] && ok || ko "a simulator was asked for: $(cat "$SIM_LOG")"; clean 'a Mac run'
+for a in 'MyApp/Core/C.swift MyApp/A.swift' 'Packages/Core/Sources/C.swift MyApp/Core/C.swift'; do
+  eval "set -- $a"; out=$(mut mutation "$@"); [ $? -eq 2 ] && ok || ko "mixed: $a ($out)"; has 'a run each' "$out" 'says why'
+done
+MUTER_SLEEP=3 mut mutation MyApp/Core/C.swift >/dev/null & sleep 1.5
+for c in "${w}_muter_mac" "${w}_muter_mac_mutated" "${w}_muter_mac_muter_logs"; do jq -e --arg p "$c" 'any(.[]; .path == $p and .kind == "mutation")' "$proj/.git/tdd-team/artifacts.json" >/dev/null && ok || ko "not recorded: $c"; done
+out=$(mut --timeout 0 mutation Packages/Core/Sources/C.swift); [ $? -eq 5 ] && ok || ko "a package and a Mac run take turns: $out"
+wait; clean 'Mac runs'
 mv "$tmp/bin/muter.app" "$tmp/bin/muter"
 
 # the score is the verifier's to judge: a run that gave one, or found nothing to change, ends with 0 whatever the tool says

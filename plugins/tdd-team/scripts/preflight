@@ -97,6 +97,13 @@ while IFS= read -r p; do
   if [[ $m != muter\ run* ]]; then gap "mutation_packages is set, but commands.mutation is not muter run" "set commands.mutation to \"muter run --files-to-mutate\", or take \"mutation_packages\" out of paths.json"; break; fi
   p=$(settings_package_gap . "$p"); [ -z "$p" ] || gap "mutation_packages: $p" "correct it in the main checkout and commit it (README: Mutation testing)"
 done < <(jq -r '(.mutation_packages // [])[]' <<<"$cfg_json")
+if jq -e '(.mutation_mac // []) != []' <<<"$cfg_json" >/dev/null; then
+  if [[ $m != muter\ run* ]]; then gap "mutation_mac is set, but commands.mutation is not muter run" "set commands.mutation to \"muter run --files-to-mutate\", or take \"mutation_mac\" out of paths.json"
+  else
+    while IFS= read -r p; do [ -e "$p" ] || gap "mutation_mac: there is no $p" "correct it in paths.json"; done < <(jq -r '.mutation_mac[]' <<<"$cfg_json")
+    p=$(settings_mac_gap .); [ -z "$p" ] || gap "mutation_mac: $p" "correct it in the main checkout and commit it (README: Mutation testing)"
+  fi
+fi
 if [[ $m == "dart run mutation_test"* ]] && ! grep -qE '^[[:space:]]+mutation_test:' pubspec.yaml 2>/dev/null; then gap "mutation testing: mutation_test is not in pubspec.yaml, and no unit is finished without a mutation run" "dart pub add dev:mutation_test in the main checkout, and commit it (or take \"mutation\" out of paths.json)"; fi
 swift=0; [ "$(jq -r '.stack // empty' <<<"$cfg_json")" != swift ] || swift=1
 specs=$(jq '.devices | arrays | length' <<<"$cfg_json"); specs=${specs:-0}

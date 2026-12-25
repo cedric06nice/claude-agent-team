@@ -137,6 +137,8 @@ for kind in other mutation; do
 done
 mkdir "${proj}_muter_package"; jq -n --arg p "${proj}_muter_package" --arg r "$proj" '[{path: $p, root: $r, branch: "feat/5-m", kind: "mutation", added: "x"}]' >"$manifest"
 run clean --yes --branch feat/5-m >/dev/null; [ ! -e "${proj}_muter_package" ] && ok || ko 'the recorded copy of a package run stayed'
+for c in _muter_mac _muter_mac_mutated _muter_mac_muter_logs; do mkdir "$proj$c"; jq -n --arg p "$proj$c" --arg r "$proj" '[{path: $p, root: $r, branch: "feat/5-m", kind: "mutation", added: "x"}]' >"$manifest"
+run clean --yes --branch feat/5-m >/dev/null; [ ! -e "$proj$c" ] && ok || ko "the recorded copy of a Mac run stayed: $c"; done
 
 [ -d "$proj" ] && ok || ko 'the work tree itself went'
 
