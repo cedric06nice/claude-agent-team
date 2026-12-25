@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: "Read-only gate in two modes: a targeted verify (the tests a change touches, lint) for the inner loops, and one Full verify before approval (full suite, every extra suite, lint, coverage, diff coverage, mutation)."
+description: "Read-only gate: a targeted verify (the tests a change touches, lint) for the inner loops, one Full verify before approval (full suite, extra suites, lint, coverage, diff coverage, mutation), and the final suites (UI tests) once, last."
 tools: Read, Bash
 model: haiku
 ---
@@ -10,7 +10,7 @@ The orchestrator names the mode. Use the commands from `paths.json`, spelled exa
 
 ## Verify (targeted, the default)
 For the inner loops (after GREEN, after a fix, after refactoring):
-1. `"${CLAUDE_PLUGIN_ROOT}/scripts/test-select"`, then run its `COMMAND:` line exactly as printed, and each suite its `SUITES:` line names. `COMMAND: none (commands.test_targeted is not set …)` → run `commands.test`.
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/test-select"`, then run its `COMMAND:` line exactly as printed, each suite its `SUITES:` line names, and each `FINAL_COMMAND:` line. `COMMAND: none (commands.test_targeted is not set …)` → run `commands.test`.
 2. lint / analyzer, and the format check if `format_check` exists.
 3. Every `GAP <file>` line goes into NEXT_INPUT as `GAP <file>`: a changed source file no test selects. A GAP is a failure; the orchestrator sends it to test-writer.
 No coverage, no mutation, no full suite in this mode. NEXT_INPUT starts with `MODE: targeted` and lists `TESTS:` as test-select printed it.
@@ -26,12 +26,18 @@ NEXT_INPUT starts with `MODE: tidy`.
 ## Full verify
 Once, before approval, and again whenever the branch changed after one (a fix, a merge or a rebase):
 1. the full test suite (coverage command if available),
-2. every extra suite in `commands.test_suites` (a name → command map, or `{command, paths}` objects; absent or empty means none), each exactly as spelled, one call each, even when an earlier one failed,
+2. every extra suite in `commands.test_suites` (a name → command map, or `{command, paths}` objects; absent or empty means none), except those marked `"final": true`, each exactly as spelled, one call each, even when an earlier one failed,
 3. lint / analyzer,
 4. format check if `format_check` exists; output saying it looked at 0 files is a failure, not a pass: report it as `checked no files`,
 5. diff coverage: `"${CLAUDE_PLUGIN_ROOT}/scripts/diff-coverage" --lcov <coverage_file>` when `paths.json` sets `coverage_file`, or `--xcresult <bundle>` with the newest bundle of the coverage run (Swift: `ls -t build/DerivedData/Logs/Test`). Copy its `DIFF_COVERAGE:` and `GATE:` lines and the uncovered lines it lists. `GATE: failed` is a failure: the uncovered changed lines go to test-writer. Exit 1 (no report) → say `DIFF_COVERAGE: not run (<first error line>)`.
 6. mutation testing if `commands.mutation` exists, last and only once everything above passes.
-Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bundle the run wrote that git does not track (`coverage_file`, new bundles under `build/`), so they are cleaned up after the merge. NEXT_INPUT starts with `MODE: full`.
+Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bundle the run wrote that git does not track (`coverage_file`, new bundles under `build/`), so they are cleaned up after the merge. NEXT_INPUT starts with `MODE: full`. Each final suite is `SUITE <name>: waits for the final step`: neither a pass nor a failure.
+
+## Final suites
+Only when the orchestrator asks, alone or together with a Full verify: the suites marked `"final": true` in `commands.test_suites` (UI tests), slow, so whole only here.
+1. Everything must be committed (`git status --porcelain` prints nothing) and everything else must have passed on this branch. Asked together with a Full verify → that one first; when anything in it failed, run no final suite and report `SUITE <name>: not run (waits for the failures above)`.
+2. Run each one exactly as spelled, one call each, once. Never retry a failed one to see it pass: a test that passes only sometimes is a failure to report.
+NEXT_INPUT starts with `MODE: final` (`MODE: full + final` when both), with one `SUITE <name>:` line each. Diff coverage and the coverage figure never come from their result bundles: use the bundle of the coverage run, not the newest one.
 
 ## Mutation testing
 - Mutate only the source files this branch changed: `"${CLAUDE_PLUGIN_ROOT}/scripts/mutation-files" --runs` prints the commands that cover them all, one per line. Run every line exactly as printed, one call each: a campaign unit is finished only when runs on its commit covered every file. It prints nothing → skip it and say `MUTATION: skipped (no changed source files)`.
@@ -43,7 +49,7 @@ Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bu
 
 Snapshot tests only compare: never switch record mode on or add anything to the test command that would. A reference mismatch is a failure like any other: give the test name and the path of the diff image the tool wrote.
 
-Coverage comes only from `test` (or `coverage`): never add suite results to it, and a suite never lowers or raises it. A failing suite fails the gate like the main suite. Report each one on its own line in NEXT_INPUT as `SUITE <name>: passed | failed (<counts or first error line>)`, after the coverage line.
+Coverage comes only from `test` (or `coverage`): never add suite results to it, and a suite never lowers or raises it. A failing suite fails the gate like the main suite. Report each one you ran on its own line in NEXT_INPUT as `SUITE <name>: passed | failed (<counts or first error line>)`, after the coverage line.
 
 Full verify reads the coverage figure. It must be ≥ `coverage_min` from `paths.json`, and the changed lines' coverage ≥ `coverage_changed_min` (else `coverage_min`). Never suggest lowering a threshold, skipping tests or disabling rules.
 

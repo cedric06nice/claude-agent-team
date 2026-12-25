@@ -152,6 +152,79 @@ out=$(run); has 'COMMAND: none (commands.test_targeted has no {tests} placeholde
 printf 'final class Weird_Tests: XCTestCase {}\n' >'MyAppTests/We ird.swift'
 out=$(run); has 'TEST MyAppTests/Weird_Tests <- MyAppTests/We ird.swift (changed test)' "$out" 'swift id from the class'
 
+# --- Swift Testing: suites found by what they hold, not only by their name ---------------------------------------
+repo_for swift '{"stack":"swift","src":["MyApp/*","Packages/Core/Sources/*"],"test":["MyAppTests/*","Packages/Core/Tests/*"],
+ "commands":{"test":"xcodebuild test","test_targeted":"xcodebuild test -only-testing:{tests}"}}'
+mkdir -p MyApp MyAppTests Packages/Core/Sources Packages/Core/Tests/CoreTests
+echo 'struct Seed {}' >MyApp/Seed.swift
+seed "$tmp/o$n.git"
+printf 'import Testing\n\nstruct CartBehaviour {\n    @Test func adds() {}\n\n    struct Helper {}\n}\n' >MyAppTests/A.swift
+printf 'import Testing\n\n@Suite("A class of prices", .serialized)\n@MainActor\nfinal class PriceRules {\n    struct Inner {\n        @Test func rounds() {}\n    }\n}\n' >MyAppTests/B.swift
+printf 'import Testing\n\n#if os(iOS)\n    @Suite(.tags(.menu)) struct MenuChecks {\n        @Test func opens() {}\n    }\n#endif\n' >MyAppTests/C.swift
+printf 'import Testing\n\nextension CartBehaviour {\n    @Test func removes() {}\n}\n' >MyAppTests/D.swift
+printf 'import Testing\n\n@Test func totalIsZero() {}\n' >MyAppTests/E.swift
+printf 'struct FakeStore {}\n\nextension XCTestCase {\n    func wait() {}\n}\n' >MyAppTests/F.swift
+printf 'struct Sample {\n    let code = """\n    struct Hidden {\n        @Test func no() {}\n    }\n    """\n    // @Test in a comment\n}\n' >MyAppTests/G.swift
+printf 'import Testing\n\n@Suite\nstruct SumRules {}\n' >Packages/Core/Tests/CoreTests/SumRules.swift
+out=$(run)
+has 'TEST MyAppTests/CartBehaviour <- MyAppTests/A.swift (changed test)' "$out" 'a type that holds @Test needs no @Suite and no Tests in its name'
+has 'TEST MyAppTests/PriceRules <- MyAppTests/B.swift (changed test)' "$out" '@Suite on a line of its own; the outer type runs the nested ones'
+hasnt '/Inner' "$out" 'a nested suite is not an id of its own'
+hasnt '/Helper' "$out" 'nor is a nested helper'
+has 'TEST MyAppTests/MenuChecks <- MyAppTests/C.swift (changed test)' "$out" 'indented inside #if'
+hasnt 'SKIP MyAppTests/D.swift' "$out" 'an extension that holds @Test selects the type it extends'
+has 'GAP MyAppTests/E.swift (its @Test functions are in no type: put them in a struct, so they can be run alone)' "$out" 'a free @Test function has no id a command can take'
+has 'SKIP MyAppTests/F.swift (test helper' "$out" 'helpers stay helpers'
+has 'SKIP MyAppTests/G.swift (test helper' "$out" '@Test in a string or a comment is no test'
+has 'TEST CoreTests/SumRules <- Packages/Core/Tests/CoreTests/SumRules.swift (changed test)' "$out" 'a package test belongs to the target after Tests/'
+
+# --- final suites: UI tests run last, never in a loop --------------------------------------------------------------
+repo_for swift '{"stack":"swift","src":["MyApp/*"],"test":["MyAppTests/*","MyAppUITests/*"],
+ "commands":{"test":"xcodebuild test -skip-testing:MyAppUITests","test_targeted":"xcodebuild test -only-testing:{tests}",
+ "test_suites":{"ui":{"command":"xcodebuild test -only-testing:MyAppUITests","paths":["MyAppUITests/*"],"final":true}}}}'
+mkdir -p MyApp MyAppTests MyAppUITests
+echo 'struct Tab {}' >MyApp/Tab.swift
+printf 'import XCTest\nfinal class TabTests: XCTestCase {}\n' >MyAppUITests/TabTests.swift
+echo 'png' >MyAppUITests/a.png
+seed "$tmp/o$n.git"
+echo 'struct Tab { var n = 0 }' >MyApp/Tab.swift
+out=$(run)
+has 'GAP MyApp/Tab.swift (no test maps to it)' "$out" 'a UI test does not stand in for a unit test'
+has 'TESTS: none' "$out" 'and is not selected by a source change'
+hasnt 'FINAL_' "$out" 'no final test changed: no line about them'
+printf 'import Testing\n@Suite struct FlowTests {}\n' >MyAppUITests/FlowTests.swift
+printf 'import Testing\n@Suite struct TabRules { let t = Tab() }\n' >MyAppTests/TabRules.swift
+echo 'png2' >MyAppUITests/a.png
+out=$(run)
+has 'TEST MyAppTests/TabRules' "$out" 'the unit test is selected'
+has 'FINAL_TEST MyAppUITests/FlowTests <- MyAppUITests/FlowTests.swift (changed test of the final suite ui)' "$out" 'a changed UI test is listed apart'
+hasnt 'SUITE ui' "$out" 'the whole final suite is never selected'
+has 'SUITES: none' "$out" 'nor listed'
+has 'TESTS: MyAppTests/TabRules' "$out" 'TESTS holds the unit tests only'
+has 'COMMAND: xcodebuild test -only-testing:MyAppTests/TabRules' "$out" 'COMMAND too'
+has 'FINAL_COMMAND: xcodebuild test -only-testing:MyAppUITests/FlowTests' "$out" 'the changed UI test has a command of its own'
+hasnt 'TabTests' "$out" 'the other UI tests wait for the end'
+jq '.devices = ["iPhone 17"]' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has "FINAL_COMMAND: \"$repo/plugins/tdd-team/scripts/device-run\" test_targeted MyAppUITests/FlowTests" "$out" 'on the branch simulators'
+jq 'del(.devices, .commands.test_targeted)' .claude/paths.json >p && git show :.claude/paths.json >q; cp p .claude/paths.json
+out=$(run); has 'FINAL_COMMAND: none (no targeted command: they run at the end)' "$out" 'never sent to the main command, which leaves them out'
+cp q .claude/paths.json; rm p q
+jq 'del(.devices) | .commands.test_suites.ui.final = false' .claude/paths.json >p && mv p .claude/paths.json
+out=$(run); has 'SUITES: ui' "$out" 'not final: selected by its paths as before'; hasnt 'FINAL_' "$out" 'and nothing final'
+
+repo_for typescript '{"stack":"typescript","src":["src/*"],"test":["test/*","e2e/*"],
+ "commands":{"test":"bun test","test_targeted":"bun test {tests}"},
+ "test_suites":{"e2e":{"command":"bunx playwright test","test_targeted":"bunx playwright test {tests}","paths":["e2e/*"],"final":true}}}'
+mkdir -p src test e2e
+echo 'export const f = 1' >src/menu.ts
+echo "import { f } from '../src/menu'" >e2e/menu.test.ts
+seed "$tmp/o$n.git"
+echo 'export const f = 2' >src/menu.ts; echo '// more' >>e2e/menu.test.ts
+out=$(run)
+has 'GAP src/menu.ts' "$out" 'typescript: an end-to-end test closes no gap'
+has 'FINAL_COMMAND: bunx playwright test e2e/menu.test.ts' "$out" 'a suite may name its own targeted command'
+has $'\nCOMMAND: none' "$out" 'and nothing for the main runner'
+
 # usage and errors
 out=$(run --bogus); [ $? -eq 2 ] && ok || ko "usage: $out"
 out=$(run --base nope); [ $? -eq 1 ] && ok || ko "unknown base: $out"

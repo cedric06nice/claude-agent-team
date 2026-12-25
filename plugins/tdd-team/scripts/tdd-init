@@ -283,6 +283,15 @@ if [ "$stack" = swift ]; then
     *) want=${want//MyApp/$projs} ;;
   esac
 fi
+# a suite of UI tests the project does not have would fail every unit at its last step
+ui_dir=""
+case "$stack" in swift) [ -z "$projs" ] || ui_dir=${projs}UITests ;; flutter) ui_dir=integration_test ;; esac
+if [ -n "$ui_dir" ] && [ ! -d "$ui_dir" ]; then
+  want=$(U=" -skip-testing:$ui_dir" awk '
+    /^    "test_suites": \{$/ { print "    \"test_suites\": {},"; skip = 1; next }
+    skip { if ($0 ~ /^    \},$/) skip = 0; next }
+    { if (i = index($0, ENVIRON["U"])) $0 = substr($0, 1, i - 1) substr($0, i + length(ENVIRON["U"])); print }' <<<"$want")
+fi
 [ -L "$cfg" ] && die "refusing to write through a symlink: $cfg"
 if [ ! -f "$cfg" ]; then
   mkdir -p .claude || die "cannot create .claude"
@@ -608,6 +617,25 @@ elif [ "$release" = branch ] && [ -f .github/workflows/tdd-release.yml ]; then
 else
   say "releases: each branch carries its 🔖 release commit; for releases made by CI after the merge, rerun with --release ci"
 fi
+
+# --- UI tests: only pointed out, since moving them changes what the project's gates run -----------------------------
+ui_tests() {   # the UI test folders of this repository, one per line
+  case "$stack" in
+    swift) find . -maxdepth 1 -type d -name '*UITests' | sed 's#^\./##' | sort ;;
+    flutter) [ ! -d integration_test ] || echo integration_test ;;
+    typescript) for d in e2e playwright; do [ ! -d "$d" ] || echo "$d"; done ;;
+  esac
+}
+while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  if ! jq -e --arg d "$d/" '((.commands.test_suites | objects) // {}) + ((.test_suites | objects) // {})
+      | any(.[]; type == "object" and .final == true and any(.paths[]?; startswith($d)))' "$cfg" >/dev/null 2>&1; then
+    say "UI tests: no suite marked \"final\": true in $cfg holds $d, so they run in the work loops or not at all. See \"Unit tests first\" in $(dirname "$self")/../README.md"
+  elif [ "$stack" = swift ] && jq -e --arg d "$d" '.commands.test // "" | strings
+      | (contains("-skip-testing:" + $d) | not) and (contains("-testPlan ") | not) and ((contains("-only-testing:") | not) or contains("-only-testing:" + $d))' "$cfg" >/dev/null 2>&1; then
+    say "UI tests: commands.test in $cfg also runs $d: add -skip-testing:$d, or drop its -only-testing:$d words, so they run only in their final suite"
+  fi
+done < <(ui_tests)
 
 while IFS=$'\t' read -r what fix; do
   [ -z "$what" ] || say "correct: $what. $fix"

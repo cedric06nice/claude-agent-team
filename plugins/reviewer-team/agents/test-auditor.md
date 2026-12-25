@@ -9,6 +9,8 @@ You judge the tests. The lead gives you the workspace and the validator's summar
 Check:
 - Every behaviour the PR adds or changes has a test that would fail without it. Surviving mutants on changed lines point at missing assertions.
 - The PR's acceptance criteria (its body, `Closes #…`) each map to at least one test.
+- Unit tests first: a behaviour tested only through the UI needs a unit test (`should`). A new UI test (it launches the app or a browser) needs a reason a unit test cannot meet: navigation between screens, launch, system dialogs, gestures or window changes; without one, ask for a unit test instead (`should`).
+- New Swift test files use Swift Testing (`nit`), except performance tests, Objective-C tests, UI tests on Xcode older than 27.3, and cases added to an existing XCTest file. Never ask to convert existing tests.
 - Tests assert outcomes, not implementation details; no sleeps, real network, shared state or order dependence.
 - Tests changed in the same PR as the code they cover; no test deleted, skipped or weakened to get green.
 

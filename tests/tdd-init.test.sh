@@ -89,7 +89,7 @@ expect_out 'two stacks: lists them' 'typescript'
 run --stack flutter; expect_code 'two stacks: --stack settles it' 0 $?
 expect_has 'two stacks: --stack flutter' "$(paths)" '"stack": "flutter"'
 
-fresh; touch "$proj/pubspec.yaml"
+fresh; touch "$proj/pubspec.yaml"; mkdir "$proj/integration_test"
 run; expect_code 'flutter detected' 0 $?
 expect_same 'flutter: template copied as is' "$(cat "$tpl/flutter/.claude/paths.json")" "$(paths)"
 
@@ -125,6 +125,28 @@ expect_code 'two xcodeprojs: init itself still succeeds' 0 "$(run >/dev/null; ec
 facts; expect_code 'placeholders left' 4 $code
 expect_out 'placeholders: paths.json' '.claude/paths.json'; expect_out 'placeholders: CLAUDE.md' 'CLAUDE.md'
 expect_out 'placeholders: names the candidates' 'A.xcodeproj, B.xcodeproj'
+
+# --- UI tests: a final suite where the project has some, pointed out where an older paths.json has none ------------
+fresh Shop; mkdir -p "$proj/Shop.xcodeproj" "$proj/ShopTests"; run
+expect_same 'swift without UI tests: no suite that could only fail' '{}' "$(paths | jq -c .commands.test_suites)"
+expect_lacks 'nor a target that is not there' "$(paths | jq -r .commands.test)" 'UITests'
+expect_lacks 'and nothing to say' "$(cat "$tmp/out")" 'UI tests:'
+fresh Shop; mkdir -p "$proj/Shop.xcodeproj" "$proj/ShopUITests"; run
+expect_same 'swift with UI tests: a final suite' 'true ShopUITests/*' "$(paths | jq -r '.commands.test_suites.ui | "\(.final) \(.paths[0])"')"
+expect_has 'kept out of the main command' "$(paths | jq -r .commands.test)" '-skip-testing:ShopUITests'
+expect_lacks 'swift: nothing left to say' "$(cat "$tmp/out")" 'UI tests:'
+jq 'del(.commands.test_suites)' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"; was=$(paths); run
+expect_out 'an older file: pointed out' 'UI tests: no suite marked "final": true in .claude/paths.json holds ShopUITests'
+expect_same 'and left as it is' "$was" "$(paths)"
+jq '.commands.test = "xcodebuild test -only-testing:ShopTests -only-testing:ShopUITests/A/testB" | .test_suites = {ui: {command: "xcodebuild test", paths: ["ShopUITests/*"], final: true}}' "$tmp/p" >"$proj/.claude/paths.json"; run
+expect_out 'some UI tests still in the main command' 'commands.test in .claude/paths.json also runs ShopUITests'
+for t in 'xcodebuild test -only-testing:ShopTests' 'xcodebuild test -testPlan Unit'; do
+  jq --arg t "$t" '.commands.test = $t' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"; run
+  expect_lacks "no UI test in: $t" "$(cat "$tmp/out")" 'UI tests:'
+done
+fresh; touch "$proj/pubspec.yaml"; run; expect_same 'flutter without integration tests' '{}' "$(paths | jq -c .commands.test_suites)"
+fresh; touch "$proj/pubspec.yaml"; mkdir "$proj/integration_test"; run; expect_same 'flutter with them' true "$(paths | jq .commands.test_suites.ui.final)"
+fresh; echo '{}' >"$proj/package.json"; mkdir "$proj/e2e"; run; expect_out 'typescript: browser tests are pointed out' 'holds e2e'
 
 fresh; mkdir -p "$proj/Tally.xcodeproj"; touch "$proj/Tally.xcodeproj/project.pbxproj"; git -C "$proj" tag v0.2.0
 facts; expect_code 'nothing set up yet: nothing to check' 0 $code
@@ -162,7 +184,7 @@ run; expect_code 'rerun: succeeds' 0 $?
 expect_out 'rerun: paths.json unchanged' 'unchanged'
 expect_same 'rerun: paths.json identical' "$first" "$(paths)"
 
-fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude"
+fresh; touch "$proj/pubspec.yaml"; mkdir -p "$proj/.claude" "$proj/integration_test"
 echo '{"stack": "flutter", "src": ["app/*"]}' >"$proj/.claude/paths.json"
 run; expect_code 'customised paths.json: kept, still succeeds' 0 $?
 expect_out 'customised paths.json: says it was kept' 'kept'

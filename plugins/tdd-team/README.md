@@ -65,12 +65,44 @@ Off by default. With `"boy_scout": true` in `.claude/paths.json`, a run may also
 
 ## Targeted tests
 
-Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touches; the full suite runs once, in the verifier's **Full verify** before you are asked to approve (and again if a merge or rebase changed the branch).
+Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touches; the full unit suite runs in the verifier's **Full verify** before you are asked to approve (and again if a merge or rebase changed the branch), and the UI tests once after that (see [Unit tests first](#unit-tests-first)).
 
-- `scripts/test-select` maps changed files to tests: a changed test selects itself; a changed source file selects its same-name test (`cart.dart` → `cart_test.dart`, `cart.ts` → `cart.test.ts`, type `Cart` → `CartTests`) and every test that imports it (Dart, TypeScript) or names a type it declares (Swift). A source file nothing maps to is a `GAP`, which goes to test-writer; there is no silent "run everything" fallback.
+- `scripts/test-select` maps changed files to tests: a changed test selects itself; a changed source file selects its same-name test (`cart.dart` → `cart_test.dart`, `cart.ts` → `cart.test.ts`, type `Cart` → `CartTests`) and every test that imports it (Dart, TypeScript) or names a type it declares (Swift). A source file nothing maps to is a `GAP`, which goes to test-writer; there is no silent "run everything" fallback. Swift Testing suites are found by what they hold (`@Suite`, or a type with a `@Test` in it), whatever their name; a `@Test` function outside any type is a `GAP`, because nothing can run it alone. In a package, a test's target is the folder after `Tests/`.
 - `commands.test_targeted` is the command with a placeholder: `{tests}` alone becomes one word per test (`bun test {tests}`), with text around it the word repeats (`-only-testing:{tests}`), and `{tests:|}` joins the tests with `|` (`swift test --filter '{tests:|}'`; quote it, or the shell reads a pipe). Without it, agents run `commands.test`. Test ids may hold letters, digits and `_ . / -` only; the guard checks each one.
-- An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it.
+- An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it. `"final": true` makes it wait for the end.
 - Diff coverage: Full verify runs `scripts/diff-coverage --lcov <coverage_file>` (Flutter and Bun write `coverage/lcov.info`; Bun needs `--coverage-reporter=lcov`, as in the template) or `--xcresult <bundle>` (Swift). The changed lines must reach `coverage_changed_min` (the template sets 80; without it `coverage_min` applies). The overall `coverage_min` gate is unchanged.
+
+## Unit tests first
+
+Behaviour is covered by unit tests. A UI test, one that launches the app or a browser, needs a reason a unit test cannot meet: navigation between screens, launch, system dialogs, gestures or window changes. test-writer writes the reason above the test, test-reviewer sends back a UI test without one, and reviewer-team's test-auditor asks the same of every PR. That judgement is the agents'; the scripts enforce when UI tests run.
+
+| | Counts as a unit test | Goes in the final suite |
+|---|---|---|
+| Swift | Swift Testing, snapshot tests that render a view directly | XCUIAutomation tests, snapshots of the running app |
+| Flutter | unit and widget tests, goldens | `integration_test/` |
+| TypeScript | `bun test` | browser tests (Playwright, …) |
+
+New Swift tests use Swift Testing. XCTest remains for performance tests, Objective-C tests and, on Xcode older than 27.3, UI tests. Existing XCTest files are left alone until you ask to convert them.
+
+UI tests get a suite marked `"final": true`, whose `paths` say which tests are its own:
+
+```json
+"commands": {
+  "test": "xcodebuild test -scheme MyApp {destinations} -enableCodeCoverage YES -derivedDataPath build/DerivedData -skip-testing:MyAppUITests -quiet",
+  "test_suites": {
+    "ui": { "command": "xcodebuild test -scheme MyApp {destinations} -derivedDataPath build/DerivedData -only-testing:MyAppUITests -quiet", "paths": ["MyAppUITests/*"], "final": true }
+  }
+}
+```
+
+- The verifier runs a final suite whole, once, after everything else has passed, on the last commit before approval, and again only when that commit changes. The guard refuses it to every other agent.
+- While the work goes on, only a UI test the branch itself changed runs: test-select lists it as `FINAL_TEST` with a `FINAL_COMMAND`. A changed source file never selects a UI test, and a UI test closes no `GAP`.
+- Another runner, such as Playwright, needs its own targeted form in the suite: `"e2e": { "command": "bunx playwright test", "test_targeted": "bunx playwright test {tests}", "paths": ["e2e/*"], "final": true }`. Name those files so that `bun test` does not pick them up (`menu.e2e.ts`, with Playwright's `testMatch` set to it). Swift always uses `commands.test_targeted`.
+- Coverage comes from `commands.test` alone, so UI tests no longer count towards `coverage_min`. If the figure drops below it, the missing unit tests are the fix.
+- Mutation testing runs its own test command for every mutant: keep UI tests out of it too (Muter: `-skip-testing:MyAppUITests` in `muter.conf.yml`, or a test plan without them).
+- Preflight does not try a final suite; it says so in a `NOTE`.
+
+`/tdd-team:init` writes the suite when the project has a UI test folder. In a project set up before, it only points out UI tests that no final suite holds, or that the main command still runs: moving them is your call.
 
 ## Simulator pool
 
