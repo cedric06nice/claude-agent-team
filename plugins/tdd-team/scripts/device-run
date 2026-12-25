@@ -289,7 +289,7 @@ if [ $muter = 1 ]; then
     root="${r}_muter_package/$pkg"
   elif [ -n "$group" ] || [ "$gitdir" != "$common" ]; then
     root=${left[0]}
-    { mkdir "$root" && tar -C "$r" --exclude ./.git --exclude ./build --exclude ./.build --exclude ./DerivedData -cf - . | tar -C "$root" -xf -; } \
+    { mkdir "$root" && tar -C "$r" --exclude ./.git --exclude ./build --exclude .build --exclude DerivedData -cf - . | tar -C "$root" -xf -; } \
       || die "cannot copy the checkout to $root"
   fi
 fi
