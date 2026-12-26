@@ -52,8 +52,8 @@ refs_hold() {   # refs_hold PATHS SYMBOL : one of the files holds it as a whole 
 }
 refs_plain() {   # refs_plain ROOT REPORT : paths from the root, no backticks
   local t=${2//\`/} r
-  for r in "${1%/}" "$refs_root"; do t=${t//"$r/"/}; done
-  t=${t//".../"/}   # a path cut short: .../src/a.ts
+  # the last one is a path cut short: .../src/a.ts. bash 3.2 misreads a slash written in the pattern itself
+  for r in "${1%/}/" "$refs_root/" ".../"; do t=${t//"$r"/}; done
   printf '%s' "$t"
 }
 refs_bad() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
