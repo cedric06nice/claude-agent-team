@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# complexity — cyclomatic complexity of the project's functions, held against its limit.
+#
+#   complexity               the functions this branch added or changed (uncommitted changes included)
+#   complexity --all [PATH]  every function over the limit, the worst first; PATH: one folder or file
+#
+# The limit is "complexity_max" in .claude/paths.json, 8 without it. Reads the Swift, Dart and TypeScript files that
+# match `src` and not `test`; code_scan.py says what counts. Read-only, no build, no extra tool but python3.
+# Prints one line per function over the limit, then the result:
+#   OVER <file>:<line> <function> <complexity>   new, or more complex than on the default branch
+#   OLD <file>:<line> <function> <complexity>    changed here, but no worse than it was: never a failure
+#   COMPLEXITY: passed | failed (…)
+# A file that cannot be read this way is named on stderr and makes the run fail with 1: it was not measured.
+# Exit 0 passed, 3 over the limit, 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "complexity: $*" >&2; exit 1; }
+usage() { echo "usage: complexity | complexity --all [PATH]" >&2; exit 2; }
+all=0 only=""
+case "${1:-}" in
+  "") [ $# -eq 0 ] || usage ;;
+  --all) all=1; [ $# -le 2 ] || usage; only=${2:-} ;;
+  *) usage ;;
+esac
+command -v jq >/dev/null 2>&1 || die "needs jq"
+command -v python3 >/dev/null 2>&1 || die "needs python3 (macOS: xcode-select --install)"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+cd "$root" || die "cannot enter $root"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+if [ $all = 1 ]; then exec python3 "$here/code_scan.py" complexity "$(settings_complexity_max)" "$cfg_json" --all "$only"; fi
+base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+mb=$(git merge-base "$base" HEAD 2>/dev/null) || die "no merge base between $base and HEAD"
+exec python3 "$here/code_scan.py" complexity "$(settings_complexity_max)" "$cfg_json" --since "$mb"

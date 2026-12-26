@@ -637,6 +637,15 @@ while IFS= read -r d; do
   fi
 done < <(ui_tests)
 
+# --- reviews of what is already here: only offered, each is a command of its own ----------------------------------
+if command -v python3 >/dev/null 2>&1; then
+  over=$("$BASH" "$tpl/../../scripts/complexity" --all 2>/dev/null | sed -n 's/^COMPLEXITY: failed (\(.*\))$/\1/p')
+  [ -z "$over" ] || say "review: $over: /tdd-team:cyclomatic-complexity-review brings them under the limit"
+  audit=$("$BASH" "$tpl/../../scripts/test-audit" 2>/dev/null)
+  case "$audit" in *"AUDIT: nothing found"*|"") ;; *AUDIT:*)
+    say "review: tests: $(sed -n 's/^TESTS: //p' <<<"$audit"); worth a look: $(sed -n 's/^AUDIT: //p' <<<"$audit"): /tdd-team:tests-review puts them in order" ;; esac
+fi
+
 while IFS=$'\t' read -r what fix; do
   [ -z "$what" ] || say "correct: $what. $fix"
 done < <(facts)

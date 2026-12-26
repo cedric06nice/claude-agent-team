@@ -61,6 +61,7 @@ SETTINGS_LOCAL_CHECK='
 SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
+    (if has("complexity_max") and ((.complexity_max | type) != "number" or .complexity_max < 1 or .complexity_max != (.complexity_max | floor)) then "complexity_max must be a whole number, 1 or more" else empty end),
     (if has("mutation_packages") and ((.mutation_packages | type) != "array" or ([.mutation_packages[]
         | select(type != "string" or (test("^[A-Za-z0-9_][A-Za-z0-9_./ +@-]*$") | not) or test("(^|/)[.]{0,2}(/|$)"))] != []))
       then "mutation_packages must be a list of package folders inside the project (\"Packages/Core\")" else empty end),
@@ -189,6 +190,8 @@ settings_package_gap() {   # settings_package_gap ROOT PACKAGE : what keeps swif
   else echo "$2 has no muter.conf.yml"; return; fi
   echo "$2/${f##*/} must run swift test: executable /usr/bin/swift, first argument test"
 }
+
+settings_complexity_max() { jq -r '.complexity_max // 8' <<<"$cfg_json"; }   # the most decisions a function may hold (scripts/complexity)
 
 settings_max_simulators() {   # simulators this computer may run at once; "auto" is one per 8 GiB of memory
   local n mem=${TDD_MEM_BYTES:-}

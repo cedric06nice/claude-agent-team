@@ -372,7 +372,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit) return 0 ;;
   esac
   return 1
 }
@@ -1004,6 +1004,20 @@ case "${W[0]}" in
       --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || derived_bundle "${W[$((k + 1))]}" || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
       *) deny "diff-coverage: --lcov <file> or --xcresult <bundle>" ;;
     esac ;;
+  complexity|test-audit)   # read-only: both only read the project's own files
+    case "${W[0]}:$role" in
+      complexity:verifier|complexity:implementer|complexity:refactorer|test-audit:verifier|test-audit:test-writer|test-audit:test-reviewer) ;;
+      *) deny "$role does not run ${W[0]}" ;;
+    esac
+    [ "${#W[@]}" -gt 1 ] || allow
+    k=1
+    case "${W[0]}:${W[1]}" in
+      complexity:--all) [ "${#W[@]}" -gt 2 ] || allow; k=2 ;;
+      test-audit:--times) k=2 ;;
+      complexity:*) deny "only 'complexity' or 'complexity --all [path]'" ;;
+    esac
+    if [ "${#W[@]}" -ne $((k + 1)) ] || [[ ${W[$k]} == -* ]] || ! inside "${W[$k]}"; then deny "${W[0]}: one path inside the project"; fi
+    allow ;;
   mutation-files)
     [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
     [ "${#W[@]}" -eq 1 ] && allow

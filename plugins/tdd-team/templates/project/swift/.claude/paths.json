@@ -9,6 +9,7 @@
   "changelog": "CHANGELOG.md",
   "coverage_min": 75,
   "coverage_changed_min": 80,
+  "complexity_max": 8,
   "commands": {
     "test": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -skip-testing:MyAppUITests -quiet",
     "test_targeted": "xcodebuild test -scheme MyApp -destination 'platform=iOS Simulator,name=iPhone 16' -enableCodeCoverage YES -derivedDataPath build/DerivedData -only-testing:{tests} -quiet",

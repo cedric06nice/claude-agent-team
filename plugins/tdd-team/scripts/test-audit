@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# test-audit — what in the project's tests is worth a look, found without running them.
+#
+#   test-audit [PATH]        every test file under `test` in .claude/paths.json; PATH: one folder or file
+#   test-audit --times FILE  the slowest tests of a finished run: an .xcresult bundle, a JUnit .xml
+#                            (bun test --reporter=junit --reporter-outfile=…) or Flutter's JSON
+#                            (flutter test --file-reporter json:…)
+#
+# Reads Swift, Dart and TypeScript. One line per finding, then TESTS: and AUDIT: with the counts:
+#   UI       a file of tests that launch the app or a browser, and how many do not say why above the test
+#   XCTEST   a file with XCTest cases (performance tests left out)
+#   SAME     tests with the same body            ALIKE    three or more that differ only in their values
+#   NOCHECK  a test that checks nothing          SKIPPED  a test that is switched off
+#   WAIT     a fixed wait inside a test          FREE     a Swift @Test outside a type: it cannot be run alone
+#   NAME     a name that says nothing            UNREAD   a file it could not follow
+# These are places to look, not verdicts. Read-only, no build, no extra tool but python3.
+# Exit 0 done, 1 failed or a file unread, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "test-audit: $*" >&2; exit 1; }
+usage() { echo "usage: test-audit [PATH] | test-audit --times FILE" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || die "needs python3 (macOS: xcode-select --install)"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+if [ "${1:-}" = --times ]; then
+  [ $# -eq 2 ] || usage
+  exec python3 "$here/code_scan.py" times "$2"
+fi
+[ $# -le 1 ] || usage
+case "${1:-}" in -*) usage ;; esac
+command -v jq >/dev/null 2>&1 || die "needs jq"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+cd "$root" || die "cannot enter $root"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+exec python3 "$here/code_scan.py" tests "$cfg_json" "${1:-}"

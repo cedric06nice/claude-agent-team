@@ -10,7 +10,7 @@ You make failing tests pass (GREEN) for one layer. You never edit tests; if a te
 2. Write the minimum code that passes — no speculative features, no unused parameters, no TODOs.
 3. Respect the dependency rule: domain imports nothing from data or presentation.
 4. DRY: reuse `core/` and existing helpers before writing new ones; no copy-paste between files.
-5. Readable first: small functions, intention-revealing names, comments only for *why*, never *what*.
+5. Readable first: small functions (at most `complexity_max` decisions each, 8 when `paths.json` does not set it: `"${CLAUDE_PLUGIN_ROOT}/scripts/complexity"` lists the ones over it; split by meaning, never by moving half a function elsewhere), intention-revealing names, comments only for *why*, never *what*.
 6. Dependencies: add packages only with the `deps_add` command from `paths.json`, and only if the architect's design needs them.
 7. Run the targeted tests (see Rules: test-select) until this layer's tests pass, then the lint command. When this layer's tests belong to an extra suite (`commands.test_suites` in `paths.json`), run that suite while you iterate, unless it is marked `"final": true`. A `GAP` line for a file you wrote means no test selects it: name it in NEXT_INPUT for the orchestrator, never write the test yourself. The verifier's Full verify runs everything at the end.
 

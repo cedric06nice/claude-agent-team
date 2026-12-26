@@ -31,6 +31,9 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tidy` | refactorer; verifier and committer (`check`) | only with `"boy_scout": true`: lists the files a small clean-up may change, checks its limits, puts the files back when it is dropped | git remote (`start`: is the branch pushed?) | `<git dir>/tdd-team/tidy.json`; `drop` restores the listed files and keeps what it undid in `tidy-dropped.patch` beside it |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
 | `diff-coverage` | verifier (Full verify) | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
+| `complexity` | verifier, implementer, refactorer, `unit`, `tdd-init`, you | lists the functions over `complexity_max` that the branch added or changed, or with `--all` every one; needs python3 (read-only) | none | nothing |
+| `test-audit` | test-writer, test-reviewer, verifier, `tdd-init`, you | lists what in the tests is worth a look (UI tests, XCTest, duplicates, fixed waits, …) and, with `--times`, the slowest of a finished run; needs python3 (read-only) | none | nothing |
+| `code_scan.py` | `complexity`, `test-audit` | reads the Swift, Dart and TypeScript source for them | none | nothing |
 | `mutation-files` | verifier (Full verify), `unit` | lists the changed source files mutation testing covers, or with `--runs` the commands that cover them (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
@@ -72,6 +75,29 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 - An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it. `"final": true` makes it wait for the end.
 - Diff coverage: Full verify runs `scripts/diff-coverage --lcov <coverage_file>` (Flutter and Bun write `coverage/lcov.info`; Bun needs `--coverage-reporter=lcov`, as in the template) or `--xcresult <bundle>` (Swift). The changed lines must reach `coverage_changed_min` (the template sets 80; without it `coverage_min` applies). The overall `coverage_min` gate is unchanged.
 
+## Function complexity
+
+A function may hold at most 8 decisions, counted as cyclomatic complexity: 1, plus one for each `if`, `guard`, `for`, `while`, `case`, `catch`, ternary, `&&` and `||`. Another limit for a project, in `.claude/paths.json`:
+
+```json
+"complexity_max": 10
+```
+
+- The verifier measures it with lint, on the functions the branch added or changed. One that is new, or more complex than on the default branch, fails the gate. An older one that was changed but got no worse passes and is listed as a found item, so turning this on never blocks work in old code.
+- A `switch` that only looks a value up (each case one short statement, no decision inside) counts once, however many cases it has: a 60-case enum with a title per case is not a complex function. SwiftLint's `cyclomatic_complexity` counts each case, and leaves out ternaries, `&&`, `||` and computed properties, so its numbers can differ.
+- A named function inside another counts on its own; an unnamed closure counts in the function around it. Code outside any function is not measured.
+- `"$TDD/scripts/complexity" --all [folder]` lists every function over the limit. It reads the source directly: no build, and about a second for a whole app.
+
+## Reviews of an existing project
+
+Commands you type in a plain `claude` session, for code written before the team arrived. `/tdd-team:init` offers the ones that would find something. Each starts with a scan that costs no model time, shows you what it found, and works in batches of at most 10 files, one pull request each, only after your yes.
+
+| Command | What it does |
+|---|---|
+| `/tdd-team:cyclomatic-complexity-review [folder]` | brings functions under `complexity_max`, worst first; pins down untested ones with tests before touching them |
+| `/tdd-team:tests-review [folder]` | replaces UI tests with unit tests where a unit test can do the job, moves XCTest to Swift Testing, merges duplicates, speeds up slow tests and mutation runs, fixes names and places; no test goes before another one holds its checks |
+| `/tdd-team:fix-build [scheme]` | builds, and fixes the errors until it passes |
+
 ## Unit tests first
 
 Behaviour is covered by unit tests. A UI test, one that launches the app or a browser, needs a reason a unit test cannot meet: navigation between screens, launch, system dialogs, gestures or window changes. test-writer writes the reason above the test, test-reviewer sends back a UI test without one, and reviewer-team's test-auditor asks the same of every PR. That judgement is the agents'; the scripts enforce when UI tests run.
@@ -82,7 +108,7 @@ Behaviour is covered by unit tests. A UI test, one that launches the app or a br
 | Flutter | unit and widget tests, goldens | `integration_test/` |
 | TypeScript | `bun test` | browser tests (Playwright, …) |
 
-New Swift tests use Swift Testing. XCTest remains for performance tests, Objective-C tests and, on Xcode older than 27.3, UI tests. Existing XCTest files are left alone until you ask to convert them.
+New Swift tests use Swift Testing. XCTest remains for performance tests, Objective-C tests and, on Xcode older than 27.3, UI tests. Existing XCTest files are left alone until you ask to convert them ([`/tdd-team:tests-review`](#reviews-of-an-existing-project) does).
 
 UI tests get a suite marked `"final": true`, whose `paths` say which tests are its own:
 

@@ -11,7 +11,7 @@ The orchestrator names the mode. Use the commands from `paths.json`, spelled exa
 ## Verify (targeted, the default)
 For the inner loops (after GREEN, after a fix, after refactoring):
 1. `"${CLAUDE_PLUGIN_ROOT}/scripts/test-select"`, then run its `COMMAND:` line exactly as printed, each suite its `SUITES:` line names, and each `FINAL_COMMAND:` line. `COMMAND: none (commands.test_targeted is not set …)` → run `commands.test`.
-2. lint / analyzer, and the format check if `format_check` exists.
+2. lint / analyzer, and the format check if `format_check` exists. Then `"${CLAUDE_PLUGIN_ROOT}/scripts/complexity"`: each `OVER` line is a failure for the implementer of that layer; an `OLD` line never is, pass it on as `[found] debt`.
 3. Every `GAP <file>` line goes into NEXT_INPUT as `GAP <file>`: a changed source file no test selects. A GAP is a failure; the orchestrator sends it to test-writer.
 No coverage, no mutation, no full suite in this mode. NEXT_INPUT starts with `MODE: targeted` and lists `TESTS:` as test-select printed it.
 
@@ -28,7 +28,7 @@ Once, before approval, and again whenever the branch changed after one (a fix, a
 1. the full test suite (coverage command if available),
 2. every extra suite in `commands.test_suites` (a name → command map, or `{command, paths}` objects; absent or empty means none), except those marked `"final": true`, each exactly as spelled, one call each, even when an earlier one failed,
 3. lint / analyzer,
-4. format check if `format_check` exists; output saying it looked at 0 files is a failure, not a pass: report it as `checked no files`,
+4. complexity as in the targeted verify, and its `COMPLEXITY:` line in NEXT_INPUT; format check if `format_check` exists; output saying it looked at 0 files is a failure, not a pass: report it as `checked no files`,
 5. diff coverage: `"${CLAUDE_PLUGIN_ROOT}/scripts/diff-coverage" --lcov <coverage_file>` when `paths.json` sets `coverage_file`, or `--xcresult <bundle>` with the newest bundle of the coverage run (Swift: `ls -t build/DerivedData/Logs/Test`). Copy its `DIFF_COVERAGE:` and `GATE:` lines and the uncovered lines it lists. `GATE: failed` is a failure: the uncovered changed lines go to test-writer. Exit 1 (no report) → say `DIFF_COVERAGE: not run (<first error line>)`.
 6. mutation testing if `commands.mutation` exists, last and only once everything above passes.
 Then `"${CLAUDE_PLUGIN_ROOT}/scripts/artifact" add <path>` for each report or bundle the run wrote that git does not track (`coverage_file`, new bundles under `build/`), so they are cleaned up after the merge. NEXT_INPUT starts with `MODE: full`. Each final suite is `SUITE <name>: waits for the final step`: neither a pass nor a failure.
