@@ -71,6 +71,59 @@ out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); is '' "$out" 'the same files
 echo x >"$proj/f"; log SubagentStart '{}'; out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); has 'no gate has run' "$out" 'changed since: it does not'
 new verifier; rm "$proj/f"; out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); has 'no gate has run' "$out" 'nor does the gate of an agent before it'
 
+# --- the places a report names ----------------------------------------------------------------------------------------------
+mkdir -p "$proj/src/core" "$proj/src/My Kit"; printf 'struct Money {\n  func add() {}\n}\n' >"$proj/src/core/Money.swift"; echo 'let gone = 1' >"$proj/src/core/Old.swift"; echo 'enum Kit {}' >"$proj/src/My Kit/Kit.swift"
+git -C "$proj" add -A; git -C "$proj" commit -qm code; git -C "$proj" branch -f main; git -C "$proj" update-ref refs/remotes/origin/main main; rm "$proj/src/core/Old.swift"
+plan() { printf 'STATUS: done\nFILES_TOUCHED: none\nREFERENCES:\n%s\nNEXT_INPUT: %s\nBLOCKERS: none' "$1" "${2:-x}"; }
+ask() { jq -r '.hookSpecificOutput.permissionDecisionReason // .reason // "none"' <<<"${1:-null}"; }
+starts() { jq -cn --arg d "$proj" --arg a "tdd-team:$1" '{session_id: "s1", cwd: $d, hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: {subagent_type: $a, prompt: "x"}}' | "$shell" "$T/handback.sh" 2>&1; }
+good="- src/core/Money.swift:1 Money
+- \`$proj/src/core/Money.swift:2\` \`Money.add()\`
+- src/core/Money.swift:1-3 struct Money
+- src/My Kit/Kit.swift:1 Kit
+- NEW src/cart/Cart.swift Cart.total
+- NEW src/core/Money.swift Money.tax
+- UNKNOWN: which currency"
+new architect; out=$(delivers "$(plan "$good" 'see Money.swift:2 and src/cart/Cart.swift:4')"); is '' "$out" 'a plan that holds goes through'; is '' "$(starts test-writer)" 'and the tests start'; stops 'Bye.' >/dev/null; is 'done' "$(logged)" 'done'
+new architect; out=$(delivers "$(plan '[src/core/Money.swift:1 Money, NEW src/a.swift A]')"); is '' "$out" 'on one line too'
+bad() { new architect; out=$(ask "$(delivers "$(plan "$1" "${3:-x}")")"); has "$2" "$out" "a plan with: $1"; }
+bad '- src/core/Money.swift:2 Money.convert(to:)' "'convert' is nowhere in that file"
+bad '- src/core/Monei.swift:2 Money' 'no such file'
+bad '- src/core/Money.swift:40 Money' 'has no line 40'
+bad '- NEW src/core/Money.swift' 'is there already'
+bad '- src/core/Money.swift:1 Money' 'src/core/Tax.swift:3: no such file' 'as src/core/Tax.swift:3 does'
+bad '- Money, from core' 'write it as path:line symbol'
+bad '' 'there is no such block'
+new architect; has 'there is no such block' "$(ask "$(delivers "$(report 'done')")")" 'no REFERENCES'
+new architect; is '' "$(delivers "$(report blocked)")" 'a plan that is not done is not checked'
+
+# a made-up symbol is stopped before any test is written: one correction, then blocked
+made='- src/core/Money.swift:2 Money.convert(to:)'
+new architect; out=$(delivers "$(plan "$made")"); is deny "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" 'sent back'; has 'the only correction' "$(ask "$out")" 'and told it is the only time'
+has 'test-writer cannot start' "$(ask "$(starts test-writer)")" 'no test is written on it'; has "'convert' is nowhere" "$(ask "$(starts implementer)")" 'and no code'; is '' "$(starts code-reviewer)" 'others may start'
+out=$(delivers "$(plan "$made")"); is 'allow x blocked' "$(jq -r '.hookSpecificOutput | "\(.permissionDecision) \(.updatedInput.message | capture("NEXT_INPUT: (?<n>.*)").n) \(.updatedInput.message | split("\n") | last | ltrimstr("STATUS: "))"' <<<"$out")" 'the second time it is handed over as blocked'
+has "'convert' is nowhere" "$(jq -r .hookSpecificOutput.updatedInput.message <<<"$out")" 'with what is wrong'
+stops 'Bye.' >/dev/null; is blocked "$(logged)" 'logged as blocked'; has 'cannot start' "$(ask "$(starts test-writer)")" 'still no test'
+log SubagentStart '{}'; has 'the only correction' "$(ask "$(delivers "$(plan "$made")")")" 'asked to go on, it may correct once again'; is '' "$(delivers "$(plan "$good")")" 'now it holds'; is '' "$(starts test-writer)" 'and the tests start'; stops 'Bye.' >/dev/null; is 'blocked done' "$(logged)" 'done'
+new architect; stops "$(plan "$made")" >/dev/null; out=$(stops "$(plan "$made")"); has 'STATUS: blocked and these lines' "$(ask "$out")" 'as a last message: it says so itself'; is '' "$(stops "$(plan "$made")")" 'not for ever'; is blocked "$(logged)" 'blocked anyway'; has 'cannot start' "$(ask "$(starts test-writer)")" 'and no test'
+new architect; is '' "$(stops "$(plan "$good")")" 'a good last message'; is '' "$(starts test-writer)" 'lifts it'
+
+find='[must] src/core/Money.swift:2 — a
+[must] src/core/Old.swift:1 — it was needed
+[should] core/Money.swift:1-2 and .../core/Money.swift:3, see http://host.test:443 at 12:30 — b'
+new code-reviewer; is '' "$(delivers "$find
+$(report 'done')")" 'findings that hold, in a deleted file too'
+new code-reviewer; out=$(delivers "$find
+[must] $proj/src/core/Money.swift:77 — c
+$(report 'done')"); is "- src/core/Money.swift:77: the file has no line 77" "$(ask "$out" | grep '^- ')" 'only the one that does not'
+out=$(delivers "[must] src/core/Money.swift:77 — c
+$(report 'done')"); has 'NOT FOUND, after one correction: drop' "$(jq -r .hookSpecificOutput.updatedInput.message <<<"$out")" 'still there: marked'; stops 'Bye.' >/dev/null; is 'done' "$(logged)" 'the review is done'
+new security-reviewer; stops "nope.swift:1
+$(report 'done')" >/dev/null; has 'without the findings' "$(ask "$(stops "nope.swift:1
+$(report 'done')")")" 'as a last message: told to leave it out'; is '' "$(stops "$(report 'done')")" 'then it goes through'
+new implementer; is '' "$(stops "nope.swift:1
+$(report 'done')")" 'who writes is not asked'
+
 out=$(echo 'not json' | "$shell" "$T/handback.sh" 2>&1); is '0 ' "$? $out" 'garbage: quiet'
 echo "handback tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

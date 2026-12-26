@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # handback.sh — SubagentStop hook, and PreToolUse for SubagentHandback: an agent's report is checked before anyone reads it.
+# PreToolUse for Agent too: nobody writes a test or code on a plan that names what does not exist.
 #
 # The orchestrator goes by one line, STATUS: done, blocked or failed. A report without it used to cost a new run or a
 # guess. The agent is still there and knows the answer, so it is asked once, which costs one short reply:
 #   - no STATUS line it can read: sent back once;
 #   - the verifier says "done" and the gate does not: no gate since it started, one still running, one that failed, or
-#     another coverage figure than the one measured. Sent back up to twice, then recorded as failed.
+#     another coverage figure than the one measured. Sent back up to twice, then recorded as failed;
+#   - the architect's plan names a file or symbol that is not there (refs-lib.sh). Sent back once; still wrong, the plan
+#     is blocked, and test-writer and implementer do not start before a plan that holds;
+#   - a finding cites a file or line that is not there. Sent back once; then those findings are marked, to be dropped.
 # An agent the guard stopped is never asked again. Claude Code hands a report over in one of two ways: as the last
 # message, or through its SubagentHandback tool, whose text the stop event does not carry. This hook sees both and keeps
 # the second beside the log. On a stop that goes through, run-log.sh records it.
@@ -17,7 +21,10 @@ input=$(cat)
 command -v jq >/dev/null 2>&1 || exit 0
 field() { jq -r --arg k "$1" '.[$k] // empty | tostring' <<<"$input" 2>/dev/null; }
 event=$(field hook_event_name) agent=$(field agent_type)
-[[ $agent == tdd-team:?* ]] || exit 0
+tool=$(field tool_name) start=""
+case "$event:$tool" in PreToolUse:Agent|PreToolUse:Task) start=$(jq -r '.tool_input.subagent_type // empty | tostring' <<<"$input")
+  case "$start" in tdd-team:test-writer|tdd-team:implementer) ;; *) exit 0 ;; esac ;; esac
+[ -n "$start" ] || [[ $agent == tdd-team:?* ]] || exit 0
 role=${agent#tdd-team:}
 case "$event" in SubagentStop|PreToolUse) ;; *) exit 0 ;; esac
 pass() { [ "$event" = SubagentStop ] || exit 0; "$BASH" "$here/run-log.sh" "$@" <<<"$input"; exit 0; }
@@ -30,11 +37,21 @@ root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$(field cwd)")
 gitdir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
 session=$(safe "$(field session_id)") id=$(safe "$(field agent_id)")
+dir="$gitdir/tdd-team/runs/${session:-unknown}"
+deny() { jq -nc --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'; }
+if [ -n "$start" ]; then
+  [ ! -s "$dir/plan.wrong" ] || deny "${start#tdd-team:} cannot start: the architect's plan names what is not in the project.
+$(cat "$dir/plan.wrong")
+Ask the user what is meant, then start the architect again with the answer. This is lifted by a plan whose references all hold."
+  exit 0
+fi
 [ -n "$id" ] || pass
-dir="$gitdir/tdd-team/runs/${session:-unknown}"; mkdir -p "$dir" 2>/dev/null || pass
+mkdir -p "$dir" 2>/dev/null || pass
 [ ! -e "$dir/$id.stopped" ] || pass   # the guard ended it: its last words are the guard's
 
-if [ "$event" = PreToolUse ]; then text=$(jq -r '.tool_input.message // empty | tostring' <<<"$input")
+if [ "$event" = PreToolUse ]; then
+  text=$(jq -r '.tool_input.message // empty | tostring' <<<"$input")
+  rm -f "$dir/$id.verdict"   # what was said of an earlier report of the same agent
 elif [ -s "$dir/$id.delivered" ]; then pass   # checked when it was delivered
 else text=$(last_words "$(field last_assistant_message)" "$(field agent_transcript_path)"); fi
 [ -n "$text" ] || [ "$event" = PreToolUse ] || pass   # nothing to read is not the same as nothing said
@@ -43,7 +60,7 @@ asked=$(cat "$dir/$id.asked" 2>/dev/null); [[ $asked =~ ^[0-9]+$ ]] || asked=0
 back() {   # back REASON : the agent goes on, with what to correct
   echo $((asked + 1)) 2>/dev/null >"$dir/$id.asked" || pass   # unable to count, it could be sent back for ever
   if [ "$event" = SubagentStop ]; then jq -nc --arg r "$1" '{decision: "block", reason: $r}'
-  else jq -nc --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'; fi
+  else deny "$1"; fi
   exit 0
 }
 status=$(status_of "$text")
@@ -73,5 +90,54 @@ if [ "$role:$status" = verifier:done ]; then
     [ "$event" != SubagentStop ] || pass hook failed
   fi
 fi
-if [ "$event" = PreToolUse ]; then printf '%s\n' "$text" 2>/dev/null >"$dir/$id.delivered"; exit 0; fi
-pass
+
+# what a report says is there is looked up. "!" is not there, "?" is only not written as asked
+new="" wrong="" listed="" missing=""
+turn=$(cat "$dir/$id.refs" 2>/dev/null); [[ $turn =~ ^[0-9]+$ ]] || turn=0
+case "$role:$status" in
+  architect:done|requirements-analyst:done|test-reviewer:done|code-reviewer:done|architecture-guard:done|security-reviewer:done|comment-cleaner:done)
+    # shellcheck source=plugins/tdd-team/scripts/refs-lib.sh
+    . "$here/refs-lib.sh"
+    wrong=$([ "$role" != architect ] || plan_refs "$root" "$text"; cited_refs "$root" "$text")
+    listed=$(awk -F'\t' 'NF { print "- " $2 ": " $3 }' <<<"$wrong" | sort -u)
+    missing=$(awk -F'\t' '$1 == "!" { print "- " $2 ": " $3 }' <<<"$wrong" | sort -u)
+    [ "$role" != architect ] || printf '%s' "$missing" 2>/dev/null >"$dir/plan.wrong" ;;
+esac
+send() { echo $((turn + 1)) 2>/dev/null >"$dir/$id.refs" || pass; back "$1"; }
+if [ -n "$listed" ] && [ "$turn" = 0 ]; then
+  if [ "$role" = architect ]; then send "These references of your plan do not hold:
+$listed
+Look each one up and send the whole report again. Existing code is 'path:line symbol', what this change makes is 'NEW path symbol'. What you cannot find is 'UNKNOWN: what', never a guess. This is the only correction: a plan that still names what is not there stops the run."
+  else send "These places do not exist:
+$listed
+Open each file, correct its path and line, or take the finding out. Then send the whole report again."; fi
+elif [ -n "$missing" ] && [ "$event" = PreToolUse ]; then
+  # the reader gets the report with the check's word on it: it goes by the last STATUS line
+  if [ "$role" = architect ]; then
+    new="$text
+
+REFERENCES NOT FOUND, after one correction:
+$missing
+STATUS: blocked"
+    printf '%s\n' blocked 2>/dev/null >"$dir/$id.verdict"
+  else new="$text
+
+NOT FOUND, after one correction: drop whatever rests on one of these.
+$missing"; fi
+elif [ -n "$missing" ]; then
+  # a last message cannot be changed from here, so the agent says it itself
+  if [ "$role" = architect ]; then
+    [ "$turn" -ge 2 ] || send "Still not in the project:
+$missing
+Stop here. Send the report again with STATUS: blocked and these lines under BLOCKERS."
+    rm -f "$dir/$id.refs"
+    pass hook blocked
+  fi
+  [ "$turn" -ge 2 ] || send "Still not there:
+$missing
+Send the report again without the findings that cite them."
+fi
+rm -f "$dir/$id.refs"
+[ "$event" != SubagentStop ] || pass
+[ -z "$new" ] || { text=$new; jq -c --arg m "$new" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: (.tool_input + {message: $m})}}' <<<"$input"; }
+printf '%s\n' "$text" 2>/dev/null >"$dir/$id.delivered"

@@ -439,7 +439,8 @@ claude-agent-team/
 │   ├── scripts/code-audit               quick scans for mutation testing, layers, concurrency and dead code
 │   ├── scripts/code_scan.py, code_audit.py  read Swift, Dart and TypeScript source for those
 │   ├── scripts/gate                     every check of a verify in one call, with its summary, times and proof per commit
-│   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, or says other than the gate
+│   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, says other than the gate, or names code that is not there
+│   ├── scripts/refs-lib.sh              looks up the files, lines and symbols a report names
 │   ├── scripts/status-lib.sh            how a report's status is read (shared by two hooks)
 │   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
 │   ├── scripts/worktree-copy            brings the ignored folders a project lists (worktree_copy) into a new worktree
@@ -447,7 +448,7 @@ claude-agent-team/
 │   ├── scripts/unit-stop.sh             hook: a unit's session never stops without saying how the unit stands
 │   ├── scripts/outside.sh               starts the simulator scripts outside the sandbox, for a call the guard allowed
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
-│   ├── hooks/hooks.json                 PreToolUse → guard.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
+│   ├── hooks/hooks.json                 PreToolUse → guard.sh; Agent → handback.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   ├── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
 │   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json; says which names in CLAUDE.md are not true
@@ -498,6 +499,19 @@ claude-agent-team/
 | 6 | Refactor + docs | refactorer → verifier → doc-writer |
 | 7 | Integrate | committer → (only with [`boy_scout`](#small-clean-ups-the-boy-scout-rule): refactorer → verifier → committer) → merge-guard → version-manager |
 | 8 | Ship | **you approve** (with the run report and the found items) → issue-filer (found items) → git-publisher (push branch + PR) |
+
+## Checked references
+
+An agent that works on a large project sometimes names a file or function that is not there. In a plan that is expensive: tests and code get written on it. So what a report names is looked up by a script (`scripts/handback.sh` and `scripts/refs-lib.sh`), which costs no tokens unless something is wrong.
+
+- **The architect's plan** ends with a REFERENCES list: `path:line symbol` for everything existing it relies on, `NEW path symbol` for what the change makes, `UNKNOWN: what` for what it could not find. The file must exist, have that line and hold that symbol. If not, the architect gets the list back once. Still wrong, the plan is handed over as `blocked`, a hook refuses to start `test-writer` and `implementer`, and you are asked what is meant.
+- **Findings and stories**: a `file:line` cited by a reviewer, the test-reviewer or the analyst must exist (a file or line the branch removed counts). If not, it goes back once; what is still not there is marked `NOT FOUND` and the finding is dropped.
+- **Unknown is an answer**: every agent may hand back `UNKNOWN: …`. The orchestrator has it looked up or asks you, and never fills it in.
+- **Acceptance criteria** each quote the sentence of the issue they come from, or say `inferred`. An inferred one that changes what you see or what is stored is asked first.
+
+The check knows that a symbol is in the file, not that it does what the plan says: tests and reviews are for that. A name in the plan's text without a line, and outside the list, is not checked.
+
+**Language server (optional, recommended on large projects).** With a code intelligence plugin the agents look up definitions and uses instead of searching for text, and see type errors after each edit. In a terminal session: `/plugin install swift-lsp@claude-plugins-official` (`sourcekit-lsp` comes with Xcode), or `/plugin install typescript-lsp@claude-plugins-official` after `npm install -g typescript-language-server typescript`. There is no official one for Dart. It does not run in cloud sessions; without it the agents read files as before. See [Code intelligence plugins](https://code.claude.com/docs/en/plugins/code-intelligence).
 
 ## Found items
 
@@ -694,7 +708,7 @@ tests/lock.test.sh             # locks between sessions: one holder at a time, a
 tests/unit.test.sh             # a unit's status, questions, answers, evidence per commit, who may write each, and a silent stop
 tests/campaign.test.sh         # campaign record: wait or stack, what may start, approvals, restack, clean-up after a merge
 tests/gate.test.sh             # the gate: what each mode runs, figures, proof per commit, waiting, what leaves the sandbox
-tests/handback.test.sh         # reports without a status, or against the gate, go back once or twice
+tests/handback.test.sh         # reports without a status, against the gate, or naming code that is not there go back; no test starts on such a plan
 tests/outside.test.sh          # simulator scripts started outside the sandbox: only for an allowed call, once, stopped with it
 ```
 
