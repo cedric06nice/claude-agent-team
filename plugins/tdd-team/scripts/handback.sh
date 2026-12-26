@@ -55,7 +55,10 @@ fi
 if [ "$role:$status" = verifier:done ]; then
   branch=$(git -C "$root" symbolic-ref -q --short HEAD) || branch=detached
   gate="$(git_common "$root")/tdd-team/gates/$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '-')/result.json"
-  since=$(jq -Rn --arg id "$id" '[inputs | fromjson? | select(.event == "start" and .agent_id == $id) | .t] | last // 0' "$dir/events.jsonl" 2>/dev/null)
+  # an agent that is asked to go on starts again: what its gate measured before that still holds for the same files
+  read -r first since < <(jq -Rnr --arg id "$id" '[inputs | fromjson? | select(.event == "start" and .agent_id == $id) | .t] | "\(first // 0) \(last // 0)"' "$dir/events.jsonl" 2>/dev/null)
+  tree=$(jq -r '.tree // empty' "$gate" 2>/dev/null)
+  if [ -n "$tree" ] && [ "${first:-0}" != "${since:-0}" ] && [ "$(work_tree "$root")" = "$tree" ]; then since=$first; fi
   wrong=$(jq -rn --slurpfile g <(cat "$gate" 2>/dev/null) --argjson since "${since:-0}" --arg text "$text" '($g[0] // {}) as $g
     | ([$text | splits("\n") | capture("(^|[^A-Z_])COVERAGE:[*`\\s]*(?<n>[0-9]+([.][0-9]+)?) ?%").n | tonumber] | last) as $said
     | (($g.coverage // "") | rtrimstr("%") | tonumber? // null) as $is

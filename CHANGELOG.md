@@ -3,6 +3,13 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.9.1] - 2026-12-26
+
+### Fixed
+
+- **tdd-team:** Count sources, not tests
+- **tdd-team:** Check the same files only once
+
 ## [3.9.0] - 2026-12-26
 
 ### Added

@@ -83,9 +83,9 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 
 The verifier starts one command, `scripts/gate`, and the script does the rest: the quick checks first, every check even when an earlier one failed, mutation testing and the final suites only when everything before them passed. It reads the counts, coverage and mutation score itself and prints a summary of a few lines, with the shortest useful part of a failure below it.
 
-- **On the same clean commit a check that passed is not run again**, so a second verify after a stopped or blocked run costs only what is missing.
-- **It keeps the proof.** `<git common dir>/tdd-team/evidence/<commit>.json` says which checks passed on which commit; `gates/<branch>/` holds the summaries and one log per check; the run report shows the time each check took.
-- **Coverage** comes from `coverage_file` (lcov), from the Xcode result bundle of that very run without the test targets, or from the table the test runner prints. A figure it cannot read is `unknown`, never a guess.
+- **On the same files a check that passed is not run again**, committed or not: a second verify after a stopped or blocked run costs only what is missing, and the full run after a commit only does what is left.
+- **It keeps the proof.** `<git common dir>/tdd-team/evidence/<commit>.json` says which checks passed on which commit, and `evidence/trees/<tree>.json` the same for the files as they are, committed or not. `gates/<branch>/` holds the summaries and one log per check; the run report shows the time each check took.
+- **Coverage** comes from `coverage_file` (lcov), from the Xcode result bundle of that very run (the files under `src` that are not under `test`, each counted once), or from the table the test runner prints. A figure it cannot read is `unknown`, never a guess.
 - **Sandbox.** On a Mac the simulator runs leave the sandbox as they did before. Another command does only when your own `sandbox.excludedCommands` names it, for exactly that command.
 - You can run it too: `"$TDD/scripts/gate" full`.
 

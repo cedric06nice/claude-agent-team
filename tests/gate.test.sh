@@ -49,7 +49,7 @@ printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; echo 'import "../sr
 gate() { "$shell" "$T/gate" "$@" 2>&1; }
 D="$app/.git/tdd-team"; G="$D/gates/feat-1-a"
 ev() { jq -r "$1" "$D/evidence/$(git rev-parse HEAD).json" 2>/dev/null; }
-fresh() { git commit -q --allow-empty -m next; : >"$LOG"; }
+fresh() { date +%N >>notes; echo "$RANDOM" >>notes; git add notes; git commit -q -m next; : >"$LOG"; }   # other files, so nothing is known about them
 settings() { jq "$1" "$tmp/base.json" >.claude/paths.json; git add -A; git commit -qm settings; : >"$LOG"; }
 lcov() { cat >"$OUT/unit-tests.do" <<S
 mkdir -p coverage; printf 'SF:src/a.ts\nDA:1,1\nDA:2,$1\nLF:2\nLH:$2\nend_of_record\n' >coverage/lcov.info
@@ -67,7 +67,7 @@ is 'passed 100.00%' "$(jq -r '"\(.state) \(.coverage)"' "$G/result.json")" 'the 
 is "$out" "$(gate wait)" 'gate wait prints it again'
 is 6 "$(grep -c . "$D/gate-log.jsonl")" 'a time for every check'
 : >"$LOG"; out=$(gate full); is 0 $? 'again on the same commit'; is '' "$(cat "$LOG")" 'nothing runs twice'
-has 'COVERAGE: 100.00%' "$out" 'its figure is kept'; has 'passed on this commit already (12 tests)' "$out" 'and it says so'
+has 'COVERAGE: 100.00%' "$out" 'its figure is kept'; has 'passed on these files already (12 tests)' "$out" 'and it says so'
 out=$(gate full --final); is 0 $? "with the final suites: $out"; has 'SUITE ui: passed' "$out" 'run at the end'; is 'ui run' "$(cat "$LOG")" 'and only they'
 is 'passed' "$(ev '.checks["test_suites:ui"].result')" 'recorded'
 grep -q 'coverage/lcov.info' "$D/artifacts.json" && ok || ko 'the report goes after the merge'
@@ -89,9 +89,25 @@ fresh; out=$(gate full); has 'COVERAGE: unknown' "$out" 'no figure is said, neve
 fresh; rm "$tmp/bin/linter"; out=$(gate full); is 6 $? 'a missing tool'; has 'LINT: not run' "$out" 'is no fault of the code'; has 'RESULT: blocked' "$out" 'blocked'; ln -s tool "$tmp/bin/linter"
 
 # what counts as proof
-fresh; echo 3 >>src/a.ts; out=$(gate full); has '+ uncommitted changes' "$out" 'uncommitted'; is '' "$(ev .)" 'proves nothing'; git checkout -q src/a.ts
+fresh; echo 3 >>src/a.ts; out=$(gate full); has '+ uncommitted changes' "$out" 'uncommitted'; is '' "$(ev .)" 'proves nothing about the commit'; git checkout -q src/a.ts
 fresh; h=$(git rev-parse HEAD); echo 'git commit -q --allow-empty -m during' >"$OUT/linter.do"; gate full >/dev/null; rm "$OUT/linter.do"
 is null "$(jq -r '.checks.lint' "$D/evidence/$h.json" 2>/dev/null || echo null)" 'a commit made during the run: neither'
+
+# the same files, committed or not, are checked once
+fresh; echo '// c' >>src/a.ts; echo 'export const n = 1' >src/new.ts; out=$(gate full); is 0 $? "before the commit: $out"; [ -s "$LOG" ] && ok || ko 'it ran'
+: >"$LOG"; git add -A; git commit -qm kept; out=$(gate full --final); is 0 $? "after it: $out"
+is 'ui run' "$(cat "$LOG")" 'only what is left runs'; has 'TESTS: passed on these files already (12 tests)' "$out" 'and it says so'; has 'COVERAGE: 100.00%' "$out" 'with the figure'
+is 'passed passed passed passed passed passed' "$(ev '.checks | [.coverage, .lint, .format_check, ."test_suites:e2e", ."test_suites:ui", .diff_coverage] | map(.result) | join(" ")')" 'all of it proof for the commit'
+echo '// d' >>src/new.ts; : >"$LOG"; gate full >/dev/null; has 'unit-tests' "$(cat "$LOG")" 'one more change: all again'
+git checkout -q src/new.ts; : >"$LOG"; gate full >/dev/null; is '' "$(cat "$LOG")" 'taken back: known'
+fresh; echo 'x' >loose; gate full >/dev/null; : >"$LOG"; echo 'y' >loose; gate full >/dev/null; has 'unit-tests' "$(cat "$LOG")" 'an untracked file counts'; rm loose
+fresh; echo '// e' >>src/a.ts; echo 'echo late >>src/new.ts' >"$OUT/linter.do"; gate full >/dev/null; rm "$OUT/linter.do"; : >"$LOG"; gate full >/dev/null; has linter "$(cat "$LOG")" 'files changed during a check: it says nothing'; git checkout -q src
+fresh; echo '// f' >>src/a.ts; gate full >/dev/null; lcov 0 1; echo '// f2' >>src/a.ts; gate full >/dev/null; lcov 1 2; git add -A; git commit -qm f2; : >"$LOG"
+out=$(gate full); is 3 $? 'a figure below the limit stays below it'; is '' "$(cat "$LOG")" 'without a new run'
+fresh; gate full >/dev/null; git update-ref refs/remotes/origin/main HEAD~1; echo '// other run' >>coverage/lcov.info; : >"$LOG"; gate full >/dev/null
+is 'unit-tests --coverage' "$(cat "$LOG")" 'the branch moved and the report is not that run: tests again, for the changed lines'; git update-ref refs/remotes/origin/main "$(git rev-list --max-parents=0 HEAD)"
+fresh; echo 1 >"$OUT/linter.rc"; gate full >/dev/null; git commit -q --allow-empty -m same; echo 0 >"$OUT/linter.rc"; : >"$LOG"; gate full >/dev/null; is 'linter --strict' "$(cat "$LOG")" 'what failed on these files runs again'
+git rm -q src/new.ts; printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; git add -A; git commit -qm back
 
 # --- targeted --------------------------------------------------------------------------------------------------------
 fresh; out=$(gate targeted); is 0 $? "targeted: $out"
@@ -151,15 +167,23 @@ has 'MUTATION: 66.67%' "$out" 'the score over both'; has 'survived: src/A.swift:
 fresh; echo "Muter wasn't able to discover any code it could mutation test." >"$OUT/muter"; echo 255 >"$OUT/muter.rc"; out=$(gate mutation); is 0 $? 'nothing to change'; has 'MUTATION: n/a' "$out" 'is no failure'
 
 # --- Xcode: counts, failures and coverage come from the bundle -------------------------------------------------------------
-settings '.stack = "swift" | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
+settings '.stack = "swift" | .test += ["src/T/**"] | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
 echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"
 cat >"$OUT/xcrun.do" <<'S'
 case "$*" in
   *test-results*) printf '%s' '{"passedTests": 41, "failedTests": 1, "testFailures": [{"targetName": "ATests", "testIdentifierString": "CartTests/testAdd()", "failureText": "expected 2\ngot 3"}]}' ;;
-  *--json*) echo '{"targets": [{"name": "A.app", "coveredLines": 90, "executableLines": 100}, {"name": "Core.framework", "coveredLines": 10, "executableLines": 100}, {"name": "ATests.xctest", "coveredLines": 9, "executableLines": 9}]}' ;;
+  *--json*) sed "s|@|$PWD/|" <<'J' ;;
+{"targets": [
+  {"name": "A.app", "files": [{"path": "@src/a.ts", "coveredLines": 40, "executableLines": 50}]},
+  {"name": "Core", "files": [{"path": "@src/old.ts", "coveredLines": 8, "executableLines": 50}]},
+  {"name": "CoreTests", "files": [{"path": "@src/old.ts", "coveredLines": 10, "executableLines": 50},
+    {"path": "@src/T/x.swift", "coveredLines": 900, "executableLines": 900}, {"path": "@test/a.test.ts", "coveredLines": 900, "executableLines": 900},
+    {"path": "@build/checkouts/B.swift", "coveredLines": 900, "executableLines": 900}]},
+  {"name": "Other", "files": [{"path": "/elsewhere/src/c.swift", "coveredLines": 900, "executableLines": 900}]}]}
+J
 esac
 S
-out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (A.app 90.00%, Core.framework 10.00%)' "$out" 'coverage without the tests themselves'
+out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (2 source files)' "$out" 'coverage of the sources, each once, not of the tests'
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 
 # --- one at a time, waiting, a run that was stopped --------------------------------------------------------------------------
