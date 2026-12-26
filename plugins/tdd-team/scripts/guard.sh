@@ -975,7 +975,15 @@ case "${W[0]}" in
     esac ;;
   gate)   # every check of a verify in one call. What it starts comes from paths.json, never from the call
     [ "$role" = verifier ] || deny "only the verifier runs the gate"
-    case "${W[*]:1}" in targeted|full|"full --final"|final|mutation|wait) ;; *) NO_STOP=1; deny "only 'gate targeted', 'gate full [--final]', 'gate final', 'gate mutation' or 'gate wait'" ;; esac
+    case "${W[*]:1}" in
+      targeted|full|"full --final"|final|mutation|wait) ;;
+      "mutation "*)   # existing files, for mutation-review
+        for f in "${W[@]:2}"; do
+          { [[ $f =~ ^[A-Za-z0-9_./\ +@-]+$ && $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f"; } \
+            || deny "gate mutation takes source files of this project (paths.json → src), one word each: $f"
+        done ;;
+      *) NO_STOP=1; deny "only 'gate targeted', 'gate full [--final]', 'gate final', 'gate mutation [files]' or 'gate wait'" ;;
+    esac
     if [ "${W[1]}" != wait ] && { [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; }; then
       while IFS= read -r l; do
         if [ -z "$l" ] || ! split "$l"; then continue; fi

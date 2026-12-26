@@ -5,7 +5,7 @@
 #   gate full [--final]  lint, format check, complexity, all tests with coverage, the extra suites, diff coverage, then
 #                        mutation testing when all of that passed, then (--final) the final suites
 #   gate final           only the suites marked "final": true (UI tests), on a clean commit
-#   gate mutation        only mutation testing on the changed source files
+#   gate mutation [FILE...]  only mutation testing: on the changed source files, or on these, changed or not
 #   gate wait            wait for the gate running on this branch and print its summary (again)
 #   gate plan MODE       for the guard: the calls of MODE that have to leave the Bash sandbox, one per line
 #   gate step KEY        for gate itself: one such command (see outside.sh)
@@ -32,16 +32,19 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: gate targeted | full [--final] | final | mutation | wait" >&2; exit 2; }
+usage() { echo "usage: gate targeted | full [--final] | final | mutation [FILE...] | wait" >&2; exit 2; }
 die() { echo "gate: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/outside.sh
 . "$here/outside.sh"
-planning=0 key=""
+planning=0 key="" given=()   # given: the files mutation testing was asked for by name
 case "$*" in
   targeted|full|"full --final"|final|mutation|wait) mode=$1 ;;
   "plan targeted"|"plan full"|"plan full --final"|"plan final"|"plan mutation") planning=1; shift; mode=$1 ;;
+  "mutation "?*) mode=mutation; given=("${@:2}") ;;
+  "plan mutation "?*) planning=1 mode=mutation; given=("${@:3}"); shift ;;
+  "step mutation:"?*) mode=step key=$2; given=("${@:3}"); outside_join gate "$@" ;;
   "step "?*) [ $# -eq 2 ] || usage; mode=step key=$2; outside_join gate step "$key" ;;
   *) usage ;;
 esac
@@ -73,12 +76,13 @@ suites() { cfg "[$SUITES | to_entries[] | select((.value.final == true) == \$f) 
 selection=""
 select_tests() { [ -n "$selection" ] || selection=$("$BASH" "$here/test-select" 2>&1) || die "test-select: $selection"; }
 nth() { sed -n "$1p"; }
+runs() { "$BASH" "$here/mutation-files" --runs ${given[@]+"${given[@]}"} 2>/dev/null; }
 command_of() {   # command_of KEY : the project's own command for a check, or nothing
   case "$1" in
     suite:*) cfg --arg n "${1#suite:}" "($SUITES)[\$n].command // empty | strings" ;;
     targeted) select_tests; sed -n 's/^COMMAND: //p' <<<"$selection" | grep -v '^none' ;;
     targeted-final:*) select_tests; sed -n 's/^FINAL_COMMAND: //p' <<<"$selection" | nth "${1##*:}" ;;
-    mutation:*) "$BASH" "$here/mutation-files" --runs 2>/dev/null | nth "${1##*:}" ;;
+    mutation:*) runs | nth "${1##*:}" ;;
     test|coverage|lint|format_check) cfg --arg k "$1" '.commands[$k] // empty | strings' ;;
   esac
 }
@@ -105,7 +109,7 @@ words() {   # words KEY COMMAND : W is what runs it: device-run, gate step, or t
   split "$cmd" || return 1
   [ ${#W[@]} -gt 0 ] || { SPLIT_ERR="it is empty"; return 1; }
   if [ "${W[0]}" = "$here/device-run" ]; then W=("${W[0]}" "${turn[@]}" "${W[@]:1}"); return 0; fi
-  ! excluded "$cmd" || W=("$here/gate" step "$k")
+  ! excluded "$cmd" || case "$k" in mutation:*) W=("$here/gate" step "$k" ${given[@]+"${given[@]}"}) ;; *) W=("$here/gate" step "$k") ;; esac
 }
 
 if [ "$mode" = step ]; then   # one command as the project spells it
@@ -131,10 +135,9 @@ late=()
 [ "$mode" != final ] && [ $with_final = 0 ] || for s in $(suites true); do late[${#late[@]}]="suite:$s"; done
 mutants=0
 case "$mode" in full|mutation) [ -z "$(cfg '.commands.mutation // empty | strings')" ] || mutants=1 ;; esac
-runs() { "$BASH" "$here/mutation-files" --runs 2>/dev/null; }
 
 if [ $planning = 1 ]; then
-  plan() { case "${W[0]}" in "$here/device-run") echo "device-run ${W[*]:1}" ;; "$here/gate") echo "gate ${W[*]:1}" ;; esac; }
+  plan() { case "${W[0]}" in "$here/device-run") echo "device-run ${W[*]:1}" ;; "$here/gate") printf 'gate'; for w in "${W[@]:1}"; do printf ' %s' "$(settings_word "$w")"; done; echo ;; esac; }
   for k in ${keys[@]+"${keys[@]}"} ${late[@]+"${late[@]}"}; do
     cmd=$(command_of "$k"); [ -z "$cmd" ] || ! words "$k" "$cmd" || plan
   done
@@ -194,7 +197,7 @@ block() { blocked="$blocked${blocked:+, }$1"; }
 
 # the calls the guard started outside the sandbox wait for this one, however long the checks before them take
 if [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; then
-  again=("$mode"); [ $with_final = 0 ] || again[1]=--final
+  again=("$mode" ${given[@]+"${given[@]}"}); [ $with_final = 0 ] || again[1]=--final
   while IFS= read -r l; do
     [ -n "$l" ] && split "$l" && outside_keep "$common" "$root" "${W[@]}"
   done < <("$BASH" "$here/gate" plan "${again[@]}" 2>/dev/null)
@@ -358,7 +361,7 @@ score() {   # score LOG FILES-JSON : {killed, valid, survivors}, or nothing when
 }
 mutation() {
   local l n=0 log files one had='[]' got='[]' missed="" unread="" why total t0 min pct
-  if [ -z "$(runs)" ]; then say "MUTATION: skipped (no changed source files)"; return; fi
+  if [ -z "$(runs)" ]; then say "MUTATION: skipped (no $([ ${#given[@]} -eq 0 ] && echo "changed source files" || echo "source file among those"))"; return; fi
   [ "$clean" != true ] || had=$(jq -c '.checks.mutation.runs // []' "$ev" 2>/dev/null); [ -n "$had" ] || had='[]'
   while IFS= read -r l; do
     [ -n "$l" ] || continue

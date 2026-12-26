@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# code-audit — what in the project's code is worth a review, found without building or running it.
+#
+#   code-audit mutation [PATH]       source files no recorded mutation run has covered, those with the most decisions first
+#   code-audit architecture [PATH]   code that uses a layer it may not know
+#   code-audit concurrency [PATH]    shared state and switched-off checks behind most data races
+#   code-audit dead-code [PATH]      functions and types nothing refers to
+#
+# Reads the Swift, Dart and TypeScript files under `src` and `test` of .claude/paths.json; PATH: one folder or file.
+# One line per finding, then AUDIT: with the counts. code_audit.py explains each word. These are places to look, not
+# verdicts. Read-only, no extra tool but python3.
+# Exit 0 done, 1 failed or a file unread, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "code-audit: $*" >&2; exit 1; }
+usage() { echo "usage: code-audit mutation|architecture|concurrency|dead-code [PATH]" >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+case "$1" in mutation|architecture|concurrency|dead-code) ;; *) usage ;; esac
+case "${2:-}" in -*) usage ;; esac
+command -v jq >/dev/null 2>&1 || die "needs jq"
+command -v python3 >/dev/null 2>&1 || die "needs python3 (macOS: xcode-select --install)"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+cd "$root" || die "cannot enter $root"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+exec python3 "$here/code_audit.py" "$1" "$cfg_json" "${2:-}" "$common/tdd-team/evidence"

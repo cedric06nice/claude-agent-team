@@ -644,6 +644,7 @@ if command -v python3 >/dev/null 2>&1; then
   audit=$("$BASH" "$tpl/../../scripts/test-audit" 2>/dev/null)
   case "$audit" in *"AUDIT: nothing found"*|"") ;; *AUDIT:*)
     say "review: tests: $(sed -n 's/^TESTS: //p' <<<"$audit"); worth a look: $(sed -n 's/^AUDIT: //p' <<<"$audit"): /tdd-team:tests-review puts them in order" ;; esac
+  case "$over$audit" in *[1-9]*) say "review: /tdd-team:project-review runs every quick scan (layers, concurrency, dead code, mutation testing too) and says where to start" ;; esac
 fi
 
 while IFS=$'\t' read -r what fix; do

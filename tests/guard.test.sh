@@ -973,6 +973,9 @@ for a in test-writer test-reviewer verifier; do allow $a "$T/test-audit"; allow 
 deny  implementer "$T/test-audit"
 deny  verifier "$T/test-audit --times"
 deny  verifier "$T/test-audit ../other"
+allow verifier "$T/gate mutation src/a.ts src/b.ts"
+for c in 'test/a.test.ts' README.md /etc/hosts ../x.ts -r 'src/a.ts --final'; do deny verifier "$T/gate mutation $c"; done
+deny  implementer "$T/gate mutation src/a.ts"
 allow verifier "$T/mutation-files"
 deny  verifier "$T/mutation-files --base x"
 allow verifier "$T/mutation-files --runs"

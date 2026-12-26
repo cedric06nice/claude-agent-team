@@ -28,6 +28,7 @@ TYPES = {
     "dart": {"class", "mixin", "extension", "enum"},
     "ts": {"class", "interface", "enum", "namespace", "module"},
 }
+ALL_TYPES = TYPES["swift"] | TYPES["dart"] | TYPES["ts"]
 SWIFT_DECL = TYPES["swift"] | {"func", "init", "deinit", "subscript", "var", "let"}
 
 
@@ -193,13 +194,24 @@ class Fn:
         self.end = line
         self.score, self.body = 1, ""
         self.head, self.free = [], False   # its declaration, and whether it is outside every type
+        self.owner, self.place = None, ""  # the type it is in, and the kind of block
+
+
+class Type:
+    def __init__(self, head, owner):
+        k = next((i for i, t in enumerate(head) if t.kind == "id" and t.text in ALL_TYPES), 0)
+        self.extends = head[k].text == "extension" and head[k + 1:k + 2] and head[k + 1].text != "type"
+        rest = [t for t in head[k + 1:] if t.kind in ("id", "name") and t.text not in ALL_TYPES and t.text != "type"]
+        self.name = rest[0].text if rest else ""
+        self.line, self.head, self.owner = head[k].line, list(head), owner
+        self.conforms = any(t.text in (":", "extends", "implements", "with", "on") for t in head[k:])
 
 
 class Frame:
     """One open bracket. `head` is what its current statement holds so far, at this level only."""
 
     def __init__(self, kind, bracket, fn):
-        self.kind, self.bracket, self.fn = kind, bracket, fn
+        self.kind, self.bracket, self.fn, self.type = kind, bracket, fn, None
         self.head, self.own, self.arrow = [], None, None
         self.cases = None      # a switch: how many cases it has added
         self.lookup = True     # and whether each only gives a value
@@ -209,6 +221,7 @@ class Frame:
 class Scanner:
     def __init__(self, src, lang):
         self.lang, self.toks, self.fns = lang, tokens(src, lang), []
+        self.types = []
         self.stack = [Frame("top", "", None)]
 
     # --- what a "{" opens ---------------------------------------------------
@@ -354,12 +367,16 @@ class Scanner:
             if kind == "function":
                 own = self.start_fn(name, first, k)
                 own.head, own.free = list(top.head), top.kind == "top"
+                own.owner, own.place = top.type, top.kind
             elif top.fn and any(h.text == "switch" and h.kind == "id" for h in top.head):
                 switch = True
                 after = self.toks[k + 1].text if k + 1 < len(self.toks) else ""
                 kind = "switch" if self.lang == "dart" and after not in ("case", "default", "}") else kind
         fr = Frame(kind, t.text, own or (None if kind == "type" else top.fn))
-        fr.own = own
+        fr.own, fr.type = own, top.type
+        if kind == "type":
+            fr.type = Type(top.head, top.type)
+            self.types.append(fr.type)
         if switch:
             fr.cases = 0
         elif t.text == "{" and top.cases is not None and kind != "literal":
@@ -438,6 +455,7 @@ class Scanner:
                     if name == "(closure)" and "get" in getter[:-1]:
                         name = getter[getter.index("get") + 1]
                     top.arrow = top.fn = self.start_fn(name, top.head[0] if top.head else t, k)
+                    top.fn.head, top.fn.free, top.fn.owner, top.fn.place = top.head, top.kind == "top", top.type, top.kind
                     top.head = []
                 else:
                     top.head.append(t)

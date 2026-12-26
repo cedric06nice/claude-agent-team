@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Tests for plugins/tdd-team/scripts/code-audit (code_audit.py) and mutation-files --runs FILE...
+# Usage: tests/code-audit.test.sh [bash-binary]
+# shellcheck disable=SC2015,SC2016  # ok||ko checks; source code in single quotes
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+T=$(cd "$here/../plugins/tdd-team/scripts" && pwd -P)
+shell=${1:-bash}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/code-audit-test.XXXXXX"); tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
+mkdir -p "$HOME"
+pass=0 fail=0
+ok() { pass=$((pass + 1)); }
+ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
+is() { [ "$1" = "$2" ] && ok || ko "$3: expected '$1', got '$2'"; }
+has() { case "$2" in *"$1"*) ok ;; *) ko "$3: lacks '$1' in:
+$2" ;; esac; }
+hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in:
+$2" ;; *) ok ;; esac; }
+a() { "$shell" "$T/code-audit" "$@" 2>&1; }
+project() { mkdir -p "$tmp/$1/.claude" && cd "$tmp/$1" && git init -q -b main . || exit 1; cat >.claude/paths.json; }
+file() { mkdir -p "$(dirname "$1")"; cat >"$1"; }
+
+# --- TypeScript: layers by folder, imports by path -----------------------------------------------
+project ts <<<'{"stack":"typescript","src":["src/*"],"test":["test/*"],"commands":{"mutation":"bunx stryker run --mutate"}}'
+file src/features/cart/domain/cart.ts <<<"import axios from 'axios'
+import { row } from '../data/row'
+import { money } from '@/core/money'
+export function total(a: number) { if (a > 1 && a < 5) return money(a); return row(a) }"
+file src/features/cart/data/row.ts <<<"import type { Cart } from '../domain/cart'
+export function row(a: number) { return a > 0 ? a : 0 }"
+file src/features/shop/presentation/page.tsx <<<"import { total } from '../../cart/domain/cart'
+import { row } from '../../cart/data/row'
+let visits = 0
+export default function Page() { items.forEach(async (i) => { await save(i) }); return total(visits) }
+function neverCalled() { return 1 }
+export function onlyTested() { return 2 }
+export function fromSettings() { return 3 }
+const table = { hook() { return 4 } }"
+file src/core/money.ts <<<"export const money = (a: number) => a"
+file test/page.test.ts <<<"test('x', () => { expect(onlyTested()).toBe(2) })"
+file app.json <<<'{"handler": "fromSettings"}'
+git add -A; git commit -qm seed; git update-ref refs/remotes/origin/main HEAD
+out=$(a architecture); is 0 $? 'architecture'
+has 'MODULE src/features/cart/domain/cart.ts:1 domain imports axios' "$out" 'a module the domain may not have'
+has 'LAYER src/features/cart/domain/cart.ts:2 domain uses row from data' "$out" 'the wrong way'
+has 'src/features/shop/presentation/page.tsx:2 presentation uses row from data' "$out" 'presentation on data'
+is 2 "$(grep -c '^LAYER' <<<"$out")" 'and nothing else: domain, core and own layer are fine'
+is 1 "$(a architecture src/features/shop | grep -c '^LAYER')" 'one folder'
+out=$(a concurrency); has 'SHARED src/features/shop/presentation/page.tsx:3 visits' "$out" 'a module variable'; has 'FOREACH src/features/shop/presentation/page.tsx:4' "$out" 'async forEach'
+out=$(a dead-code)
+has 'DEAD src/features/shop/presentation/page.tsx:5 neverCalled' "$out" 'nothing refers to it'
+has 'TESTONLY src/features/shop/presentation/page.tsx:6 onlyTested' "$out" 'only tests do'
+for x in Page fromSettings hook total row; do hasnt " $x" "$(grep -E '^(DEAD|MAYBE|TESTONLY)' <<<"$out")" "used, exported by default or named in a setting: $x"; done
+out=$(a mutation); is 'NEVER src/features/cart/domain/cart.ts (2 decisions, tests)' "$(head -1 <<<"$out")" 'mutation: most decisions first'
+hasnt money "$out" 'nothing to decide, nothing to mutate'
+mkdir -p .git/tdd-team/evidence; echo '{"checks":{"mutation":{"files":["src/features/cart/domain/cart.ts"]}}}' >.git/tdd-team/evidence/a.json; echo '{}' >.git/tdd-team/evidence/b.json; echo x >.git/tdd-team/evidence/c.json
+hasnt cart.ts "$(a mutation)" 'covered by a recorded run'
+out=$("$shell" "$T/mutation-files" --runs src/features/cart/data/row.ts src/core/money.ts); has 'device-run" mutation src/' "$out" '--runs with files that did not change'
+"$shell" "$T/mutation-files" --runs nope.ts >/dev/null 2>&1; is 1 $? 'a file that is not there'
+"$shell" "$T/mutation-files" src/core/money.ts >/dev/null 2>&1; is 2 $? 'files only with --runs'
+jq 'del(.commands)' .claude/paths.json >x && mv x .claude/paths.json; has 'no mutation tool' "$(a mutation)" 'no tool'
+echo 'function broken() { if (a) {' >src/broken.ts; out=$(a dead-code); is 1 $? 'a file it cannot follow'; has 'UNREAD src/broken.ts' "$out" 'is named'; rm src/broken.ts
+a nope >/dev/null; is 2 $? 'usage'; a architecture --x >/dev/null; is 2 $? 'no options'
+[ ! -e "$T/__pycache__" ] && ok || ko 'nothing is written into the plugin'
+
+# --- Swift: layers of its own, uses by type name --------------------------------------------------------
+project swift <<<'{"stack":"swift","src":["App/*"],"test":["Tests/*"]}'
+file App/Core/Hearts.swift <<<'import SwiftUI
+struct Hearts { var left = 3; func lose() { Session.shared.log() } }
+struct Orphan {}'
+file App/Services/Session.swift <<<'import Foundation
+final class Session: @unchecked Sendable {
+  static var shared = Session()
+  static let fine = 1
+  static var computed: Int { 1 }
+  @MainActor static var isolated = 2
+  nonisolated(unsafe) var x = 1
+  func log() { DispatchQueue.main.async { }; Task.detached { } }
+  func unused() {}
+}
+@preconcurrency import Other
+var global = 1'
+file App/Features/HomeView.swift <<<'struct HomeView: View { let h = Hearts(); let s = Session.shared; var body: some View { Text("") } }
+struct Bridge: UIViewRepresentable { func makeUIView() -> Int { 1 } }
+extension Bridge { func helper() {} }
+@main struct TheApp: App { let v = HomeView(); let b = Bridge() }'
+file App.xcodeproj/project.pbxproj <<<'SWIFT_VERSION = 5.0;'
+git add -A; git commit -qm seed
+jq '.layers = {"base": {"paths": ["App/Core/*"], "without": ["SwiftUI"]}, "services": {"paths": ["App/Services/*"], "may_use": ["base"]}, "features": {"paths": ["App/Features/*"], "may_use": ["base", "services"]}}' .claude/paths.json >x && mv x .claude/paths.json
+out=$(a architecture)
+has 'MODULE App/Core/Hearts.swift:1 base imports SwiftUI' "$out" 'its own forbidden module'
+has 'LAYER App/Core/Hearts.swift:2 base uses Session from services' "$out" 'its own layers'
+is 1 "$(grep -c '^LAYER' <<<"$out")" 'and what may be used is fine'
+jq '.layers.base.may_use = ["nope"]' .claude/paths.json >"$tmp/x"; cp .claude/paths.json "$tmp/keep"; cp "$tmp/x" .claude/paths.json
+has 'layers must map' "$(a architecture)" 'a layer that does not exist'; cp "$tmp/keep" .claude/paths.json
+out=$(a concurrency)
+for x in 'MODE App.xcodeproj' 'UNCHECKED App/Services/Session.swift:2' 'SHARED App/Services/Session.swift:3 shared' 'UNSAFE App/Services/Session.swift:7' 'QUEUE App/Services/Session.swift:8 DispatchQueue' \
+  'DETACHED App/Services/Session.swift:8' 'PRECONCURRENCY App/Services/Session.swift:11' 'SHARED App/Services/Session.swift:12 global'; do has "$x" "$out" 'concurrency'; done
+is 2 "$(grep -c '^SHARED' <<<"$out")" 'constants, computed and isolated ones are fine'
+out=$(a dead-code)
+has 'DEAD App/Core/Hearts.swift:3 Orphan' "$out" 'a type'; has 'MAYBE App/Services/Session.swift:9 unused' "$out" 'its type conforms to something'
+has 'MAYBE App/Features/HomeView.swift:2 makeUIView' "$out" 'a framework may call it'; hasnt TheApp "$out" '@main'; hasnt 'body' "$out" 'body'
+
+project flat <<<'{"stack":"typescript","src":["src/*"],"test":["test/*"]}'
+file src/a.ts <<<'export const a = 1'
+has 'NOLAYERS' "$(a architecture)" 'no layer folders: said, not passed as fine'
+
+# --- Dart -----------------------------------------------------------------------------------------------
+project dart <<<'{"stack":"flutter","src":["lib/*"],"test":["test/*"]}'
+echo 'name: shop' >pubspec.yaml
+file lib/features/cart/domain/cart.dart <<<"import 'package:flutter/material.dart';
+import 'package:shop/features/cart/data/row.dart';
+class Cart { static int count = 0; static const max = 3; static int twice(int a) => a * 2; int unusedHere() => 1; @override String toText() => ''; }"
+file lib/features/cart/data/row.dart <<<"import '../domain/cart.dart';
+void run(List<int> l) { l.forEach((e) async { await go(e); }); Cart.twice(1); run(l); }"
+out=$(a architecture); has 'domain imports flutter' "$out" 'Dart: a framework'; has 'domain uses row.dart from data' "$out" 'Dart: its own package'; is 1 "$(grep -c '^LAYER' <<<"$out")" 'Dart: data may use domain'
+out=$(a concurrency); has 'SHARED lib/features/cart/domain/cart.dart:3 count' "$out" 'Dart: a static variable'; is 1 "$(grep -c '^SHARED' <<<"$out")" 'Dart: not constants, not methods'; has 'FOREACH lib/features/cart/data/row.dart:2' "$out" 'Dart: async forEach'
+out=$(a dead-code); has 'DEAD lib/features/cart/domain/cart.dart:3 unusedHere' "$out" 'Dart: dead'; hasnt toText "$out" 'Dart: an override'
+
+echo "code-audit: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

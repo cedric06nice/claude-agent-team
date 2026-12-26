@@ -30,12 +30,14 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `drop-file` | test-writer, implementer, refactorer | deletes one file the agent replaced, only when git can bring it back or an agent created it here | none | deletes that file |
 | `tidy` | refactorer; verifier and committer (`check`) | only with `"boy_scout": true`: lists the files a small clean-up may change, checks its limits, puts the files back when it is dropped | git remote (`start`: is the branch pushed?) | `<git dir>/tdd-team/tidy.json`; `drop` restores the listed files and keeps what it undid in `tidy-dropped.patch` beside it |
 | `test-select` | test-writer, test-reviewer, implementer, refactorer, verifier | lists the tests a change touches and fills in `commands.test_targeted` (read-only) | none | nothing |
-| `gate` | verifier | runs every check of a verify in one call (`targeted`, `full [--final]`, `final`, `mutation`), sums them up, and waits for a run in the background (`wait`) | what the project's own commands do | `<git common dir>/tdd-team/gates/`, `evidence/<commit>.json`, `gate-log.jsonl` |
+| `gate` | verifier | runs every check of a verify in one call (`targeted`, `full [--final]`, `final`, `mutation [files]`), sums them up, and waits for a run in the background (`wait`) | what the project's own commands do | `<git common dir>/tdd-team/gates/`, `evidence/<commit>.json`, `gate-log.jsonl` |
 | `diff-coverage` | `gate`, verifier | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `complexity` | verifier, implementer, refactorer, `unit`, `tdd-init`, you | lists the functions over `complexity_max` that the branch added or changed, or with `--all` every one; needs python3 (read-only) | none | nothing |
 | `test-audit` | test-writer, test-reviewer, verifier, `tdd-init`, you | lists what in the tests is worth a look (UI tests, XCTest, duplicates, fixed waits, …) and, with `--times`, the slowest of a finished run; needs python3 (read-only) | none | nothing |
-| `code_scan.py` | `complexity`, `test-audit` | reads the Swift, Dart and TypeScript source for them | none | nothing |
-| `mutation-files` | `gate`, verifier, `unit` | lists the changed source files mutation testing covers, or with `--runs` the commands that cover them (read-only) | none | nothing |
+| `code-audit` | `/tdd-team:*-review`, `project-review`, you | one quick scan: `mutation`, `architecture`, `concurrency` or `dead-code`; needs python3 (read-only) | none | nothing |
+| `project-review` | `/tdd-team:project-review`, you | runs the settings, complexity, test and code scans in one go and names the review command each needs (read-only) | none | nothing |
+| `code_scan.py`, `code_audit.py` | `complexity`, `test-audit`, `code-audit` | read the Swift, Dart and TypeScript source for them | none | nothing |
+| `mutation-files` | `gate`, verifier, `unit` | lists the changed source files mutation testing covers, or with `--runs` the commands that cover them, or the files named after it (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
 | `devices` | you (`clone`, `delete`, `doctor --fix`); agents read (`list`, `destinations`, `destination`, `udid`, `doctor`) | one set of simulators per branch (`xcrun simctl create`), recorded and removed only by that record | none | simulators; `<git common dir>/tdd-team/devices.json` |
@@ -104,13 +106,30 @@ A function may hold at most 8 decisions, counted as cyclomatic complexity: 1, pl
 
 ## Reviews of an existing project
 
-Commands you type in a plain `claude` session, for code written before the team arrived. `/tdd-team:init` offers the ones that would find something. Each starts with a scan that costs no model time, shows you what it found, and works in batches of at most 10 files, one pull request each, only after your yes.
+Commands you type in a plain `claude` session, for code written before the team arrived. `/tdd-team:init` offers the ones that would find something. The reviews start with a scan that costs no model time, show you what they found, and work in batches of at most 10 files, one pull request each, only after your yes.
 
 | Command | What it does |
 |---|---|
+| `/tdd-team:project-review` | start here: runs every quick scan in a few seconds, changes nothing, and says which of the others to run first |
 | `/tdd-team:cyclomatic-complexity-review [folder]` | brings functions under `complexity_max`, worst first; pins down untested ones with tests before touching them |
 | `/tdd-team:tests-review [folder]` | replaces UI tests with unit tests where a unit test can do the job, moves XCTest to Swift Testing, merges duplicates, speeds up slow tests and mutation runs, fixes names and places; no test goes before another one holds its checks |
+| `/tdd-team:mutation-review [folder]` | mutates files no run has covered, at most 5 at a time, and adds tests for the mutants that survive |
+| `/tdd-team:architecture-review [folder]` | moves code that breaks the layers back where it belongs |
+| `/tdd-team:concurrency-review [folder]` | finds data races and unsafe shared state, removes switched-off checks, and moves Swift targets to Swift 6 |
+| `/tdd-team:dead-code-review [folder]` | removes functions and types nothing uses, with their tests |
 | `/tdd-team:fix-build [scheme]` | builds, and fixes the errors until it passes |
+
+The layers are `domain`, `data`, `presentation` and `core`, found by folder name. A project with its own layout describes it in `.claude/paths.json`; each layer may use only itself and the layers it names, and `without` lists modules it may not import:
+
+```json
+"layers": {
+  "core": { "paths": ["Packages/Core/*"], "without": ["SwiftUI", "UIKit"] },
+  "services": { "paths": ["App/Services/*"], "may_use": ["core"] },
+  "features": { "paths": ["App/Features/*"], "may_use": ["services", "core"] }
+}
+```
+
+Only `architecture-review` and `project-review` read it: it is no gate. The scans read names, not types, so what they list is a place to look at, never a verdict.
 
 ## Unit tests first
 
