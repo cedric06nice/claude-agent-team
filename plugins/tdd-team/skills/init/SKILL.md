@@ -33,6 +33,7 @@ Add `--stack <stack>` when a stack was given, and `--release ci` when `ci` was g
 
 ## 3. Finish the files
 - `.claude/paths.json`: check that `src`, `test` and every command match this repository (folders that exist, the simulator name and its iOS version (`OS=` in the destination) from `xcrun simctl list devices available`, `coverage_min` ≥ 75). Remove `changelog` if the repo keeps no `CHANGELOG.md`. On a kept `paths.json`, init adds `"changelog": "CHANGELOG.md"` itself when `CHANGELOG.md` exists and is under `notes` (without it, releases leave the file as it is and tdd-release warns); relay any line asking to add it by hand. A hand-written `CHANGELOG.md` (headings other than `## [X.Y.Z] - date`) gets no key: tdd-changelog refuses to rewrite it rather than drop its sections. Relay init's line: `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-changelog" --backfill --file CHANGELOG.md` rebuilds it once from the release tags, replacing the hand-written text (a tag with no feat or fix commit gets no section), so ask the user before running it.
+- Swift or TypeScript: tell me in one line that a language server helps the agents on a large project, with the command: `/plugin install swift-lsp@claude-plugins-official`, or `/plugin install typescript-lsp@claude-plugins-official` after `npm install -g typescript-language-server typescript`. I run it myself; it is optional.
 - `CLAUDE.md`: fill in **Stack** and **Release notes** from what the repository shows. Never rewrite sections that were already there.
 
 ## Rules

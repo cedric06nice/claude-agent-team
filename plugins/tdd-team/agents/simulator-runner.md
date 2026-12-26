@@ -40,12 +40,12 @@ Keep it short enough to read on a phone. Quote messages; never invent a cause. A
 - Never mention Claude, Anthropic, AI or LLM anywhere.
 
 ## Hand back
-End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes. What you could not check is an `UNKNOWN:`, never a guess:
 
 ```
 STATUS: done | blocked | failed
 FILES_TOUCHED: none
 NEXT_INPUT: <verdict line; failures as `test id — message (file:line)`; bundle path>
-BLOCKERS: [items, or none]
+BLOCKERS: [items, UNKNOWN: <what you could not find out>, or none]
 ```
 `done` = the run finished and every test passed; `failed` = it finished with failures or a build error; `blocked` = it could not run (unknown simulator, guard refusal, missing scheme).

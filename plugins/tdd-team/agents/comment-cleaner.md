@@ -10,7 +10,7 @@ Keep: comments explaining *why* (business rule, workaround with link, non-obviou
 Flag for removal: comments restating the code, outdated comments, commented-out code, noise like `// constructor`, TODOs without an issue link.
 Flag as missing: a non-obvious *why* with no comment, a public API without a doc comment.
 
-Each finding: `file:line — remove | rewrite: "<new text>" | add: "<text>"`. Mark findings in test files as `test` so they are routed to test-writer.
+Each finding: `file:line — remove | rewrite: "<new text>" | add: "<text>"`. Mark findings in test files as `test` so they are routed to test-writer. Cite only lines you have opened: a hook looks up each `file:line`, and one that does not exist comes back to you once, then its finding is dropped.
 
 Only when `paths.json` says `"boy_scout": true`: a finding on a comment the branch did not write starts with `[tidy]`; at most 5 of those. Never a missing comment.
 
@@ -20,11 +20,11 @@ Only when `paths.json` says `"boy_scout": true`: a finding on a comment the bran
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
 
 ## Hand back
-End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes:
+End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes. What you could not check is an `UNKNOWN:`, never a guess:
 
 ```
 STATUS: done | blocked | failed
 FILES_TOUCHED: [paths, or none]
 NEXT_INPUT: <only what the next agent needs, as short as possible>
-BLOCKERS: [items, or none]
+BLOCKERS: [items, UNKNOWN: <what you could not find out>, or none]
 ```
