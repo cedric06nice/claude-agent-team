@@ -750,5 +750,14 @@ printf '%s\n' 'arguments:' "- 'platform=iOS Simulator,name=iPhone 15'" >"$proj/m
 XCRUN_FAIL=1 xrun
 expect_same 'simulator os: muter untouched while the test destination is unpinned' "- 'platform=iOS Simulator,name=iPhone 15'" "$(sed -n 2p "$proj/muter.conf.yml")"
 
+# --- what is already here: the review commands are offered, only when there is something for them ----------------------
+fresh; echo '{}' >"$proj/package.json"; run
+expect_lacks 'reviews: nothing to offer in an empty project' "$(cat "$tmp/out")" 'review: '
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/src" "$proj/test"
+{ echo 'export function knot(a) {'; for i in 1 2 3 4 5 6 7 8; do echo "if (a > $i) go()"; done; echo '}'; } >"$proj/src/knot.ts"
+echo "test.skip('works', () => { expect(1).toBe(1) })" >"$proj/test/knot.test.ts"; run
+expect_out 'reviews: complexity' 'review: 1 of 1 functions over 8: /tdd-team:cyclomatic-complexity-review'
+expect_out 'reviews: tests' 'SKIPPED 1, NAME 1: /tdd-team:tests-review'
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
