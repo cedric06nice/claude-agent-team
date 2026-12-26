@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# project-review — every quick scan of the project in one go, and which review command is worth running.
+#
+#   project-review    run it anywhere in the repository
+#
+# Runs nothing of the project's own (no build, no tests) and changes nothing. One block per area:
+#   ok    <area>: <numbers>                      nothing to do
+#   TODO  <area>: <numbers>                      followed by "  - detail" lines and "  run: <command>" or "  fix: <what>"
+#   ??    <area>: <why it could not be scanned>
+# then REVIEW: with the number of areas to work on. Setup comes first: its folders decide what the
+# other scans look at.
+# Exit 0 nothing to do, 3 something to do, 1 an area could not be scanned (or no paths.json), 2 usage.
+# Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+[ $# -eq 0 ] || { echo "usage: project-review" >&2; exit 2; }
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "project-review: not inside a git repository" >&2; exit 1; }
+cd "$root" || exit 1
+todo=0 blind=0
+ok() { printf 'ok    %s\n' "$1"; }
+work() { todo=$((todo + 1)); printf 'TODO  %s\n' "$1"; }
+cannot() { blind=$((blind + 1)); printf '??    %s\n' "$1"; }
+details() { sed -n '/./s/^/  - /p' | head -n "${1:-10}"; }
+tool() { "$BASH" "$here/$1" "${@:2}" 2>&1; }
+done_() {
+  echo "REVIEW: $todo to work on$([ $blind = 0 ] || echo ", $blind not scanned")"
+  [ $blind = 0 ] || exit 1
+  [ $todo = 0 ] || exit 3
+  exit 0
+}
+
+if [ ! -f .claude/paths.json ]; then
+  work "setup: this repository has no .claude/paths.json"
+  echo "  run: /tdd-team:init"
+  cannot "functions, tests: the scans need its folders"
+  done_
+fi
+
+# --- setup ------------------------------------------------------------------------------------------------
+gaps=""; out=$(tool settings check) || gaps=$out
+facts=$(tool tdd-init --check-facts); [ $? -eq 4 ] || facts=""
+facts=${facts//$'\t'/: }
+box=$(tool tdd-init --check-sandbox); [ $? -eq 4 ] || box=""
+[ -z "$box" ] || box="the sandbox settings lack: $box"
+all=$(printf '%s\n%s\n%s\n' "$gaps" "$facts" "$box" | sed '/^[[:space:]]*$/d')
+if [ -z "$all" ]; then ok "setup: every setting resolves"
+else
+  work "setup: $(wc -l <<<"$all" | tr -d ' ') to correct"
+  details 10 <<<"$all"
+  if [ -n "$facts$box" ]; then echo "  run: /tdd-team:init"; else echo "  fix: correct .claude/paths.json as above"; fi
+fi
+
+# --- functions ----------------------------------------------------------------------------------------------
+out=$(tool complexity --all); code=$?
+sum=$(sed -n 's/^COMPLEXITY: [a-z]* (\(.*\))$/\1/p' <<<"$out")
+case $code in
+  0) ok "functions: $sum" ;;
+  3) work "functions: $sum"
+     { grep '^OVER' | sed 's/^OVER //' | details 3; } <<<"$out"
+     echo "  run: /tdd-team:cyclomatic-complexity-review" ;;
+  *) cannot "functions: $(head -n 1 <<<"$out")" ;;
+esac
+
+# --- tests ---------------------------------------------------------------------------------------------------
+out=$(tool test-audit)
+sum=$(sed -n 's/^TESTS: //p' <<<"$out") found=$(sed -n 's/^AUDIT: //p' <<<"$out")
+if [ -z "$found" ]; then cannot "tests: $(head -n 1 <<<"$out")"
+elif [ "${sum%% *}" = 0 ]; then work "tests: none found under \"test\" in .claude/paths.json"; echo "  fix: check the \"test\" folders in .claude/paths.json"
+elif [ "$found" = "nothing found" ]; then ok "tests: $sum"
+else
+  work "tests: $sum"
+  tr ',' '\n' <<<"$found" | awk '{
+    w["UI"] = "files of UI tests"; w["XCTEST"] = "files with XCTest cases"; w["SAME"] = "groups of identical tests"
+    w["ALIKE"] = "groups of tests that differ only in values"; w["NOCHECK"] = "tests that may check nothing"
+    w["SKIPPED"] = "tests switched off"; w["WAIT"] = "tests with a fixed wait"; w["FREE"] = "tests that cannot be run alone"
+    w["NAME"] = "tests with an empty name"; w["UNREAD"] = "files that could not be read"
+    print $2 " " ($1 in w ? w[$1] : $1) }' | details 10
+  echo "  run: /tdd-team:tests-review"
+fi
+done_

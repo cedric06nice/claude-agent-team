@@ -435,6 +435,7 @@ claude-agent-team/
 │   ├── scripts/unit                     what a unit reports: status, questions, answers, the finished check
 │   ├── scripts/complexity               functions over the complexity limit, for a branch or the whole project
 │   ├── scripts/test-audit               what in the tests is worth a look, and the slowest ones of a run
+│   ├── scripts/project-review           every quick scan at once, and which review command to run
 │   ├── scripts/code_scan.py             reads Swift, Dart and TypeScript source for those two
 │   ├── scripts/gate                     every check of a verify in one call, with its summary, times and proof per commit
 │   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, or says other than the gate
@@ -453,6 +454,7 @@ claude-agent-team/
 │   │   ├── application-versioning/      commit, version, release-notes workflow
 │   │   ├── fix-build/                   manual build-fix loop (/tdd-team:fix-build)
 │   │   ├── cyclomatic-complexity-review/  existing functions under the limit (/tdd-team:cyclomatic-complexity-review)
+│   │   ├── project-review/              which review is worth running (/tdd-team:project-review)
 │   │   ├── tests-review/                existing tests put in order (/tdd-team:tests-review)
 │   │   └── init/                        set a repository up (/tdd-team:init)
 │   └── templates/
@@ -672,6 +674,7 @@ tests/guard.test.sh            # 690+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/guard-worktree.test.sh   # guard in a linked worktree, corrected commands, drop-file, stop after a repeated refusal
 tests/complexity.test.sh       # what counts as a decision per language, new against old functions, the limit, and the test audit
+tests/project-review.test.sh   # one block per area, the command it names, nothing changed, nothing unscanned passed as fine
 tests/tidy.test.sh             # small clean-ups: off by default, which files, how many lines, one commit of their own
 tests/settings.test.sh         # paths.json with paths.local.json: calculated values, gates the local file cannot lower
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill

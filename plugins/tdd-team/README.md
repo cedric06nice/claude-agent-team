@@ -34,6 +34,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `diff-coverage` | `gate`, verifier | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `complexity` | verifier, implementer, refactorer, `unit`, `tdd-init`, you | lists the functions over `complexity_max` that the branch added or changed, or with `--all` every one; needs python3 (read-only) | none | nothing |
 | `test-audit` | test-writer, test-reviewer, verifier, `tdd-init`, you | lists what in the tests is worth a look (UI tests, XCTest, duplicates, fixed waits, …) and, with `--times`, the slowest of a finished run; needs python3 (read-only) | none | nothing |
+| `project-review` | `/tdd-team:project-review`, you | runs the settings, complexity and test scans in one go and names the review command each needs (read-only) | none | nothing |
 | `code_scan.py` | `complexity`, `test-audit` | reads the Swift, Dart and TypeScript source for them | none | nothing |
 | `mutation-files` | `gate`, verifier, `unit` | lists the changed source files mutation testing covers, or with `--runs` the commands that cover them (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
@@ -104,10 +105,11 @@ A function may hold at most 8 decisions, counted as cyclomatic complexity: 1, pl
 
 ## Reviews of an existing project
 
-Commands you type in a plain `claude` session, for code written before the team arrived. `/tdd-team:init` offers the ones that would find something. Each starts with a scan that costs no model time, shows you what it found, and works in batches of at most 10 files, one pull request each, only after your yes.
+Commands you type in a plain `claude` session, for code written before the team arrived. `/tdd-team:init` offers the ones that would find something. The two reviews start with a scan that costs no model time, show you what they found, and work in batches of at most 10 files, one pull request each, only after your yes.
 
 | Command | What it does |
 |---|---|
+| `/tdd-team:project-review` | start here: runs every quick scan in about a second, changes nothing, and says which of the others to run first |
 | `/tdd-team:cyclomatic-complexity-review [folder]` | brings functions under `complexity_max`, worst first; pins down untested ones with tests before touching them |
 | `/tdd-team:tests-review [folder]` | replaces UI tests with unit tests where a unit test can do the job, moves XCTest to Swift Testing, merges duplicates, speeds up slow tests and mutation runs, fixes names and places; no test goes before another one holds its checks |
 | `/tdd-team:fix-build [scheme]` | builds, and fixes the errors until it passes |
