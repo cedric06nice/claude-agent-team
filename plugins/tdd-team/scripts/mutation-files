@@ -9,8 +9,8 @@
 #
 # The verifier hands these to commands.mutation, and `unit check` asks for a recorded run on each: one list for
 # both, or a unit could be held up by a file nobody was told to run. Files changed since the merge base with
-# origin's default branch (deleted ones left out) that match `src` and not `test` in .claude/paths.json and hold
-# code of the project's stack: resources and .d.ts declarations have nothing to mutate.
+# origin's default branch, committed or not (deleted ones left out), that match `src` and not `test` in
+# .claude/paths.json and hold code of the project's stack: resources and .d.ts declarations have nothing to mutate.
 # A name no command can take (device-run's rule for a source file) is named on stderr and left out.
 # Prints nothing when there is none. Exit 0 done, 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
@@ -53,7 +53,9 @@ list() {
     if [[ ! $f =~ $code ]] || [[ $f =~ [.]d[.][cm]?ts$ ]] || ! matches "$f" src || matches "$f" test; then continue; fi
     if [[ $f =~ $name_re ]] && [[ $f != -* ]]; then printf '%s\n' "$f"
     else echo "mutation-files: left out, a command cannot take its name: $f" >&2; fi
-  done < <(if [ ${#given[@]} -gt 0 ]; then printf '%s\0' "${given[@]}"; else git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD; fi)
+  done < <(if [ ${#given[@]} -gt 0 ]; then printf '%s\0' "${given[@]}"; else
+    # the files as they are now, committed or not: the gate runs before the commit
+    git diff -z --name-only --no-renames --diff-filter=d "$mb" && git ls-files -z -o --exclude-standard; fi)
 }
 for f in ${given[@]+"${given[@]}"}; do [ -f "$f" ] || die "no such file: $f"; done
 [ $runs = 1 ] || { list; exit 0; }
