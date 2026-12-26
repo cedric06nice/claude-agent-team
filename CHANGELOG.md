@@ -3,6 +3,17 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.10.0] - 2026-12-26
+
+### Added
+
+- **tdd-team:** Unknown is an answer, not a guess
+- **tdd-team:** Look up the code a plan names
+
+### Fixed
+
+- **tdd-team:** Mutation tests before the commit
+
 ## [3.9.1] - 2026-12-26
 
 ### Fixed
