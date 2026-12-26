@@ -3,6 +3,13 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.7.0] - 2026-12-26
+
+### Added
+
+- Add review commands for existing projects
+- Limit function complexity to 8, per project
+
 ## [3.6.0] - 2026-12-25
 
 ### Added
