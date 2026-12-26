@@ -12,6 +12,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-team:** Full paths in a plan on Mac bash
 - **tdd-team:** Mutation tests before the commit
 
 ## [3.9.1] - 2026-12-26
