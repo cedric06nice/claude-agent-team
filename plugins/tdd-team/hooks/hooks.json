@@ -29,7 +29,7 @@
         ]
       },
       {
-        "matcher": "SubagentHandback",
+        "matcher": "SubagentHandback|Agent|Task",
         "hooks": [
           {
             "type": "command",

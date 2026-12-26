@@ -89,7 +89,7 @@ The verifier starts one command, `scripts/gate`, and the script does the rest: t
 - **Sandbox.** On a Mac the simulator runs leave the sandbox as they did before. Another command does only when your own `sandbox.excludedCommands` names it, for exactly that command.
 - You can run it too: `"$TDD/scripts/gate" full`.
 
-**Reports are checked.** When an agent ends without `STATUS: done`, `blocked` or `failed`, a hook sends it back once to say which. The verifier's `done` also has to match the gate: with a failed, missing or running gate, or another coverage figure, it is sent back, and after two tries it is logged as failed.
+**Reports are checked.** When an agent ends without `STATUS: done`, `blocked` or `failed`, a hook sends it back once to say which. The verifier's `done` also has to match the gate: with a failed, missing or running gate, or another coverage figure, it is sent back, and after two tries it is logged as failed. Code a plan or a finding names is looked up too: see "Checked references" in the main README.
 
 ## Function complexity
 

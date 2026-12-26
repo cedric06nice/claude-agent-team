@@ -142,6 +142,9 @@ files=$(cd "$wt" && "$shell" "$T/mutation-files" 2>"$tmp/err"); is 0 $? 'the cha
 is "src/a.ts src/c.ts" "$(tr '\n' ' ' <<<"$files" | sed 's/ $//')" 'code only: no test, no data, no declarations'
 is "\"$T/device-run\" mutation src/a.ts src/c.ts" "$(cd "$wt" && "$shell" "$T/mutation-files" --runs 2>/dev/null | sed "s/'//g")" '--runs: one command for them all'
 has '[id]/page.tsx' "$(cat "$tmp/err")" 'one whose name no command can take is named, not asked for'
+echo n >"$wt/src/new.ts"; echo c >>"$wt/src/c.ts"; echo l >"$wt/src/a.log"; echo '*.log' >>"$main/.git/info/exclude"; mv "$wt/src/a.ts" "$tmp/a.ts"
+is "src/c.ts src/new.ts" "$(cd "$wt" && "$shell" "$T/mutation-files" 2>/dev/null | paste -sd ' ' -)" 'before the commit: the files as they are, new ones too, not one that is gone'
+mv "$tmp/a.ts" "$wt/src/a.ts"; rm "$wt/src/new.ts" "$wt/src/a.log"; git -C "$wt" checkout -q -- src/c.ts
 rest; out=$(ready); is 1 $? "no mutation run: not ready: $out"; has "$F was not run" "$out" 'says so'; has 'src/a.ts, src/c.ts' "$out" 'and on which files'
 hasnt 'lint' "$out" 'and nothing else is missing'
 prove mutation ran '{"files": ["src/a.ts"]}'; out=$(ready); is 1 $? 'a run on some of them'; has "$F was not run on src/c.ts" "$out" 'names the others'

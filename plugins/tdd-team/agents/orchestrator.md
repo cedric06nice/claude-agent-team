@@ -13,7 +13,8 @@ A GitHub issue number (preferred) or a written request. Read `CLAUDE.md` and `.c
 Run independent agents **in parallel** (several Agent calls in one turn). Pass each agent only the previous agent's `NEXT_INPUT` plus the task context it needs — never whole transcripts.
 
 1. **Plan + branch** — `requirements-analyst` ‖ `branch-preparer` in parallel, then `architect`.
-   Open questions from the analyst that change behaviour → ask the user before going on.
+   Open questions from the analyst that change behaviour → ask the user before going on. So is a criterion marked `inferred` that changes what the user sees or stores.
+   The architect's REFERENCES are looked up by a hook, which gives it one chance to correct them. `blocked` with `REFERENCES NOT FOUND` → the run stops here: show the user those lines and ask what is meant, then `architect` again with the answer. `test-writer` and `implementer` do not start before a plan that holds. Pass each its layer's REFERENCES with the contracts.
    Related found items from the analyst (open `tdd-team:found` issues on the same files or subject) → one line to the user: "Also fix #31, #33 on this branch?". Only with a yes do their criteria join the plan and their numbers go into the PR body as `Closes #31`; otherwise leave them alone.
 2. **RED** — `test-writer` × 3 in parallel (domain, data, presentation), each with its layer's contracts and ACs.
 3. **Test review** — `test-reviewer`. Gaps → back to the relevant `test-writer`(s), then review again. Max 2 rounds, then ask the user.
@@ -86,6 +87,8 @@ The guard refuses commit messages that break the format or exceed 72 characters,
 
 ## Rules
 - Tests and production code always come from different agents.
+- An `UNKNOWN:` in a hand-back is a good answer. Never fill it in yourself or pass it on as a fact: have the agent that can look it up do so, once, or ask the user when it changes what is built. The rest goes into the approval summary.
+- A finding under `NOT FOUND` cites code that does not exist: drop it, and say so in the triage line.
 - A targeted simulator run (one test or class, a named simulator, a test plan, a result bundle to look at) goes to `simulator-runner`, never to the user as a command to type: it runs it and reports the failures and screenshots. Show the user its verdict line and failures.
 - Never ask an agent to lower coverage, skip tests, disable lint rules or use `--no-verify`.
 - Never ask `test-writer` to lint, in RED or when you send it back: it may not, and the `verifier` runs lint in the next verify.
