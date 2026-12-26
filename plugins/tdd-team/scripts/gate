@@ -19,10 +19,11 @@
 #
 # <git common dir>/tdd-team/ (a sandboxed session in a linked worktree can write there, not in its own git dir):
 #   evidence/<commit>.json   {schema, commit, checks: {<gate>: {result, command, at, …}}}: which gates passed on which
-#                            commit, for `unit check` and for the next run: on the same clean commit a gate that passed
-#                            is not run again. result is passed, failed or empty (it looked at no file); mutation is
+#                            commit, for `unit check`. result is passed, failed or empty (it looked at no file); mutation is
 #                            {result: ran or failed, files: [covered], reason, runs: […]}. It counts only when the
 #                            commit was the same, and clean, before and after.
+#   evidence/trees/<tree>.json  the same by content, committed or not (work_tree), for the next run: on the same files a
+#                            check that passed is not run again, so the run after the commit only does what is left.
 #   gates/<branch>/          result.json and result.md of the last run, full.md, targeted.md, … of the last one per mode, a
 #                            log per check, "beat" while it runs
 #   gate-log.jsonl           one line per check with its seconds, for tdd-report
@@ -170,10 +171,11 @@ mkdir -p "$dir" || die "cannot write $dir"
 lock_try "$dir/lock" || { echo "gate: one is running on $branch already, at $(cat "$dir/at" 2>/dev/null): \"$here/gate\" wait"; exit 4; }
 head=$(git rev-parse HEAD); start=$(date +%s) child="" summary="" failed="" blocked=""
 clean=true; [ -z "$(git status --porcelain)" ] || clean=false
+git ls-files -z --others --exclude-standard >"$dir/untracked"; tree=$(work_tree "$root") || tree=""
 name=$mode; [ $with_final = 0 ] || name="full + final"
 state() {   # state STATE
-  jq -n --arg m "$name" --arg s "$1" --arg c "$head" --argjson k "$clean" --argjson a "$start" --argjson z "$(date +%s)" --arg v "${coverage:-}" --arg w "$failed$blocked" \
-    '{schema: 1, mode: $m, state: $s, commit: $c, clean: $k, started: $a, ended: (if $s == "running" then null else $z end), coverage: $v, why: $w}' >"$dir/result.tmp" && mv "$dir/result.tmp" "$dir/result.json"
+  jq -n --arg m "$name" --arg s "$1" --arg c "$head" --arg f "$tree" --argjson k "$clean" --argjson a "$start" --argjson z "$(date +%s)" --arg v "${coverage:-}" --arg w "$failed$blocked" \
+    '{schema: 1, mode: $m, state: $s, commit: $c, tree: $f, clean: $k, started: $a, ended: (if $s == "running" then null else $z end), coverage: $v, why: $w}' >"$dir/result.tmp" && mv "$dir/result.tmp" "$dir/result.json"
 }
 ended=0
 quit() {
@@ -203,13 +205,31 @@ if [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; then
   done < <("$BASH" "$here/gate" plan "${again[@]}" 2>/dev/null)
 fi
 
-ev="$common/tdd-team/evidence/$head.json"
-was() { [ "$clean" = true ] && jq -e --arg k "$1" --arg c "$2" '.checks[$k] | select(.result == "passed" and .command == $c)' "$ev" 2>/dev/null; }   # was GATE COMMAND : it passed on this commit
-record() {   # record GATE RESULT COMMAND [JSON] [UNTRACKED] : only what was, and stayed, exactly this commit
-  [ "$clean" = true ] && [ "$(git rev-parse HEAD)" = "$head" ] && [ -z "$(git status --porcelain --untracked-files="${5:-normal}")" ] || return 0
+ev="$common/tdd-team/evidence/$head.json" tv="$common/tdd-team/evidence/trees/$tree.json"
+if [ -n "$tree" ]; then
+  mkdir -p "${tv%/*}" 2>/dev/null; find "${tv%/*}" -name '*.json' -mtime +14 -exec rm -f {} + 2>/dev/null
+  # what passed on these files before they were committed is proof for the commit
+  if [ "$clean" = true ] && [ -s "$tv" ] && lock_take "${ev%/*}/.lock" 10; then
+    jq -n --arg c "$head" --slurpfile t "$tv" --slurpfile e <(cat "$ev" 2>/dev/null) \
+      '{schema: 1, commit: $c, checks: ($t[0].checks + (($e[0].checks // {}) | with_entries(select(.value.result != "failed" and .value.result != "empty"))))}' >"$ev.tmp" 2>/dev/null \
+      && mv "$ev.tmp" "$ev"
+    lock_drop "${ev%/*}/.lock"
+  fi
+elif [ "$clean" = true ]; then tv=$ev
+else tv=/dev/null; fi
+was() { jq -e --arg k "$1" --arg c "$2" '.checks[$k] | select(.result == "passed" and .command == $c)' "$tv" 2>/dev/null; }   # was GATE COMMAND : it passed on these files
+record() {   # record GATE RESULT COMMAND [JSON] [UNTRACKED] : only what was, and stayed, exactly these files
+  local f
+  [ "$(git rev-parse HEAD)" = "$head" ] || return 0
+  if [ -z "$tree" ]; then [ "$clean" = true ] && [ -z "$(git status --porcelain --untracked-files="${5:-normal}")" ] || return 0
+  elif [ "${5:-}" = no ]; then [ "$(work_tree "$root" "$dir/untracked")" = "$tree" ] || return 0
+  else [ "$(work_tree "$root")" = "$tree" ] || return 0; fi
   mkdir -p "${ev%/*}" && lock_take "${ev%/*}/.lock" 10 || return 0
-  [ -s "$ev" ] || jq -n --arg c "$head" '{schema: 1, commit: $c, checks: {}}' >"$ev"
-  jq --arg g "$1" --arg r "$2" --arg c "$3" --arg t "$(now)" --argjson x "${4:-"{}"}" '.checks[$g] = {result: $r, command: $c, at: $t} + $x' "$ev" >"$ev.tmp" && mv "$ev.tmp" "$ev"
+  for f in "$tv" "$ev"; do
+    [ "$f" = "$tv" ] || { [ "$clean" = true ] && [ "$ev" != "$tv" ]; } || continue
+    [ -s "$f" ] || jq -n --arg c "$head" '{schema: 1, commit: $c, checks: {}}' >"$f"
+    jq --arg g "$1" --arg r "$2" --arg c "$3" --arg t "$(now)" --argjson x "${4:-"{}"}" '.checks[$g] = {result: $r, command: $c, at: $t} + $x' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  done
   lock_drop "${ev%/*}/.lock"
 }
 timed() {   # timed GATE RESULT SECONDS
@@ -277,6 +297,19 @@ covered() {   # covered GATE : the COVERAGE line, held against coverage_min
   elif [ -n "$min" ] && below "$coverage" "$min"; then say "COVERAGE: $coverage, below coverage_min $min${targets:+ ($targets)}"; fail "coverage"
   else say "COVERAGE: $coverage${targets:+ ($targets)}"; fi
 }
+sum_of() { [ ! -f "$1" ] || cksum <"$1"; }
+usable() {   # usable KEY PROOF : diff coverage still to come needs the very report that run left
+  local r
+  [ "$1" = "$full_test" ] && [ "$mode" = full ] || return 0
+  ! was diff_coverage "$(diff_command)" >/dev/null || return 0
+  r=$(jq -r '.report // ""' <<<"$2")
+  [ -z "$r" ] || { [ -e "$r" ] && [ "$(sum_of "$r")" = "$(jq -r '.sum // ""' <<<"$2")" ]; }
+}
+diff_command() {   # what the changed lines are depends on where the branch left the default one
+  local b
+  b=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || b=origin/main
+  printf 'diff-coverage %s from %s' "$([ -n "$(cfg '.coverage_file // empty')" ] && echo --lcov || echo --xcresult)" "$(git merge-base "$b" HEAD 2>/dev/null)"
+}
 check() {   # check KEY : run one check, say how it went, keep the proof
   local k=$1 gate=$1 cmd log had b="" res=passed what
   cmd=$(command_of "$k")
@@ -287,8 +320,8 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   fi
   case "$k" in suite:*) gate="test_suites:${k#suite:}" ;; esac
   log="$dir/$(tr -c 'a-z0-9_-' '-' <<<"$k" | sed 's/-*$//').log"
-  if had=$(was "$gate" "$cmd"); then
-    say "$what: passed on this commit already$(jq -r '.note // ""' <<<"$had")"
+  if had=$(was "$gate" "$cmd") && usable "$k" "$had"; then
+    say "$what: passed on these files already$(jq -r '.note // ""' <<<"$had")"
     if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then coverage=$(jq -r '.figure // ""' <<<"$had") targets=$(jq -r '.targets // ""' <<<"$had") report=$(jq -r '.report // ""' <<<"$had"); covered; fi
     return 0
   fi
@@ -310,8 +343,8 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   esac
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
   timed "$gate" $res $took
-  case "$k" in targeted*) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
-    '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r} else {} end)')" ;; esac
+  case "$k" in targeted*) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
+    '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r, sum: $m} else {} end)')" ;; esac
 }
 complexity() {
   local out t=$SECONDS c
@@ -326,7 +359,7 @@ diff_coverage() {
   if [ -n "$(cfg '.coverage_file // empty')" ]; then args=(--lcov "$(cfg .coverage_file)")
   elif [ "$stack" = swift ] && [ -n "$report" ]; then args=(--xcresult "$report")
   elif [ "$stack" = swift ]; then say "DIFF_COVERAGE: not run (the test run left no result bundle)"; [ -z "$min" ] || block "diff coverage"; return; else return; fi
-  cmd="diff-coverage ${args[0]}"
+  cmd=$(diff_command)
   if out=$(was diff_coverage "$cmd"); then say "DIFF_COVERAGE: $(jq -r '.figure // "passed"' <<<"$out")"; return; fi
   echo "diff coverage" >"$dir/at"
   local t=$SECONDS
@@ -362,7 +395,7 @@ score() {   # score LOG FILES-JSON : {killed, valid, survivors}, or nothing when
 mutation() {
   local l n=0 log files one had='[]' got='[]' missed="" unread="" why total t0 min pct
   if [ -z "$(runs)" ]; then say "MUTATION: skipped (no $([ ${#given[@]} -eq 0 ] && echo "changed source files" || echo "source file among those"))"; return; fi
-  [ "$clean" != true ] || had=$(jq -c '.checks.mutation.runs // []' "$ev" 2>/dev/null); [ -n "$had" ] || had='[]'
+  had=$(jq -c '.checks.mutation.runs // []' "$tv" 2>/dev/null); [ -n "$had" ] || had='[]'
   while IFS= read -r l; do
     [ -n "$l" ] || continue
     n=$((n + 1)) log="$dir/mutation-$n.log"
@@ -378,14 +411,14 @@ mutation() {
       [ -n "$one" ] || unread="$unread $log"
       one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" '{files: $f} + ($o // {unread: true})')
       got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); timed mutation passed $took
-      l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$ev" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
+      l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
         | {files: (($m.files // []) + $f | unique), runs: (($m.runs // []) + [$o])}')
       record mutation ran "$(command_of "mutation:$n")" "$l" no
     else   # the tool's own words: its first line about an error, else its last one
       why=$(plain "$log" | grep -vE '^([[:space:]]*|device-run: .*|.*Muter has encountered an error.*)$' >"$dir/said"; grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" "$dir/said" || tail -n 1 "$dir/said")
       [ -n "$why" ] || why=$(plain "$log" | tail -1)
       missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:200}"; timed mutation blocked $took
-      l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$ev" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
+      l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
       record mutation failed "$(command_of "mutation:$n")" "$l" no
     fi
   done < <(runs)

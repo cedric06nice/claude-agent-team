@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# root-lib.sh — sourced by the hooks, preflight and device-run: which checkout a tool call works in, and what a check
-# or a mutation run looked at.
+# root-lib.sh — sourced by the hooks, gate, preflight and device-run: which checkout a tool call works in, which files
+# it holds, and what a check or a mutation run looked at.
 #
 # The app starts a session's hooks with CLAUDE_PROJECT_DIR set to the main checkout even when the session works
 # in a linked worktree; the payload's cwd is the worktree. work_root PROJECT_DIR CWD prints:
@@ -29,6 +29,25 @@ work_root() {
     fi
   fi
   printf '%s\n' "$project"
+}
+# What the files of a checkout are, committed or not: the tree a commit of everything would have. Two runs on the same
+# tree looked at the same files, so a check that passed before the commit has passed on the commit too.
+# work_tree ROOT [LIST] : its hash; LIST names the untracked files that count (NUL between them), else all do. Nothing
+# is printed when it cannot be told: no commit yet, a submodule (its own changes would not show), a listed file is gone.
+# It works on a copy of the index, and what it writes goes away with it.
+work_tree() {
+  local t objects
+  [ ! -e "$1/.gitmodules" ] || return 1
+  objects="$(git_common "$1")/objects"
+  t=$(mktemp -d "${TMPDIR:-/tmp}/tdd-tree.XXXXXX") || return 1
+  (
+    cd "$1" && git rev-parse -q --verify HEAD >/dev/null && mkdir "$t/objects" || exit 1
+    cp "$(git rev-parse --git-path index)" "$t/index" 2>/dev/null
+    export GIT_INDEX_FILE="$t/index" GIT_OBJECT_DIRECTORY="$t/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
+    if [ $# -lt 2 ]; then git add -A
+    else git add -u && { [ ! -s "$2" ] || git add --pathspec-from-file="$2" --pathspec-file-nul; }; fi && git write-tree
+  ) 2>/dev/null
+  rm -rf "${t:?}"
 }
 # A formatter or linter that found no file to look at still exits 0. Worktrees sit in .claude/worktrees, which many
 # projects exclude, so there such a check would pass on anything. checked_nothing OUTPUT : it says it looked at none.

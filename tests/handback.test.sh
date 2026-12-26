@@ -63,6 +63,14 @@ out=$(stops "$(report 'done' 'DIFF_COVERAGE: 91.00%')"); has 'says nothing' "$ou
 new verifier; gate passed '91.00%'; out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); is '' "$out" 'the same figure'
 new verifier; gate failed ''; for _ in 1 2; do delivers "$(report 'done')" >/dev/null; done; out=$(delivers "$(report 'done')"); is '' "$out" 'delivered the third time'; stops 'Bye.' >/dev/null; is failed "$(logged)" 'counts as failed here too'
 
+# asked to go on, it starts again: the gate it ran before still speaks for the same files
+later() { jq -c --arg i "$ID" 'if .agent_id == $i and .event == "start" then .t -= 200 else . end' "$runs/events.jsonl" >"$tmp/e" && mv "$tmp/e" "$runs/events.jsonl"; log SubagentStart '{}'; }
+tree() { git -C "$proj" add -A; git -C "$proj" write-tree; }
+new verifier; later; gate passed '91.00%' -100; jq --arg t "$(tree)" '.tree = $t' "$g/result.json" >"$tmp/r" && mv "$tmp/r" "$g/result.json"
+out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); is '' "$out" 'the same files: its gate counts'; is 'done' "$(logged)" 'done, not failed'
+echo x >"$proj/f"; log SubagentStart '{}'; out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); has 'no gate has run' "$out" 'changed since: it does not'
+new verifier; rm "$proj/f"; out=$(stops "$(report 'done' 'COVERAGE: 91.00%')"); has 'no gate has run' "$out" 'nor does the gate of an agent before it'
+
 out=$(echo 'not json' | "$shell" "$T/handback.sh" 2>&1); is '0 ' "$? $out" 'garbage: quiet'
 echo "handback tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
