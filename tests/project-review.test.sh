@@ -31,8 +31,8 @@ out=$(r); is 1 $? 'not set up'; has 'run: /tdd-team:init' "$out" 'init first'; h
 r x >/dev/null; is 2 $? 'usage'
 
 "$shell" "$T/tdd-init" >/dev/null 2>&1
-mkdir -p src test
-echo 'export function add(a: number, b: number) { return a + b }' >src/add.ts
+mkdir -p src/core test
+echo 'export function add(a: number, b: number) { return a + b }' >src/core/add.ts
 echo "test('adds two numbers', () => { expect(add(1, 2)).toBe(3) })" >test/add.test.ts
 git add -A; git commit -qm code; before=$(git status --porcelain; git rev-parse HEAD)
 "$shell" "$T/tdd-init" --check-facts >"$tmp/facts" 2>&1
@@ -40,13 +40,14 @@ out=$(r); is 0 $? "a project in order: $out $(cat "$tmp/facts")"
 has 'ok    setup' "$out" 'setup'; has 'ok    functions: 1 functions, limit 8' "$out" 'functions'; has 'ok    tests: 1 in 1 files' "$out" 'tests'
 hasnt 'run:' "$out" 'nothing to run'
 
-{ echo 'export function knot(a) {'; for i in 1 2 3 4 5 6 7 8; do echo "if (a > $i) go()"; done; echo '}'; } >src/knot.ts
+{ echo 'export function knot(a) {'; for i in 1 2 3 4 5 6 7 8; do echo "if (a > $i) go()"; done; echo '}'; } >src/core/knot.ts
 echo "test.skip('subtracts two numbers', () => { expect(sub(3, 2)).toBe(1) })" >test/sub.test.ts
 out=$(r); is 3 $? 'something to do'
-has '  - src/knot.ts:1 knot 9' "$out" 'the worst functions'; has 'run: /tdd-team:cyclomatic-complexity-review' "$out" 'and their command'
+has '  - src/core/knot.ts:1 knot 9' "$out" 'the worst functions'; has 'run: /tdd-team:cyclomatic-complexity-review' "$out" 'and their command'
 has '  - 1 tests switched off' "$out" 'the audit in words'; has 'run: /tdd-team:tests-review' "$out" 'and its command'
-has 'REVIEW: 2 to work on' "$out" 'the count'
-rm src/knot.ts test/sub.test.ts
+has 'REVIEW: 4 to work on' "$out" 'the count'
+has 'run: /tdd-team:mutation-review' "$out" 'mutation'; has 'run: /tdd-team:dead-code-review' "$out" 'dead code'; has 'ok    architecture' "$out" 'layers'
+rm src/core/knot.ts test/sub.test.ts
 
 jq '.commands.lint = "{tool:no-such-tool-here} ."' .claude/paths.json >"$tmp/x"; cp .claude/paths.json "$tmp/keep"; cp "$tmp/x" .claude/paths.json
 out=$(r); is 3 $? 'a setting that does not resolve'; has 'no-such-tool-here' "$out" 'is named'; has 'fix: correct .claude/paths.json' "$out" 'with its fix'

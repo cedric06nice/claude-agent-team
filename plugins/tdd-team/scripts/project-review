@@ -21,9 +21,24 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "project-review: not
 cd "$root" || exit 1
 todo=0 blind=0
 ok() { printf 'ok    %s\n' "$1"; }
-work() { todo=$((todo + 1)); printf 'TODO  %s\n' "$1"; }
+work() { todo=$((todo + 1)); printf 'TODO  %s\n' "${1%:}"; }
 cannot() { blind=$((blind + 1)); printf '??    %s\n' "$1"; }
 details() { sed -n '/./s/^/  - /p' | head -n "${1:-10}"; }
+words() {   # "UI 19, SAME 8" in words, one per line
+  tr ',' '\n' | awk '{
+    w["UI"] = "files of UI tests"; w["XCTEST"] = "files with XCTest cases"; w["SAME"] = "groups of identical tests"
+    w["ALIKE"] = "groups of tests that differ only in values"; w["NOCHECK"] = "tests that may check nothing"
+    w["SKIPPED"] = "tests switched off"; w["WAIT"] = "tests with a fixed wait"; w["FREE"] = "tests that cannot be run alone"
+    w["NAME"] = "tests with an empty name"; w["UNREAD"] = "files that could not be read"
+    w["NEVER"] = "files no recorded mutation run has covered"; w["LAYER"] = "uses of a layer from where it may not be known"
+    w["FEATURE"] = "uses of the inside of another feature"; w["MODULE"] = "imports a layer may not have"
+    w["NOLAYERS"] = "layout to describe: no file is in a known layer"; w["MODE"] = "places that set a Swift version below 6"
+    w["UNCHECKED"] = "types marked @unchecked"; w["UNSAFE"] = "variables marked nonisolated(unsafe)"
+    w["PRECONCURRENCY"] = "uses of @preconcurrency"; w["SHARED"] = "variables every task can change"; w["QUEUE"] = "dispatch queues, groups or semaphores"
+    w["DETACHED"] = "detached tasks"; w["FOREACH"] = "loops that do not wait for their async work"; w["DEAD"] = "functions or types nothing refers to"
+    w["TESTONLY"] = "functions or types only tests refer to"; w["MAYBE"] = "more that a framework may call"
+    if (NF > 1) { n = $2; k = $1; rest = ""; for (i = 3; i <= NF; i++) rest = rest " " $i; print n " " (k in w ? w[k] : k) (rest == "" ? "" : " (" substr(rest, 2) ")") } }'
+}
 tool() { "$BASH" "$here/$1" "${@:2}" 2>&1; }
 done_() {
   echo "REVIEW: $todo to work on$([ $blind = 0 ] || echo ", $blind not scanned")"
@@ -35,7 +50,7 @@ done_() {
 if [ ! -f .claude/paths.json ]; then
   work "setup: this repository has no .claude/paths.json"
   echo "  run: /tdd-team:init"
-  cannot "functions, tests: the scans need its folders"
+  cannot "everything else: the scans need its folders"
   done_
 fi
 
@@ -72,12 +87,23 @@ elif [ "${sum%% *}" = 0 ]; then work "tests: none found under \"test\" in .claud
 elif [ "$found" = "nothing found" ]; then ok "tests: $sum"
 else
   work "tests: $sum"
-  tr ',' '\n' <<<"$found" | awk '{
-    w["UI"] = "files of UI tests"; w["XCTEST"] = "files with XCTest cases"; w["SAME"] = "groups of identical tests"
-    w["ALIKE"] = "groups of tests that differ only in values"; w["NOCHECK"] = "tests that may check nothing"
-    w["SKIPPED"] = "tests switched off"; w["WAIT"] = "tests with a fixed wait"; w["FREE"] = "tests that cannot be run alone"
-    w["NAME"] = "tests with an empty name"; w["UNREAD"] = "files that could not be read"
-    print $2 " " ($1 in w ? w[$1] : $1) }' | details 10
+  words <<<"$found" | details 10
   echo "  run: /tdd-team:tests-review"
 fi
+
+# --- the rest: one scan each, the same shape -------------------------------------------------------------------
+for area in mutation architecture concurrency dead-code; do
+  out=$(tool code-audit "$area")
+  found=$(sed -n 's/^AUDIT: //p' <<<"$out")
+  case "$found" in
+    "") cannot "$area: $(head -n 1 <<<"$out")"; continue ;;
+    "nothing found"*) ok "$area: nothing found${found#nothing found}"; continue ;;
+    "no mutation tool"*) work "$area: $found"; echo "  run: /tdd-team:init"; continue ;;
+  esac
+  # a name only a framework may call is no reason to run a review
+  if [[ $found =~ ^MAYBE\ [0-9]+$ ]]; then ok "$area: nothing certain (${found#MAYBE } that a framework may call)"; continue; fi
+  work "$area:"
+  { words | details 10; } <<<"${found%%;*}"
+  echo "  run: /tdd-team:$area-review"
+done
 done_

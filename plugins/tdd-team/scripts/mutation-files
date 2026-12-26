@@ -5,6 +5,7 @@
 #   mutation-files --runs   the commands that cover them all, one per line: a package in "mutation_packages" is
 #                           mutated by its own tests, and files in "mutation_mac" by the app's tests on the Mac, so
 #                           neither shares a run with others
+#   mutation-files --runs FILE...   the same commands for these files instead, changed or not (mutation-review)
 #
 # The verifier hands these to commands.mutation, and `unit check` asks for a recorded run on each: one list for
 # both, or a unit could be held up by a file nobody was told to run. Files changed since the merge base with
@@ -16,8 +17,9 @@ set -uo pipefail
 export LC_ALL=C
 
 die() { echo "mutation-files: $*" >&2; exit 1; }
-runs=0; [ "$*" != --runs ] || { runs=1; shift; }
-[ $# -eq 0 ] || { echo "usage: mutation-files [--runs]" >&2; exit 2; }
+runs=0; [ "${1:-}" != --runs ] || { runs=1; shift; }
+given=("$@")
+[ $# -eq 0 ] || { [ $runs = 1 ] && [[ $1 != -* ]]; } || { echo "usage: mutation-files [--runs [FILE...]]" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "needs jq"
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
@@ -51,8 +53,9 @@ list() {
     if [[ ! $f =~ $code ]] || [[ $f =~ [.]d[.][cm]?ts$ ]] || ! matches "$f" src || matches "$f" test; then continue; fi
     if [[ $f =~ $name_re ]] && [[ $f != -* ]]; then printf '%s\n' "$f"
     else echo "mutation-files: left out, a command cannot take its name: $f" >&2; fi
-  done < <(git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD)
+  done < <(if [ ${#given[@]} -gt 0 ]; then printf '%s\0' "${given[@]}"; else git diff -z --name-only --no-renames --diff-filter=d "$mb" HEAD; fi)
 }
+for f in ${given[@]+"${given[@]}"}; do [ -f "$f" ] || die "no such file: $f"; done
 [ $runs = 1 ] || { list; exit 0; }
 # without a "devices" list the app's own files go to muter directly (see guard.sh), joined by commas
 direct=$(jq -r 'if .stack == "swift" and (.devices | type) != "array" then .commands.mutation // "" else "" end' <<<"$cfg_json")

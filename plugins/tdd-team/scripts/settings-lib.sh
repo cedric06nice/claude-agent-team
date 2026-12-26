@@ -62,6 +62,10 @@ SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
     (if has("complexity_max") and ((.complexity_max | type) != "number" or .complexity_max < 1 or .complexity_max != (.complexity_max | floor)) then "complexity_max must be a whole number, 1 or more" else empty end),
+    (if has("layers") and ((.layers | type) != "object" or ([.layers | objects | (keys) as $names | .[]
+        | select(type != "object" or (.paths | type) != "array" or (.paths | map(type != "string") | any) or ((.may_use // []) | type) != "array"
+            or ((.without // []) | type) != "array" or (((.may_use // []) - $names) != []))] != []))
+      then "layers must map each layer to {\"paths\": [globs], \"may_use\": [other layers], \"without\": [modules]}" else empty end),
     (if has("mutation_packages") and ((.mutation_packages | type) != "array" or ([.mutation_packages[]
         | select(type != "string" or (test("^[A-Za-z0-9_][A-Za-z0-9_./ +@-]*$") | not) or test("(^|/)[.]{0,2}(/|$)"))] != []))
       then "mutation_packages must be a list of package folders inside the project (\"Packages/Core\")" else empty end),

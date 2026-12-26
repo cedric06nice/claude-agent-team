@@ -126,6 +126,12 @@ out=$(gate mutation); is 3 $? 'a low score'; has 'MUTATION: 25.00%, below mutati
 fresh; echo 'mutate: command not found: "node"' >"$OUT/mutate"; out=$(gate full); is 6 $? 'mutation testing that cannot run'
 has 'MUTATION: not run (src/a.ts: mutate: command not found: "node")' "$out" 'with its reason'; is failed "$(ev .checks.mutation.result)" 'recorded'; has 'command not found' "$(ev .checks.mutation.reason)" 'with it'; is '[]' "$(ev '.checks.mutation.files | tojson')" 'covering nothing'
 fresh; echo 1 >"$OUT/linter.rc"; : >"$LOG"; out=$(gate full); has 'MUTATION: not run yet' "$out" 'waits for the rest'; hasnt mutate "$(cat "$LOG")" 'really'; echo 0 >"$OUT/linter.rc"; echo 0 >"$OUT/mutate.rc"
+# files named one by one, changed or not (mutation-review)
+echo 'export const old = 1' >src/old.ts; git add -A; git commit -qm old; git update-ref refs/remotes/origin/main HEAD; : >"$LOG"
+out=$(gate mutation); has 'MUTATION: skipped (no changed' "$out" 'nothing changed'
+echo 'all fine' >"$OUT/mutate"; gate mutation src/old.ts >/dev/null; has 'src/old.ts' "$(cat "$LOG")" 'a file that did not change'; is '["src/old.ts"]' "$(ev '.checks.mutation.files | tojson')" 'and is recorded'
+out=$(gate mutation README.md); has 'no source file among those' "$out" 'nothing it can mutate'
+git update-ref refs/remotes/origin/main "$(git rev-list --max-parents=0 HEAD)"
 fresh; echo 'all fine' >"$OUT/mutate"; out=$(gate mutation); is 0 $? 'a score nobody can read'; has 'MUTATION: unknown (no score' "$out" 'is said'
 # muter: a file name, a line, an operator; build errors count for nothing; two runs are added up, not averaged
 settings '.stack = "swift" | .src = ["src/*", "Pk/*"] | del(.coverage_file) | .commands.mutation = "muter run --files-to-mutate" | .mutation_packages = ["Pk"]'
@@ -178,6 +184,12 @@ is 'gate step lint|gate step test' "$(gate plan full | paste -sd '|' -)" 'a pref
 settings '.stack = "swift" | del(.coverage_file) | .devices = ["iPhone 17"] | .commands = {test: "xcodebuild test {destinations}", lint: "linter --strict", mutation: "muter run --files-to-mutate"}'
 echo s >src/B.swift; git add -A; git commit -qm b
 is "gate step lint|device-run --timeout 120 test|device-run --timeout 120 mutation src/A.swift src/B.swift|" "$(gate plan full | grep -v Pk | paste -sd '|' -)|" 'with a pool of simulators'
+is 'device-run --timeout 120 mutation src/B.swift' "$(gate plan mutation src/B.swift)" 'one named file'
+cp .claude/paths.json "$tmp/pool.json"; jq 'del(.devices)' "$tmp/pool.json" >.claude/paths.json; cp "$HOME/.claude/settings.json" "$tmp/s.json"
+echo '{"sandbox": {"excludedCommands": ["muter run *"]}}' >"$HOME/.claude/settings.json"
+is 'gate step mutation:1 src/B.swift' "$(gate plan mutation src/B.swift)" 'one named file, muter on its own'
+: >"$LOG"; (TDD_OUTSIDE_RUN=1 "$shell" "$T/gate" step mutation:1 src/B.swift >/dev/null 2>&1); is 'muter run --files-to-mutate src/B.swift' "$(cat "$LOG")" 'and the step runs on that file'
+cp "$tmp/pool.json" .claude/paths.json; cp "$tmp/s.json" "$HOME/.claude/settings.json"
 guard() {   # guard ROLE COMMAND : outside, as hooks run
   jq -cn --arg a "$1" --arg c "$2" --arg d "$app" --arg s "s$RANDOM$RANDOM" '{agent_type: $a, agent_id: "x", session_id: $s, tool_use_id: "t", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' \
     | CLAUDE_PROJECT_DIR="$app" "$shell" "$T/guard.sh" 2>&1

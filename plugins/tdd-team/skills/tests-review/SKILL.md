@@ -25,7 +25,7 @@ One table: finding, count, what you would do, worth it or not. The audit names p
 Settings to change (`paths.json`, `muter.conf.yml`) come as exact lines, apart. Wait for my yes to the first batch and to each setting. The tree must be clean first.
 
 ## 3. Work the batch
-1. `tdd-team:branch-preparer`: branch `test/review-<area>` from the default branch. Then `tdd-team:verifier`: `commands.test` with coverage. Note the coverage and the number of tests; anything red → stop and tell me.
+1. `tdd-team:branch-preparer`: branch `test/review-<area>` from the default branch. Then `tdd-team:verifier`, mode `full`. Note the coverage and the number of tests; anything red → stop and tell me.
 2. `tdd-team:test-writer`, brief starting with `TESTS REVIEW`: the findings of its files, and by name each test to replace, merge, convert or delete. At most 3 at once, never two on one file. The new test comes first and passes; only then the old one goes.
 3. `tdd-team:test-reviewer`, brief starting with `TESTS REVIEW`: does every check of a removed test live on? A gap goes back, at most 2 rounds, then ask me.
 4. `tdd-team:verifier`, targeted.

@@ -14,7 +14,7 @@ One script runs every check, reads the figures and keeps the proof: `"${CLAUDE_P
 | full | `"${CLAUDE_PLUGIN_ROOT}/scripts/gate" full` | all tests with coverage, extra suites, lint, format check, complexity, diff coverage, then mutation testing |
 | full + final | `"${CLAUDE_PLUGIN_ROOT}/scripts/gate" full --final` | the same, then the final suites (UI tests) |
 | final | `"${CLAUDE_PLUGIN_ROOT}/scripts/gate" final` | only the final suites, once, on a clean commit |
-| mutation | `"${CLAUDE_PLUGIN_ROOT}/scripts/gate" mutation` | only mutation testing on the changed source files |
+| mutation | `"${CLAUDE_PLUGIN_ROOT}/scripts/gate" mutation` | only mutation testing on the changed source files, or on the files the orchestrator names: put them after it, one word each |
 
 Never start a test, lint, coverage or mutation command yourself: a run outside the gate proves nothing.
 
