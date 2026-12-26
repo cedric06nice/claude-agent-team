@@ -25,7 +25,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `tdd-review` | review-reader, review-replier | reads a PR review and posts replies through `gh` | GitHub API | its own temp files |
 | `tdd-release` | version-manager (`--dry-run`), CI | computes the next version; outside `--dry-run` writes the version files | none | version files (CI only) |
 | `tdd-changelog` | version-manager | rewrites `CHANGELOG.md` from git history | none | `CHANGELOG.md` |
-| `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/report.md` |
+| `tdd-report` | run-log.sh, you | builds the run report | none | `<git dir>/tdd-team/`, `<git common dir>/tdd-team/costs/` |
 | `settings` | you, every agent with Bash | prints the project's settings with their final values on this computer, and lists the ones it cannot resolve (read-only) | none | nothing |
 | `drop-file` | test-writer, implementer, refactorer | deletes one file the agent replaced, only when git can bring it back or an agent created it here | none | deletes that file |
 | `tidy` | refactorer; verifier and committer (`check`) | only with `"boy_scout": true`: lists the files a small clean-up may change, checks its limits, puts the files back when it is dropped | git remote (`start`: is the branch pushed?) | `<git dir>/tdd-team/tidy.json`; `drop` restores the listed files and keeps what it undid in `tidy-dropped.patch` beside it |

@@ -43,7 +43,7 @@ hookrun() {   # hookrun CWD PAYLOAD [ARGS...] → exit code; stdout/stderr in $t
 }
 start() {   # start AGENT_TYPE AGENT_ID [SESSION] [CWD]
   hookrun "${4:-$proj}" "$(jq -cn --arg t "$1" --arg i "$2" --arg s "${3:-$SID}" --arg d "${4:-$proj}" \
-    '{session_id:$s,cwd:$d,hook_event_name:"SubagentStart",agent_id:$i,agent_type:$t}')"
+    '{session_id:$s,transcript_path:"/sessions/main.jsonl",cwd:$d,hook_event_name:"SubagentStart",agent_id:$i,agent_type:$t}')"
 }
 stop() {   # stop AGENT_TYPE AGENT_ID LAST_MESSAGE TRANSCRIPT [SESSION]
   hookrun "$proj" "$(jq -cn --arg t "$1" --arg i "$2" --arg m "$3" --arg p "$4" --arg s "${5:-$SID}" --arg d "$proj" \
@@ -83,6 +83,7 @@ expect_eq 'start: session' "$SID" "$(last .session)"
 expect_eq 'start: branch' feat/7-thing "$(last .branch)"
 expect_eq 'start: feature branch is not base' false "$(last .base)"
 expect_eq 'start: head sha' "$head" "$(last .head)"
+expect_eq 'start: the transcript of the session that leads' /sessions/main.jsonl "$(last .main)"
 expect_eq 'start: schema version' 1 "$(last .v)"
 expect_eq 'start: epoch seconds' number "$(last '.t | type')"
 expect_eq 'start: ISO time' true "$(last '.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")')"

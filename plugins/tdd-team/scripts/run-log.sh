@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # tdd-team run log — SubagentStart / SubagentStop hook, also called by guard.sh for each refusal.
 # Appends one JSON line per event to <git dir>/tdd-team/runs/<session>/events.jsonl, keeps each
-# agent's hand-back block beside it (the checkpoint a resumed run reads), and rewrites
-# <git dir>/tdd-team/report.md and resume.md after every stop.
+# agent's hand-back block beside it (the checkpoint a resumed run reads), and has tdd-report rewrite
+# <git dir>/tdd-team/report.md, resume.md and the branch's cost after every stop.
 #   run-log.sh                      hook mode: event read from the hook payload on stdin
 #   run-log.sh refusal ROLE REASON RULE PROGRAM [slip]  guard mode: stdin is the PreToolUse payload the guard refused
 # A logger must never change what happens: on SubagentStop, exit 2 or JSON on stdout would keep
@@ -31,6 +31,7 @@ esac
 # only the team's own agents: the guard already filters, the hooks see every subagent
 [ "$kind" = refusal ] || [[ $agent == tdd-team:?* ]] || exit 0
 
+here=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/root-lib.sh
 . "${BASH_SOURCE[0]%/*}/root-lib.sh"
 root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$(field cwd)")
@@ -53,9 +54,9 @@ mkdir -p "$dir" 2>/dev/null || exit 0
 
 line=$(jq -cn --arg session "$session" --arg event "$kind" --arg role "$role" --arg id "$agent_id" \
   --arg branch "$branch" --argjson base "$base" --arg head "$head" --argjson t "$(date +%s)" \
-  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg main "$([ "$kind" = refusal ] || field transcript_path)" \
   '{v: 1, ts: $ts, t: $t, session: $session, event: $event, role: $role, agent_id: $id,
-    branch: $branch, base: $base, head: $head}')
+    branch: $branch, base: $base, head: $head} + (if $main == "" then {} else {main: $main} end)')
 
 case "$kind" in
   refusal)
@@ -86,16 +87,9 @@ case "$kind" in
 esac
 printf '%s\n' "$line" 2>/dev/null >>"$dir/events.jsonl" || exit 0
 
-# after each stop: the run report (shown at approval) and the resume summary (read by a resumed run)
+# after each stop: the run report (shown at approval), the resume summary (read by a resumed run) and what the
+# branch took so far
 if [ "$kind" = stop ] && [ -n "$branch" ]; then
-  report="$(cd "$(dirname "$0")" && pwd -P)/tdd-report"
-  for name in report resume; do
-    out="$gitdir/tdd-team/$name.md"
-    flag=""; [ "$name" = resume ] && flag=--resume
-    # shellcheck disable=SC2086  # flag is one word or none
-    "$BASH" "$report" --branch "$branch" $flag --out "$out.$$" 2>/dev/null \
-      && mv -f "$out.$$" "$out" 2>/dev/null
-    rm -f "$out.$$" 2>/dev/null
-  done
+  (cd "$root" && "$BASH" "$here/tdd-report" --branch "$branch" --save) 2>/dev/null
 fi
 exit 0
