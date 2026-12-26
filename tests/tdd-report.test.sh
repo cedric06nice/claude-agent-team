@@ -284,6 +284,14 @@ rep; if grep -qF 'agents $3.00)' "$tmp/out"; then ok; else ko "kept totals: read
 msg r1 some-new-model 1000000 0 0 0 | at 1250 >>"$tx/sess-m.main.jsonl"
 rep; if grep -qF 'Not counted: the cost of a model with no known price.' "$tmp/out"; then ok; else ko "unknown price: said ($(tail -3 "$tmp/out"))"; fi
 
+# how long the gate's checks took, on this branch only
+printf '%s\n' '{"t":1,"branch":"feat/13-cost","gate":"coverage","result":"passed","seconds":100}' '{"t":2,"branch":"feat/13-cost","gate":"coverage","result":"failed","seconds":30}' \
+  '{"t":3,"branch":"feat/13-cost","gate":"test_suites:e2e","result":"passed","seconds":5}' '{"t":4,"branch":"feat/x","gate":"lint","result":"passed","seconds":5}' 'junk' >"$proj/.git/tdd-team/gate-log.jsonl"
+rep; expect_same 'time per gate' '| Gate | Runs | Not passed | Time |
+|---|---|---|---|
+| coverage | 2 | 1 | 2m 10s |
+| suite e2e | 1 | 0 | 5s |' "$(sed -n '/^## Time per gate/,$p' "$tmp/out" | sed '1,2d')"
+
 # a run that never left the default branch has a report too
 git -C "$proj" switch -q main
 rep; if grep -qF '# Run report: main' "$tmp/out" && ! grep -qF 'No events' "$tmp/out"; then ko 'on main: a run that went on to a branch is not its own'; else ok; fi

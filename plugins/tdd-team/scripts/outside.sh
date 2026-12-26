@@ -5,10 +5,12 @@
 # path. Hooks run outside, so the guard starts the script itself and the call the agent then makes only follows it:
 #   outside_start COMMON ROOT SCRIPT ARGS…   the guard, once every rule has passed
 #   outside_join SCRIPT ARGS…                first thing in the script itself: follow that run, when there is one
+#   outside_keep COMMON ROOT SCRIPT ARGS…     gate, which makes several such calls: this one waits as long as gate runs
 #   outside.sh run DIR ID ROOT SCRIPT ARGS…  the run, detached from the hook
 #
 # What may run is fixed: device-run, which on a Swift project runs only xcodebuild test, xcodebuild build and muter
-# run as paths.json has them, and devices, which makes, lists and deletes the campaign's own simulators. The words come
+# run as paths.json has them, devices, which makes, lists and deletes the campaign's own simulators, and gate step, which
+# runs one command of paths.json that the person's own settings already let out (sandbox.excludedCommands). The words come
 # from the guard, never from a file a sandboxed command could write. Nothing runs until the allowed call itself does,
 # each allowed call is one run, and a call that is stopped takes its run with it.
 # DIR is <git common dir>/tdd-team/outside/<checksum of the checkout and the words>. Only macOS has simulators.
@@ -30,6 +32,11 @@ outside_start() {
   # id and claim are made by the shell, which lets one caller through: some systems' mkdir can succeed for two at once
   mkdir "$dir" 2>/dev/null && (set -C; echo "$id" >"$dir/id") 2>/dev/null || return 0
   (nohup "$BASH" "$here/outside.sh" run "$dir" "$id" "$root" "$@" >/dev/null 2>&1 </dev/null &)
+}
+outside_keep() {
+  local dir common=$1 root=$2; shift 2
+  dir=$(outside_dir "$common" "$root" "$@")
+  [ ! -d "$dir" ] || [ -e "$dir/claim" ] || echo $$ >"$dir/keeper"
 }
 outside_join() {
   local common root dir off=0 size code
@@ -54,16 +61,17 @@ outside_join() {
 set -u
 [ $# -ge 5 ] && [ "$1" = run ] || exit 2
 dir=$2 id=$3 root=$4 script=$5; shift 5
-case "$script" in device-run|devices) ;; *) exit 2 ;; esac
+case "$script ${1:-}" in "device-run "*|"devices "*|"gate step") ;; *) exit 2 ;; esac
 here=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
 . "$here/lock-lib.sh"
 # the same words may be allowed again while this run is ending: the folder is then the next run's
 mine() { [ "$(cat "$dir/id" 2>/dev/null)" = "$id" ]; }
 drop() { ! mine || rm -rf "${dir:?}"; }
-until [ -s "$dir/claim" ]; do   # refused by the person, or never made: gone after an hour
+until [ -s "$dir/claim" ]; do   # refused by the person, or never made: gone after an hour, or with the gate that kept it
   mine || exit 0
-  [ "$SECONDS" -lt 3600 ] || { drop; exit 0; }
+  if [ -s "$dir/keeper" ]; then ! pid_gone "$(cat "$dir/keeper")" || { drop; exit 0; }
+  elif [ "$SECONDS" -ge 3600 ]; then drop; exit 0; fi
   sleep 0.3
 done
 mine || exit 0

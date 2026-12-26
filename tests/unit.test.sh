@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for a campaign unit's reporting: scripts/unit (status, questions, answers), the evidence the hooks record
+# Tests for a campaign unit's reporting: scripts/unit (status, questions, answers), the evidence the gate records
 # for a commit, the strict check behind `campaign ready`, and what the guard lets a unit's session do.
 # Usage: tests/unit.test.sh [bash-binary]
 # shellcheck disable=SC2015,SC2016,SC2181  # ok||ko checks, literal $ in commands, exit codes read after $( )
@@ -90,8 +90,7 @@ out=$(u answer c1 u1 q2 --words sure --source "app session 8f2c"); is 0 $? "a se
 for i in 3 4 5; do u answer c1 u1 q$i --words sure --source "$L" >/dev/null; done
 is running "$(st state)" 'running again once every question has an answer'
 
-# --- evidence: written by the hooks around the verifier's own commands ------------------------------------------
-NONE='{}'
+# --- evidence: written by the gate, checked here ------------------------------------------------------------------
 SESSION=""
 pre() {   # pre ROLE COMMAND [CWD] : the guard's answer
   local n=$RANDOM$RANDOM   # a new session each time: no refusal carries over
@@ -99,94 +98,60 @@ pre() {   # pre ROLE COMMAND [CWD] : the guard's answer
     '{session_id: $s, tool_use_id: $i, tool_name: "Bash", tool_input: {command: $c}, cwd: $d, transcript_path: $t} + (if $a == "" then {} else {agent_id: ("a" + $i), agent_type: ("tdd-team:" + $a)} end)' >"$tmp/p"
   (cd "${3:-$wt}" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/guard.sh" <"$tmp/p" 2>&1)
 }
-post() {   # post EVENT [RESPONSE-JSON]
-  jq -c --arg e "$1" --argjson r "${2:-$NONE}" '. + {hook_event_name: $e, tool_response: $r}' "$tmp/p" \
-    | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/evidence.sh" 2>&1)
-}
-gate() { local o; o=$(pre verifier "$1") || ko "the guard refused $1: $o"; post "${2:-PostToolUse}" "${3:-$NONE}"; }
 ready() { c ready c1 u1 --head "$(git -C "$wt" rev-parse HEAD)" --found 0; }
-D="\"$T/diff-coverage\" --lcov coverage/lcov.info"
+hasnt() { case "$2" in *"$1"*) ko "$3: has '$1'" ;; *) ok ;; esac; }
+moved() { ev="$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json"; mkdir -p "${ev%/*}"; [ -s "$ev" ] || jq -n --arg c "$(git -C "$wt" rev-parse HEAD)" '{schema: 1, commit: $c, checks: {}}' >"$ev"; }
+prove() {   # prove GATE RESULT [JSON] : as the gate writes it
+  moved; jq --arg g "$1" --arg r "$2" --argjson x "${3:-null}" '.checks[$g] = {result: $r} + ($x // {})' "$ev" >"$tmp/ev" && cp "$tmp/ev" "$ev"
+}
+rest() { local g; for g in coverage lint test_suites:e2e diff_coverage; do prove $g passed; done; }
 
 out=$(ready); is 1 $? 'no commit yet: not ready'; has 'no commits' "$out" 'says so'
 is blocked "$(st state)" 'and the unit is blocked, with the reason'
 mkdir -p "$wt/src"; echo 1 >"$wt/src/a.ts"; git -C "$wt" add -A; git -C "$wt" commit -qm a
-head=$(git -C "$wt" rev-parse HEAD); ev="$main/.git/tdd-team/evidence/$head.json"
+head=$(git -C "$wt" rev-parse HEAD)
 out=$(ready); is 1 $? 'never verified: not ready'
 for k in coverage lint 'suite e2e' 'diff coverage'; do has "$k" "$out" "lists what is missing: $k"; done
 out=$(c ready c1 u1 --head 1234567890123456789012345678901234567890 --found 0); is 1 $? "a made-up commit: $out"
-gate 'bun test --coverage'; is passed "$(jq -r .checks.coverage.result "$ev")" 'a pass is recorded for the commit'
-gate 'bun test test/a.test.ts'; is null "$(jq -r .checks.test "$ev")" 'part of a gate is not the gate'
-# a check that looked at no file proves nothing, whatever its exit code
-for x in '0 files formatted, 1 file skipped.' 'SwiftFormat completed in 0s.\n0/0 files require formatting.' 'Checked 0 files in 2ms. No fixes applied.' 'Done linting! Found 0 violations, 0 serious in 0 files.' 'Formatted no files in 0.01 seconds.'; do
-  gate 'biome check' PostToolUse "$(jq -n --arg x "$(printf '%b' "$x")" '{stdout: "", stderr: $x}')"; is empty "$(jq -r .checks.lint.result "$ev")" "no file checked: $x"
-done
-out=$(ready); is 1 $? 'not ready on an empty check'; has 'lint checked no files' "$out" 'says so'
-for x in '0/13 files require formatting, 3 files skipped.' 'Checked 10 files in 2ms.' 'Found 0 violations, 0 serious in 13 files.' 'Formatted 10 files (0 changed)'; do
-  gate 'biome check' PostToolUse "$(jq -n --arg x "$x" '{stdout: $x}')"; is passed "$(jq -r .checks.lint.result "$ev")" "files checked: $x"
-done
-gate 'biome check'; gate 'bun run e2e' PostToolUseFailure; gate "$D"
-out=$(ready); is 1 $? 'a failed suite'; has 'suite e2e' "$out" 'names it'
-hasnt() { case "$2" in *"$1"*) ko "$3: has '$1'" ;; *) ok ;; esac; }
-hasnt 'lint' "$out" 'and nothing that passed'
-echo 2 >"$wt/src/b.ts"; gate 'bun run e2e'; out=$(ready); is 1 $? 'verified with uncommitted files: does not count'
-has 'not committed' "$out" 'and the tree must be clean'; rm "$wt/src/b.ts"
-pre verifier 'bun run e2e' >/dev/null; git -C "$wt" commit -q --allow-empty -m b; post PostToolUse
-is null "$(jq -r '.checks["test_suites:e2e"].result' "$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json" 2>/dev/null || echo null)" 'a commit made during the run: does not count'
-git -C "$wt" reset -q --hard "$head"
-# a run that moved to the background counts when it has ended, by its own exit code
-gate 'bun run e2e' PostToolUse '{"backgroundTaskId": "bg7"}'; is failed "$(jq -r '.checks["test_suites:e2e"].result' "$ev")" 'still running: the old result stands'
-SESSION=sbg; o="$tmp/claude-501/-p/sbg/tasks/bg7.output"; mkdir -p "${o%/*}" "$wt/coverage"
-printf 'x\n[exited with code 0]\n' >"$wt/coverage/bg7.output"; gate "\"$T/wait-result\" coverage/bg7.output 9"; is failed "$(jq -r '.checks["test_suites:e2e"].result' "$ev")" 'a file inside the project proves nothing'
-echo 'ok' >"$o"; gate "\"$T/wait-result\" $o 9"; is failed "$(jq -r '.checks["test_suites:e2e"].result' "$ev")" 'no exit line: not a pass'
-printf 'ok\n\n[exited with code 0]\n' >"$o"; gate "\"$T/wait-result\" $o 9"; is passed "$(jq -r '.checks["test_suites:e2e"].result' "$ev")" 'ended with 0: a pass'; SESSION=''
+rest; prove lint empty; out=$(ready); is 1 $? 'not ready on an empty check'; has 'lint checked no files' "$out" 'says so'
+prove lint passed; prove test_suites:e2e failed; out=$(ready); is 1 $? 'a failed suite'; has 'suite e2e failed' "$out" 'names it'; hasnt 'lint' "$out" 'and nothing that passed'
+prove test_suites:e2e passed; echo 2 >"$wt/src/b.ts"; out=$(ready); is 1 $? 'uncommitted files'; has 'not committed' "$out" 'the tree must be clean'; rm "$wt/src/b.ts"
 out=$(ready); is 0 $? "everything passed on this commit: $out"
 is ready "$(st state)" 'ready'; is "$head" "$(st commit)" 'for this commit'
 is approval "$(jq -r '.[0].state' "$main/.git/tdd-team/campaigns/c1/units.json")" 'and waits for approval'
 [ -f "$d/evidence/$head.json" ] && ok || ko 'the evidence is kept with the unit'
 # a function over the limit is measured by the check itself: no run has to be recorded for it
-jq '.src = ["src/*"]' "$wt/.claude/paths.json" >"$tmp/p"; cp "$wt/.claude/paths.json" "$tmp/before"; cp "$tmp/p" "$wt/.claude/paths.json"
+jq '.src = ["src/*"]' "$wt/.claude/paths.json" >"$tmp/p"; cp "$tmp/p" "$wt/.claude/paths.json"
 { echo 'function knot(a) {'; for i in 1 2 3 4 5 6 7 8; do echo "if (a > $i) go()"; done; echo '}'; } >"$wt/src/knot.ts"
 git -C "$wt" add -A; git -C "$wt" commit -qm knot; out=$(ready); is 1 $? 'a function over the limit: not ready'
 has 'function complexity: OVER src/knot.ts:1 knot 9' "$out" 'names it'; git -C "$wt" reset -q --hard "$head"
 c set c1 u1 running >/dev/null; echo 3 >"$wt/src/c.ts"; git -C "$wt" add -A; git -C "$wt" commit -qm c
 out=$(ready); is 1 $? "evidence for another commit: $out"
-pre implementer 'bun test --coverage' >/dev/null; post PostToolUse
-[ ! -e "$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json" ] && ok || ko 'only the verifier makes evidence'
+# the gate itself, with the project's tools as stubs: what it records is what the check asks for
+mkdir "$tmp/bin"; printf '#!/bin/sh\nmkdir -p coverage; printf "SF:src/c.ts\\nDA:1,1\\nend_of_record\\n" >coverage/lcov.info\n' >"$tmp/bin/bun"; printf '#!/bin/sh\n' >"$tmp/bin/biome"; chmod +x "$tmp/bin/"*
+jq '.coverage_min = 80' "$wt/.claude/paths.json" >"$tmp/p"; cp "$tmp/p" "$wt/.claude/paths.json"; git -C "$wt" commit -qam min
+out=$(cd "$wt" && PATH="$tmp/bin:$PATH" "$shell" "$T/gate" full 2>&1); is 0 $? "gate full: $out"
+out=$(ready); is 0 $? "and the unit is ready: $out"; c set c1 u1 running >/dev/null
 
 # --- mutation testing: a run that covers every changed source file is asked for, its score never judged -----------
-M="\"$T/device-run\" mutation"; F="mutation testing"
+F="mutation testing"
 jq '.commands.mutation = "bunx stryker run --mutate" | .src = ["src/*"] | .test = ["test/*", "src/*.test.ts"]' "$wt/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$wt/.claude/paths.json"
 echo t >"$wt/src/a.test.ts"; echo '{}' >"$wt/src/strings.json"; echo d >"$wt/src/types.d.ts"; mkdir -p "$wt/src/[id]"; echo p >"$wt/src/[id]/page.tsx"
 git -C "$wt" add -A; git -C "$wt" commit -qm m
-moved() { ev="$main/.git/tdd-team/evidence/$(git -C "$wt" rev-parse HEAD).json"; }
-rest() { moved; gate 'bun test --coverage'; gate 'biome check'; gate 'bun run e2e'; gate "$D"; }   # every other gate
 files=$(cd "$wt" && "$shell" "$T/mutation-files" 2>"$tmp/err"); is 0 $? 'the changed source files'
 is "src/a.ts src/c.ts" "$(tr '\n' ' ' <<<"$files" | sed 's/ $//')" 'code only: no test, no data, no declarations'
 is "\"$T/device-run\" mutation src/a.ts src/c.ts" "$(cd "$wt" && "$shell" "$T/mutation-files" --runs 2>/dev/null | sed "s/'//g")" '--runs: one command for them all'
 has '[id]/page.tsx' "$(cat "$tmp/err")" 'one whose name no command can take is named, not asked for'
 rest; out=$(ready); is 1 $? "no mutation run: not ready: $out"; has "$F was not run" "$out" 'says so'; has 'src/a.ts, src/c.ts' "$out" 'and on which files'
 hasnt 'lint' "$out" 'and nothing else is missing'
-gate "$M src/a.ts"; out=$(ready); is 1 $? 'a run on some of them'; has "$F was not run on src/c.ts" "$out" 'names the others'
-gate "$M src/c.ts" PostToolUseFailure; out=$(ready); is 1 $? 'a run that failed'; has 'src/c.ts' "$out" 'on that file'
-pre verifier "$M src/c.ts" >/dev/null
-jq -c '. + {hook_event_name: "PostToolUseFailure", error: "Exit code 1\ndevice-run: bunx stryker run --mutate src/c.ts\n\u001b[31mbunx: command not found: \"stryker\"\u001b[0m\nmore"}' "$tmp/p" | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/evidence.sh")
-out=$(ready); is 1 $? 'the tool is missing'; has 'bunx: command not found: "stryker"' "$out" 'the reason is its own error'; hasnt "$(printf '\033')" "$out" 'in plain text'
+prove mutation ran '{"files": ["src/a.ts"]}'; out=$(ready); is 1 $? 'a run on some of them'; has "$F was not run on src/c.ts" "$out" 'names the others'
+prove mutation failed '{"files": ["src/a.ts"], "reason": "bunx: command not found: \"stryker\""}'
+out=$(ready); is 1 $? 'the tool is missing'; has 'bunx: command not found: "stryker"' "$out" 'the reason is its own error'
 has 'verify again' "$out" 'and the fix'; has 'paths.json' "$(st reason)" 'the unit is blocked with both ways out'
-o=$(pre verifier "$M src/c.ts"); mkdir -p "$wt/mutation-report"; echo r >"$wt/mutation-report/r"; post PostToolUse; rm -r "$wt/mutation-report"
-out=$(ready); is 0 $? "every file covered, in two runs, a report left behind: $out"
-is null "$(jq -r '.checks.mutation.reason' "$ev")" 'an earlier failure is forgotten'
+prove mutation ran '{"files": ["src/a.ts", "src/c.ts"]}'; out=$(ready); is 0 $? "every file covered: $out"
 c set c1 u1 running >/dev/null; git -C "$wt" commit -q --allow-empty -m n; rest; out=$(ready); is 1 $? "another commit, another run: $out"; has "$F" "$out" 'says which'
-echo 9 >"$wt/src/a.ts"; o=$(pre verifier "$M src/a.ts src/c.ts"); post PostToolUse; git -C "$wt" checkout -q -- src/a.ts
-out=$(ready); is 1 $? "a run on uncommitted code: does not count: $out"
-# muter called directly: files joined by commas, and code nothing can be changed in is a run too
 jq '.stack = "swift" | .src = ["src/*"] | .commands.mutation = "muter run --files-to-mutate"' "$wt/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$wt/.claude/paths.json"
-echo s >"$wt/src/A.swift"; echo s >"$wt/src/B.swift"; git -C "$wt" add -A; git -C "$wt" commit -qm s; rest
-muter() { pre verifier "muter run --files-to-mutate $1" >/dev/null; jq -c --arg e "$2" '. + {hook_event_name: "PostToolUseFailure", error: $e}' "$tmp/p" | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/evidence.sh"); }
-muter src/A.swift,src/B.swift "$(printf 'Exit code 255\nMuter has encountered an error\nMuter noticed that your test suite initially failed to compile or produced a test failure.')"
-is failed "$(jq -r .checks.mutation.result "$ev")" 'the tests did not pass before any change'; is null "$(jq -c '.checks.mutation.files | if . == [] then null else . end' "$ev")" 'nothing covered'
-muter src/A.swift,src/B.swift "$(printf "Exit code 255\nMuter has encountered an error\nMuter wasn't able to discover any code it could mutation test.")"
-is '["src/A.swift","src/B.swift"]' "$(jq -c .checks.mutation.files "$ev")" 'nothing in them to mutate: looked at all the same'
-gate "\"$T/diff-coverage\" --xcresult build/r.xcresult"; out=$(ready); hasnt "$F" "$out" 'so mutation testing is done'
+echo s >"$wt/src/A.swift"; echo s >"$wt/src/B.swift"; git -C "$wt" add -A; git -C "$wt" commit -qm s
 # mutation_packages: --runs gives each package, and the rest, a command of its own; plain mutation-files stays as it was
 cp "$wt/.claude/paths.json" "$tmp/keep.json"
 mkdir -p "$wt/src/Core" "$wt/src/Core Kit"; for f in Core/x Core/y 'Core Kit/z'; do echo s >"$wt/src/$f.swift"; done; git -C "$wt" add -A; git -C "$wt" commit -qm pk

@@ -27,6 +27,15 @@
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/git-commit-reminder.py\""
           }
         ]
+      },
+      {
+        "matcher": "SubagentHandback",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/handback.sh\""
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -36,26 +45,6 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/format-on-edit.sh\""
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/evidence.sh\""
-          }
-        ]
-      }
-    ],
-    "PostToolUseFailure": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/evidence.sh\""
           }
         ]
       }
@@ -88,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/run-log.sh\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/handback.sh\""
           }
         ]
       }

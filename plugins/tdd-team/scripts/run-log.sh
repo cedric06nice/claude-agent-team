@@ -3,7 +3,8 @@
 # Appends one JSON line per event to <git dir>/tdd-team/runs/<session>/events.jsonl, keeps each
 # agent's hand-back block beside it (the checkpoint a resumed run reads), and has tdd-report rewrite
 # <git dir>/tdd-team/report.md, resume.md and the branch's cost after every stop.
-#   run-log.sh                      hook mode: event read from the hook payload on stdin
+#   run-log.sh [hook STATUS]        hook mode: event read from the hook payload on stdin; STATUS is handback.sh's, which
+#                                   checks a report before it calls this, where the report itself does not hold
 #   run-log.sh refusal ROLE REASON RULE PROGRAM [slip]  guard mode: stdin is the PreToolUse payload the guard refused
 # A logger must never change what happens: on SubagentStop, exit 2 or JSON on stdout would keep
 # the agent running. So this always exits 0, prints nothing, and gives up silently on any error
@@ -34,6 +35,8 @@ esac
 here=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/root-lib.sh
 . "${BASH_SOURCE[0]%/*}/root-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/status-lib.sh
+. "$here/status-lib.sh"
 root=$(work_root "${CLAUDE_PROJECT_DIR:-}" "$(field cwd)")
 { [ -n "$root" ] && [ -d "$root" ]; } || exit 0
 gitdir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
@@ -69,21 +72,18 @@ case "$kind" in
        + (if $slip == "" then {} else {slip: true} end)' <<<"$line") ;;
   stop)
     transcript=$(field agent_transcript_path)
-    handback=$(field last_assistant_message)
-    # the payload may omit the reply: fall back to the transcript's hand-back tool call or last text
-    if [ -z "$handback" ] && [ -f "$transcript" ]; then
-      handback=$(jq -Rr 'fromjson? | select(.type == "assistant") | .message.content[]?
-        | if .type == "tool_use" and .name == "SubagentHandback" then .input.message
-          elif .type == "text" then .text else empty end | tostring | @json' "$transcript" 2>/dev/null | tail -1 | jq -r .)
-    fi
-    # STATUS: done|blocked|failed ends its line, maybe in bold or after a sentence ("… STATUS: done.");
-    # the last one wins, and the template line "done | blocked | failed" never counts
-    status=$(jq -rn --arg m "$handback" \
-      '[$m | splits("\n") | capture("(^|[^A-Za-z0-9_])[*_`]*STATUS[*_`]*:[*_`\\s]*(?<s>done|blocked|failed)[*_`]*[.!]?\\s*$"; "i").s]
-       | last // "unknown" | ascii_downcase')
+    # what the agent delivered through SubagentHandback is the report; its last message is then only a closing line
+    handback=$(cat "$dir/$agent_id.delivered" 2>/dev/null)
+    [ -n "$handback" ] || handback=$(last_words "$(field last_assistant_message)" "$transcript")
+    status=$(status_of "$handback")
+    [ "$status" != unknown ] || [ ! -e "$dir/$agent_id.stopped" ] || status=blocked   # the guard ended it
+    [ ! -s "$dir/$agent_id.verdict" ] || status=$(cat "$dir/$agent_id.verdict")
+    status=${2:-$status}
     line=$(jq -c --arg status "$status" --arg transcript "$transcript" \
       '. + {status: $status, transcript: $transcript}' <<<"$line")
-    [ -n "$handback" ] && [ -n "$agent_id" ] && printf '%s\n' "$handback" 2>/dev/null >"$dir/$agent_id.handback" ;;
+    [ -n "$handback" ] && [ -n "$agent_id" ] && printf '%s\n' "$handback" 2>/dev/null >"$dir/$agent_id.handback"
+    # kept for the next stop, it would speak for an agent that was asked to go on
+    [ ! -e "$dir/$agent_id.delivered" ] || mv "$dir/$agent_id.delivered" "$dir/$agent_id.handback" 2>/dev/null ;;
 esac
 printf '%s\n' "$line" 2>/dev/null >>"$dir/events.jsonl" || exit 0
 

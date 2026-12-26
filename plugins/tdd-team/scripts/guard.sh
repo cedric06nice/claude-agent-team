@@ -75,7 +75,7 @@ run_log="$run_dir/run-log.sh"
 # loop, and ends like a repeated refusal.
 NO_STOP="" SLIP_LIMIT=10
 deny() {
-  local rule="line ${BASH_LINENO[0]}" what program said why=""
+  local rule="line ${BASH_LINENO[0]}" what program said why="" log
   what=$(jq -r '.tool_input | .command // .file_path // .notebook_path // empty | tostring' <<<"$input")
   program=$tool; [ "$tool" != Bash ] || { program=${what#"${what%%[![:space:]]*}"}; program=${program%%[[:space:]]*}; }
   said="tdd-team guard ($role): $*"
@@ -83,6 +83,8 @@ deny() {
   elif refused_before "$rule" "$program" "$what"; then why="after a repeated refusal"; fi
   { "$BASH" "$run_log" refusal "$role" "$*" "$rule" "$program" ${NO_STOP:+slip} <<<"$input"; } >/dev/null 2>&1 || true
   if [ -n "$why" ]; then
+    # its hand-back is these words, not a report to correct (handback.sh)
+    log=$(refusals) && : 2>/dev/null >"${log%/*}/$(jq -r '.agent_id' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_').stopped"
     said="Stopped $why ($role).
 Refused: $what
 Rule: $*
@@ -372,7 +374,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit|gate) return 0 ;;
   esac
   return 1
 }
@@ -522,37 +524,6 @@ said_by_person() {
 word_after() { local i; for ((i = 1; i < ${#W[@]} - 1; i++)); do [ "${W[$i]}" != "$1" ] || { printf '%s' "${W[$((i + 1))]}"; return; }; done; }
 unit_here() {   # unit_here CAMPAIGN UNIT : that unit works on the branch checked out here
   [ -n "$(in_git branch --show-current)" ] && [ "$(jq -r --arg u "$2" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/$1/units.json" 2>/dev/null)" = "$(in_git branch --show-current)" ]
-}
-
-# gate_start : the verifier starts a gate as paths.json spells it, whole. evidence.sh records how it ends.
-gate_start() {
-  local k i=1 id key="" keys=() files=() mine=("${W[@]}") dir="$gitdir/tdd-team/gates"
-  id=$(jq -r '.tool_use_id // empty' <<<"$input" | tr -c 'A-Za-z0-9_\n-' '_')
-  [ -n "$id" ] && [ -n "$gitdir" ] || return 0
-  case "${W[0]}" in
-    diff-coverage) [ "${W[1]:-}" = --base ] || keys=(diff_coverage) ;;   # against another base it proves less
-    device-run)
-      [ "${W[1]:-}" != --timeout ] || i=3
-      key=${W[$i]:-}
-      case "$key" in test|coverage) keys=("$key") ;; suite:*) keys=("test_suites:${key#suite:}") ;; esac
-      [ ${#W[@]} -eq $((i + 1)) ] || keys=()
-      if [ "$key" = mutation ] && [ ${#W[@]} -gt $((i + 1)) ]; then keys=(mutation) files=("${W[@]:$((i + 1))}"); fi ;;
-    *)
-      while IFS= read -r k; do
-        [ -n "$k" ] && split "$(cfgcmd "$k")" && [ ${#W[@]} -gt 0 ] && [ "$(printf '%s\n' "${W[@]}")" = "$(printf '%s\n' "${mine[@]}")" ] && keys[${#keys[@]}]=$k
-        W=("${mine[@]}")
-      done < <(printf 'test\ncoverage\nlint\nformat_check\n'; suite_names | sed 's/^/test_suites:/')
-      # muter without device-run: its files are one word, joined with commas
-      if is_cmd mutation && split "$(cfgcmd mutation)" && [ ${#mine[@]} -eq $((${#W[@]} + 1)) ]; then
-        keys[${#keys[@]}]=mutation; IFS=, read -ra files <<<"${mine[${#mine[@]}-1]}"
-      fi
-      W=("${mine[@]}") ;;
-  esac
-  [ ${#keys[@]} -gt 0 ] || return 0
-  mkdir -p "$dir" && find "$dir" -name '*.json' -mtime +1 -delete
-  printf '%s\n' "${keys[@]}" | jq -R . | jq -s --arg c "$(in_git rev-parse HEAD)" --arg cmd "$c" \
-    --argjson clean "$([ -z "$(in_git status --porcelain)" ] && echo true || echo false)" '{commit: $c, clean: $clean, command: $cmd, gates: .} + (if $ARGS.positional == [] then {} else {files: $ARGS.positional} end)' \
-    --args ${files[@]+"${files[@]}"} >"$dir/$id.json"
 }
 
 # optional extra test suites: paths.json → commands.test_suites (and top-level test_suites, which wins on a
@@ -723,8 +694,6 @@ safe_ref() {   # a plain branch/ref name: no refspec syntax, no option, no reflo
   [[ $r == -* || $r == *:* || $r == +* || $r == *..* || $r == *@\{* || $r == *[[:space:]]* ]] && return 1
   return 0
 }
-
-[ "$role" != verifier ] || gate_start
 
 case "${W[0]} ${W[1]:-}" in
   "rm "*|"git rm"|"git clean"|"unlink "*)
@@ -1004,6 +973,16 @@ case "${W[0]}" in
       --xcresult) build_path "${W[$((k + 1))]}" 'build/?*.xcresult' || derived_bundle "${W[$((k + 1))]}" || deny "diff-coverage: the bundle must be build/<…>.xcresult: ${W[$((k + 1))]}"; allow ;;
       *) deny "diff-coverage: --lcov <file> or --xcresult <bundle>" ;;
     esac ;;
+  gate)   # every check of a verify in one call. What it starts comes from paths.json, never from the call
+    [ "$role" = verifier ] || deny "only the verifier runs the gate"
+    case "${W[*]:1}" in targeted|full|"full --final"|final|mutation|wait) ;; *) NO_STOP=1; deny "only 'gate targeted', 'gate full [--final]', 'gate final', 'gate mutation' or 'gate wait'" ;; esac
+    if [ "${W[1]}" != wait ] && { [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; }; then
+      while IFS= read -r l; do
+        if [ -z "$l" ] || ! split "$l"; then continue; fi
+        case "${W[0]}" in device-run) start_outside "${W[@]}" ;; gate) outside_start "$(git_common "$root")" "$root" "${W[@]}" ;; esac
+      done < <(cd "$root" && "$BASH" "$plugin_root/scripts/gate" plan "${W[@]:1}" 2>/dev/null)
+    fi
+    allow ;;
   complexity|test-audit)   # read-only: both only read the project's own files
     case "${W[0]}:$role" in
       complexity:verifier|complexity:implementer|complexity:refactorer|test-audit:verifier|test-audit:test-writer|test-audit:test-reviewer) ;;

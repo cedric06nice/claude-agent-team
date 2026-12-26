@@ -18,6 +18,7 @@
 # event after it, or of its last one. Tokens come from each agent's transcript, read now rather than at stop time because
 # transcripts are written asynchronously. Transcript and hook formats are not a stable contract:
 # anything missing is reported as unknown, never an error.
+# How long each check of the gate took comes from <git common dir>/tdd-team/gate-log.jsonl.
 # Cost is the tokens at the list price below: a yardstick to compare runs with, not a bill. The totals of an agent's
 # transcript are kept beside the log (usage/<agent>.json) with its size: one that did not grow is not read again.
 # Written for bash 3.2 (macOS /bin/bash).
@@ -182,7 +183,9 @@ build_resume() {
 }
 # --- the report ------------------------------------------------------------------------
 build_report() {
-  jq -r --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" "$NUM"'
+  local gates
+  gates=$(jq -Rnc --arg b "$branch" '[inputs | fromjson? | objects | select(.branch == $b and (.seconds | type) == "number")]' "$common/tdd-team/gate-log.jsonl" 2>/dev/null)
+  jq -r --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" --argjson gates "${gates:-[]}" "$NUM"'
   def pad: tostring | if length < 2 then "0" + . else . end;
   def dur: if . < 60 then "\(.)s"
     elif . < 3600 then "\(. / 60 | floor)m \(. % 60 | pad)s"
@@ -228,6 +231,11 @@ build_report() {
               (if $lead.n == 0 then "the main session, which has no transcript here" else empty end),
               (if $lead.unknown or any($runs[]; .use.unknown == true) then "the cost of a model with no known price" else empty end) ]
             | if length > 0 then ["", "Not counted: \(join("; "))."] else [] end )
+        + ( if ($gates | length) == 0 then []
+            else ["", "## Time per gate", "", "| Gate | Runs | Not passed | Time |", "|---|---|---|---|"]
+              + ($gates | group_by(.gate) | map({gate: .[0].gate, n: length, bad: (map(select(.result != "passed")) | length), s: (map(.seconds) | add)})
+                 | sort_by(-.s, .gate) | map("| \(.gate | sub("^test_suites:"; "suite ") | sub("_"; " ") | cell) | \(.n) | \(.bad) | \(.s | dur) |"))
+            end )
         + ( if ($refusals | length) == 0 then []
             else ["", "## Guard refusals", "", "| Role | Reason | Count |", "|---|---|---|"]
               + ($refusals | group_by([.role, .reason]) | map({role: .[0].role, reason: .[0].reason, n: length})
