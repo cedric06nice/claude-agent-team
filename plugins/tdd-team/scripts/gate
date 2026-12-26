@@ -269,6 +269,20 @@ count() {   # count LOG BUNDLE : " (N tests)", when the run says how many
 label() { case "$1" in lint) echo LINT ;; format_check) echo FORMAT ;; suite:*) echo "SUITE ${1#suite:}" ;; targeted-final:*) echo "FINAL_TESTS" ;; *) echo TESTS ;; esac; }
 below() { awk -v p="${1%\%}" -v m="$2" 'BEGIN { exit !(p + 0 < m + 0) }'; }
 
+# Xcode counts the lines of the tests themselves, and lists a package's code under its own name, inside a test target or
+# under both, not the same way each time. So the figure is of files: the project's sources, each once, wherever listed.
+sources() {   # sources < COVERED TAB LINES TAB PATH : those of source files that are no tests
+  local l f p src=() tests=() hit
+  while IFS= read -r p; do src[${#src[@]}]=${p//\*\*/*}; done < <(cfg '(.src // [])[] | strings')
+  while IFS= read -r p; do tests[${#tests[@]}]=${p//\*\*/*}; done < <(cfg '(.test // [])[] | strings')
+  # shellcheck disable=SC2053  # globs on purpose
+  while IFS= read -r l; do
+    f=${l##*$'\t'} hit=0
+    for p in ${src[@]+"${src[@]}"}; do if [[ $f == $p ]]; then hit=1; break; fi; done
+    for p in ${tests[@]+"${tests[@]}"}; do if [[ $f == $p ]]; then hit=0; break; fi; done
+    [ $hit = 0 ] || printf '%s\n' "$l"
+  done
+}
 coverage="" report=""   # the figure, and the report or bundle it comes from
 measure() {   # measure LOG BUNDLE : the coverage of the run that just ended
   local f each=""
@@ -281,9 +295,9 @@ measure() {   # measure LOG BUNDLE : the coverage of the run that just ended
     fi
   elif [ -n "$2" ]; then
     report=$2
-    each=$(xcrun xccov view --report --json "$2" 2>/dev/null | jq -r '[.targets[]? | select(.name | endswith(".xctest") | not) | select(.executableLines > 0)]
-      | def pct: . * 10000 | round | "\(. / 100 | floor).\(. % 100 | tostring | if length < 2 then "0" + . else . end)%";
-        if length == 0 then empty else "\((map(.coveredLines) | add) / (map(.executableLines) | add) | pct)\t\(map("\(.name) \(.coveredLines / .executableLines | pct)") | join(", "))" end' 2>/dev/null)
+    each=$(xcrun xccov view --report --json "$2" 2>/dev/null | jq -r --arg r "$root/" '[.targets[]?.files[]? | select((.executableLines // 0) > 0 and (.path | startswith($r)))]
+      | group_by(.path)[] | max_by(.coveredLines) | "\(.coveredLines)\t\(.executableLines)\t\(.path | ltrimstr($r))"' 2>/dev/null | sources \
+      | awk -F'\t' '{ c += $1; e += $2 } END { if (e > 0) printf "%.2f%%\t%d source files", c * 100 / e, NR }')
     coverage=${each%%$'\t'*} each=${each#*$'\t'}
   fi
   if [ -z "$coverage" ]; then   # the table a runner prints: its "% Lines" column, on the row for all files

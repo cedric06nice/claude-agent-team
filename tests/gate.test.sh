@@ -167,15 +167,23 @@ has 'MUTATION: 66.67%' "$out" 'the score over both'; has 'survived: src/A.swift:
 fresh; echo "Muter wasn't able to discover any code it could mutation test." >"$OUT/muter"; echo 255 >"$OUT/muter.rc"; out=$(gate mutation); is 0 $? 'nothing to change'; has 'MUTATION: n/a' "$out" 'is no failure'
 
 # --- Xcode: counts, failures and coverage come from the bundle -------------------------------------------------------------
-settings '.stack = "swift" | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
+settings '.stack = "swift" | .test += ["src/T/**"] | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
 echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"
 cat >"$OUT/xcrun.do" <<'S'
 case "$*" in
   *test-results*) printf '%s' '{"passedTests": 41, "failedTests": 1, "testFailures": [{"targetName": "ATests", "testIdentifierString": "CartTests/testAdd()", "failureText": "expected 2\ngot 3"}]}' ;;
-  *--json*) echo '{"targets": [{"name": "A.app", "coveredLines": 90, "executableLines": 100}, {"name": "Core.framework", "coveredLines": 10, "executableLines": 100}, {"name": "ATests.xctest", "coveredLines": 9, "executableLines": 9}]}' ;;
+  *--json*) sed "s|@|$PWD/|" <<'J' ;;
+{"targets": [
+  {"name": "A.app", "files": [{"path": "@src/a.ts", "coveredLines": 40, "executableLines": 50}]},
+  {"name": "Core", "files": [{"path": "@src/old.ts", "coveredLines": 8, "executableLines": 50}]},
+  {"name": "CoreTests", "files": [{"path": "@src/old.ts", "coveredLines": 10, "executableLines": 50},
+    {"path": "@src/T/x.swift", "coveredLines": 900, "executableLines": 900}, {"path": "@test/a.test.ts", "coveredLines": 900, "executableLines": 900},
+    {"path": "@build/checkouts/B.swift", "coveredLines": 900, "executableLines": 900}]},
+  {"name": "Other", "files": [{"path": "/elsewhere/src/c.swift", "coveredLines": 900, "executableLines": 900}]}]}
+J
 esac
 S
-out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (A.app 90.00%, Core.framework 10.00%)' "$out" 'coverage without the tests themselves'
+out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (2 source files)' "$out" 'coverage of the sources, each once, not of the tests'
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 
 # --- one at a time, waiting, a run that was stopped --------------------------------------------------------------------------
