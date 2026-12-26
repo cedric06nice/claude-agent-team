@@ -433,6 +433,9 @@ claude-agent-team/
 │   ├── skills/campaign, skills/unit     the campaign conductor, and one unit of it, each a session of its own
 │   ├── scripts/campaign                 the campaign record: units, order (wait or stack), states, approvals, clean-up
 │   ├── scripts/unit                     what a unit reports: status, questions, answers, the finished check
+│   ├── scripts/complexity               functions over the complexity limit, for a branch or the whole project
+│   ├── scripts/test-audit               what in the tests is worth a look, and the slowest ones of a run
+│   ├── scripts/code_scan.py             reads Swift, Dart and TypeScript source for those two
 │   ├── scripts/evidence.sh              hook: which gates passed on which commit
 │   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
 │   ├── scripts/worktree-copy            brings the ignored folders a project lists (worktree_copy) into a new worktree
@@ -447,6 +450,8 @@ claude-agent-team/
 │   ├── skills/
 │   │   ├── application-versioning/      commit, version, release-notes workflow
 │   │   ├── fix-build/                   manual build-fix loop (/tdd-team:fix-build)
+│   │   ├── cyclomatic-complexity-review/  existing functions under the limit (/tdd-team:cyclomatic-complexity-review)
+│   │   ├── tests-review/                existing tests put in order (/tdd-team:tests-review)
 │   │   └── init/                        set a repository up (/tdd-team:init)
 │   └── templates/
 │       ├── global/CLAUDE.md             → merge into ~/.claude/CLAUDE.md
@@ -482,7 +487,7 @@ claude-agent-team/
 | 2 | RED | test-writer × 3 (domain ‖ data ‖ presentation) |
 | 2b | Test review | test-reviewer (gaps → test-writer) |
 | 3 | GREEN | implementer × 3 (domain ‖ data ‖ presentation) |
-| 4 | Verify | verifier (tests, lint, coverage, then mutation testing on the changed files; survivors → test-writer when `mutation_min` is set) |
+| 4 | Verify | verifier (tests, lint, [function complexity](plugins/tdd-team/README.md#function-complexity), coverage, then mutation testing on the changed files; survivors → test-writer when `mutation_min` is set) |
 | 5 | Review | code-reviewer ‖ architecture-guard ‖ security-reviewer ‖ comment-cleaner |
 | 6 | Refactor + docs | refactorer → verifier → doc-writer |
 | 7 | Integrate | committer → (only with [`boy_scout`](#small-clean-ups-the-boy-scout-rule): refactorer → verifier → committer) → merge-guard → version-manager |
@@ -634,8 +639,8 @@ Two modes, set by `release` in `.claude/paths.json`:
 
 | Agent | May write | May run |
 |---|---|---|
-| test-writer | `test` globs | git read, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `test` files |
-| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/artifact add`, `scripts/drop-file` on `src` and `deps` files; refactorer also `scripts/tidy start / check / drop`, and while a clean-up is open it writes only the files that script listed |
+| test-writer | `test` globs | git read, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/test-audit`, `scripts/artifact add`, `scripts/drop-file` on `test` files |
+| implementer, refactorer | `src`, `deps` globs — never `test` | git read, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/complexity`, `scripts/artifact add`, `scripts/drop-file` on `src` and `deps` files; refactorer also `scripts/tidy start / check / drop`, and while a clean-up is open it writes only the files that script listed |
 | doc-writer | `docs` globs | — |
 | version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `scripts/tdd-changelog [--check]`, `scripts/tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
 | committer | — | git read, add, commit (format and ≤ 72 chars checked), `commit --amend -m` on an unpushed feature branch whose HEAD is not 🔖, restore --staged, test, test_suites, coverage, `scripts/tidy check`; while a clean-up is open, only its one `refactor: tidy …` commit within the limits |
@@ -646,7 +651,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 | campaign-planner | — | git read, `gh issue view/list`, `scripts/campaign check / status / doctor`, `scripts/tdd-issue list` |
 | a session working a unit (`/tdd-team:unit`) | — | git read, `scripts/unit`, `scripts/campaign ready / may-push / approve / set <id> <unit> published --pr <n>`; answers and approvals as above |
 | git-publisher | its PR body file (`.tdd-team/pr-body.md`, never committed) | git read, `git push origin <current-branch>`, or an approved unit's branch in a session leading a campaign (never the default branch), gh pr create/view/edit/list |
-| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites and `scripts/test-select` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/mutation-files`, `scripts/tidy check`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
+| everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites, `scripts/test-select` and `scripts/test-audit` for test-reviewer, and for the verifier test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/mutation-files`, `scripts/complexity`, `scripts/test-audit`, `scripts/tidy check`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |
 
 With a `devices` list in `paths.json` (see [Simulator pool](plugins/tdd-team/README.md#simulator-pool)), every agent above that may run tests runs them only through `scripts/device-run`, and `xcodebuild` run directly is refused for all but simulator-runner. Agents may read the pool with the devices script's `list`, `destinations`, `udid` and `doctor`; creating and deleting them stays with you, `device-run` and the campaign's clean-up.
 
@@ -664,6 +669,7 @@ The guard is a policy layer. The hard boundary is Claude Code's Bash sandbox (Se
 tests/guard.test.sh            # 690+ allow/deny cases across every role
 tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/guard-worktree.test.sh   # guard in a linked worktree, corrected commands, drop-file, stop after a repeated refusal
+tests/complexity.test.sh       # what counts as a decision per language, new against old functions, the limit, and the test audit
 tests/tidy.test.sh             # small clean-ups: off by default, which files, how many lines, one commit of their own
 tests/settings.test.sh         # paths.json with paths.local.json: calculated values, gates the local file cannot lower
 tests/tdd-changelog.test.sh    # changelog format, frozen sections, --check, --backfill

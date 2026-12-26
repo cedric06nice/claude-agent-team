@@ -55,6 +55,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/install-commands.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/test-select.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/diff-coverage.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/complexity.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/wait-result.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/artifact.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/devices.test.sh ${{ matrix.shell }}

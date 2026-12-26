@@ -143,6 +143,11 @@ out=$(ready); is 0 $? "everything passed on this commit: $out"
 is ready "$(st state)" 'ready'; is "$head" "$(st commit)" 'for this commit'
 is approval "$(jq -r '.[0].state' "$main/.git/tdd-team/campaigns/c1/units.json")" 'and waits for approval'
 [ -f "$d/evidence/$head.json" ] && ok || ko 'the evidence is kept with the unit'
+# a function over the limit is measured by the check itself: no run has to be recorded for it
+jq '.src = ["src/*"]' "$wt/.claude/paths.json" >"$tmp/p"; cp "$wt/.claude/paths.json" "$tmp/before"; cp "$tmp/p" "$wt/.claude/paths.json"
+{ echo 'function knot(a) {'; for i in 1 2 3 4 5 6 7 8; do echo "if (a > $i) go()"; done; echo '}'; } >"$wt/src/knot.ts"
+git -C "$wt" add -A; git -C "$wt" commit -qm knot; out=$(ready); is 1 $? 'a function over the limit: not ready'
+has 'function complexity: OVER src/knot.ts:1 knot 9' "$out" 'names it'; git -C "$wt" reset -q --hard "$head"
 c set c1 u1 running >/dev/null; echo 3 >"$wt/src/c.ts"; git -C "$wt" add -A; git -C "$wt" commit -qm c
 out=$(ready); is 1 $? "evidence for another commit: $out"
 pre implementer 'bun test --coverage' >/dev/null; post PostToolUse

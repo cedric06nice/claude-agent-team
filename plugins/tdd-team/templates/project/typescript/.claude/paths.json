@@ -9,6 +9,7 @@
   "changelog": "CHANGELOG.md",
   "coverage_min": 75,
   "coverage_changed_min": 80,
+  "complexity_max": 8,
   "coverage_file": "coverage/lcov.info",
   "commands": {
     "test": "bun test",

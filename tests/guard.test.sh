@@ -964,6 +964,15 @@ deny  verifier "$T/test-select --all"
 deny  committer "$T/test-select"
 deny  simulator-runner "$T/test-select"
 deny  verifier 'test-select'                                    # bare name
+for a in implementer refactorer verifier; do allow $a "$T/complexity"; allow $a "$T/complexity --all"; allow $a "$T/complexity --all src"; done
+deny  test-writer "$T/complexity"
+deny  verifier "$T/complexity src"
+deny  verifier "$T/complexity --all src test"
+deny  verifier "$T/complexity --all /etc"
+for a in test-writer test-reviewer verifier; do allow $a "$T/test-audit"; allow $a "$T/test-audit test"; allow $a "$T/test-audit --times build/r.xml"; done
+deny  implementer "$T/test-audit"
+deny  verifier "$T/test-audit --times"
+deny  verifier "$T/test-audit ../other"
 allow verifier "$T/mutation-files"
 deny  verifier "$T/mutation-files --base x"
 allow verifier "$T/mutation-files --runs"

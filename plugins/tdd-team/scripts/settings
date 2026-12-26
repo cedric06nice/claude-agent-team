@@ -23,8 +23,8 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work 
 # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
 . "$here/settings-lib.sh"
 settings_load "$root" || die "$cfg_err"
-final=$(jq --argjson s "$(settings_max_simulators)" --argjson p "$(settings_max_parallel)" \
-  '.campaign = ((.campaign // {}) + {max_simulators: $s, max_parallel: $p})' <<<"$cfg_json")
+final=$(jq --argjson s "$(settings_max_simulators)" --argjson p "$(settings_max_parallel)" --argjson c "$(settings_complexity_max)" \
+  '.complexity_max = $c | .campaign = ((.campaign // {}) + {max_simulators: $s, max_parallel: $p})' <<<"$cfg_json")
 
 case "$1" in
   json) printf '%s\n' "$final" ;;

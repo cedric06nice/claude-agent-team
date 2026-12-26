@@ -249,6 +249,8 @@ case "$cmd" in
       (((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects) | keys[] | "test_suites:" + .),
       (if .commands.lint then "lint" else empty end), (if .commands.format_check then "format_check" else empty end),
       (if .coverage_file or .stack == "swift" then "diff_coverage" else empty end)' <<<"$cfg_json")
+    # measured here, not recorded by the hooks: it takes a second and depends on nothing but the code
+    if ! r=$("$BASH" "$here/complexity" 2>&1); then no "function complexity: $(grep -E '^(OVER|complexity:)' <<<"$r" | head -3 | paste -sd ',' - | sed 's/,/, /g')"; fi
     if [ -n "$(jq -r '.commands.mutation // empty | strings' <<<"$cfg_json")" ]; then
       if ! todo=$("$BASH" "$here/mutation-files" 2>&1 >/dev/null); then no "the files for mutation testing cannot be listed (${todo#mutation-files: })"
       else
