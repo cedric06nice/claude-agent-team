@@ -1,0 +1,439 @@
+#!/usr/bin/env bash
+# gate — run every check of a verify in one call, sum them up and keep the proof.
+#
+#   gate targeted        the tests the change touches (test-select), lint, format check, complexity
+#   gate full [--final]  lint, format check, complexity, all tests with coverage, the extra suites, diff coverage, then
+#                        mutation testing when all of that passed, then (--final) the final suites
+#   gate final           only the suites marked "final": true (UI tests), on a clean commit
+#   gate mutation        only mutation testing on the changed source files
+#   gate wait            wait for the gate running on this branch and print its summary (again)
+#   gate plan MODE       for the guard: the calls of MODE that have to leave the Bash sandbox, one per line
+#   gate step KEY        for gate itself: one such command (see outside.sh)
+#
+# The verifier's only command. A model used to start each check, wait for it and copy the figures; now it reads one
+# summary, and no step can be forgotten or misread. The summary's lines go into the hand-back as they are:
+#   MODE: / TESTS: / COVERAGE: / SUITE <name>: / DIFF_COVERAGE: / COMPLEXITY: / LINT: / FORMAT: / MUTATION: …
+#   a failed line has the shortest useful part of its output below it, and "log:" the file with all of it
+#   RESULT: passed | failed (<what>) | blocked (<why>)
+# The first failure stops nothing: one run tells all there is to fix.
+#
+# <git common dir>/tdd-team/ (a sandboxed session in a linked worktree can write there, not in its own git dir):
+#   evidence/<commit>.json   {schema, commit, checks: {<gate>: {result, command, at, …}}}: which gates passed on which
+#                            commit, for `unit check` and for the next run: on the same clean commit a gate that passed
+#                            is not run again. result is passed, failed or empty (it looked at no file); mutation is
+#                            {result: ran or failed, files: [covered], reason, runs: […]}. It counts only when the
+#                            commit was the same, and clean, before and after.
+#   gates/<branch>/          result.json and result.md of the last run, full.md, targeted.md, … of the last one per mode, a
+#                            log per check, "beat" while it runs
+#   gate-log.jsonl           one line per check with its seconds, for tdd-report
+# Exit 0 passed, 3 failed, 4 still running (gate wait), 6 blocked: it could not run, 1 error, 2 usage.
+# Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2001,SC2013,SC2016,SC2329  # sed on several lines; suite names are single words; jq programs use $names bound with --arg; some functions run from a trap or by name
+set -u
+export LC_ALL=C
+
+usage() { echo "usage: gate targeted | full [--final] | final | mutation | wait" >&2; exit 2; }
+die() { echo "gate: $*" >&2; exit 1; }
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "$here/outside.sh"
+planning=0 key=""
+case "$*" in
+  targeted|full|"full --final"|final|mutation|wait) mode=$1 ;;
+  "plan targeted"|"plan full"|"plan full --final"|"plan final"|"plan mutation") planning=1; shift; mode=$1 ;;
+  "step "?*) [ $# -eq 2 ] || usage; mode=step key=$2; outside_join gate step "$key" ;;
+  *) usage ;;
+esac
+with_final=0; [ "${2:-}" != --final ] || with_final=1
+command -v jq >/dev/null 2>&1 || die "needs jq"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+root=$(cd "$root" && pwd -P); cd "$root" || die "cannot enter $root"
+[ -f .claude/paths.json ] || die "no .claude/paths.json: set the project up with /tdd-team:init first"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "$here/root-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
+. "$here/lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "$here/words-lib.sh"
+settings_load "$root" || die "$cfg_err"
+common=$(git_common "$root"); [ -n "$common" ] || die "no git directory"
+branch=$(git symbolic-ref -q --short HEAD) || branch="detached"
+dir="$common/tdd-team/gates/$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '-')"
+cfg() { jq -r "$@" <<<"$cfg_json"; }
+stack=$(cfg '.stack // empty')
+pooled=$(cfg 'if (.devices | arrays | length) > 0 then 1 else 0 end'); pooled=${pooled:-0}
+turn=(--timeout 120)   # minutes a run may wait for a simulator: nobody has to call again
+
+# --- the commands -------------------------------------------------------------------------------------------------
+SUITES='((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects) | with_entries(.value |= if type == "object" then . else {command: .} end)'
+suites() { cfg "[$SUITES | to_entries[] | select((.value.final == true) == \$f) | .key | select(test(\"^[a-z0-9_-]+\$\"))][]" --argjson f "$1"; }
+selection=""
+select_tests() { [ -n "$selection" ] || selection=$("$BASH" "$here/test-select" 2>&1) || die "test-select: $selection"; }
+nth() { sed -n "$1p"; }
+command_of() {   # command_of KEY : the project's own command for a check, or nothing
+  case "$1" in
+    suite:*) cfg --arg n "${1#suite:}" "($SUITES)[\$n].command // empty | strings" ;;
+    targeted) select_tests; sed -n 's/^COMMAND: //p' <<<"$selection" | grep -v '^none' ;;
+    targeted-final:*) select_tests; sed -n 's/^FINAL_COMMAND: //p' <<<"$selection" | nth "${1##*:}" ;;
+    mutation:*) "$BASH" "$here/mutation-files" --runs 2>/dev/null | nth "${1##*:}" ;;
+    test|coverage|lint|format_check) cfg --arg k "$1" '.commands[$k] // empty | strings' ;;
+  esac
+}
+# A command that needs what the sandbox keeps away leaves it only where the person's own settings say so, for exactly
+# this command: sandbox.excludedCommands, whole or up to " *". A script called by its path cannot be listed there.
+excluded() {   # excluded COMMAND
+  local f p
+  [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ] || return 1
+  for f in "${HOME:-/nonexistent}/.claude/settings.json" "$root/.claude/settings.json" "$root/.claude/settings.local.json" "${common%/.git}/.claude/settings.local.json"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      case "$p" in *' *') [[ $1 != "${p%\*}"* ]] || return 0 ;; *) [ "$1" != "$p" ] || return 0 ;; esac
+    done < <(jq -r '.sandbox.excludedCommands // [] | .[] | strings' "$f" 2>/dev/null)
+  done
+  return 1
+}
+words() {   # words KEY COMMAND : W is what runs it: device-run, gate step, or the command itself
+  local k=$1 cmd=$2 why
+  why=$(settings_free_command "$cmd") && { SPLIT_ERR=$why; return 1; }
+  case "$k" in test|coverage|suite:*)   # device-run fills in the simulators, so its command need not be plain words yet
+    if [ "$pooled" = 1 ] && { [ "$stack" != swift ] || [[ $cmd == "xcodebuild "* ]]; }; then W=("$here/device-run" "${turn[@]}" "$k"); return 0; fi ;;
+  esac
+  split "$cmd" || return 1
+  [ ${#W[@]} -gt 0 ] || { SPLIT_ERR="it is empty"; return 1; }
+  if [ "${W[0]}" = "$here/device-run" ]; then W=("${W[0]}" "${turn[@]}" "${W[@]:1}"); return 0; fi
+  ! excluded "$cmd" || W=("$here/gate" step "$k")
+}
+
+if [ "$mode" = step ]; then   # one command as the project spells it
+  cmd=$(command_of "$key"); [ -n "$cmd" ] || die "no command for $key"
+  [ -z "${TDD_OUTSIDE_RUN:-}" ] || excluded "$cmd" || die "$key may not leave the sandbox: $cmd"
+  split "$cmd" || die "$SPLIT_ERR: $cmd"
+  exec "${W[@]}"
+fi
+
+keys=(); [ "$mode" != targeted ] || keys=(lint format_check)
+full_test="test"; [ -z "$(command_of coverage)" ] || full_test=coverage
+case "$mode" in
+  targeted)
+    select_tests
+    if grep -q '^COMMAND: none (' <<<"$selection"; then keys[2]="test"; else keys[2]=targeted; fi
+    for s in $(sed -n 's/^SUITES: //p' <<<"$selection"); do [ "$s" = none ] || keys[${#keys[@]}]="suite:$s"; done
+    n=$(grep -c '^FINAL_COMMAND: ' <<<"$selection"); for ((i = 1; i <= n; i++)); do keys[${#keys[@]}]="targeted-final:$i"; done ;;
+  full)
+    keys=(lint format_check "$full_test")
+    for s in $(suites false); do keys[${#keys[@]}]="suite:$s"; done ;;
+esac
+late=()
+[ "$mode" != final ] && [ $with_final = 0 ] || for s in $(suites true); do late[${#late[@]}]="suite:$s"; done
+mutants=0
+case "$mode" in full|mutation) [ -z "$(cfg '.commands.mutation // empty | strings')" ] || mutants=1 ;; esac
+runs() { "$BASH" "$here/mutation-files" --runs 2>/dev/null; }
+
+if [ $planning = 1 ]; then
+  plan() { case "${W[0]}" in "$here/device-run") echo "device-run ${W[*]:1}" ;; "$here/gate") echo "gate ${W[*]:1}" ;; esac; }
+  for k in ${keys[@]+"${keys[@]}"} ${late[@]+"${late[@]}"}; do
+    cmd=$(command_of "$k"); [ -z "$cmd" ] || ! words "$k" "$cmd" || plan
+  done
+  # a file name may hold a space, so these lines keep the quotes: the guard splits them
+  [ $mutants = 0 ] || { n=0; while IFS= read -r l; do n=$((n + 1)); words "mutation:$n" "$l" || continue
+    case "${W[0]}" in "$here/device-run") echo "device-run ${turn[*]}${l#*device-run\"}" ;; *) plan ;; esac; done < <(runs); }
+  exit 0
+fi
+
+# --- wait -----------------------------------------------------------------------------------------------------------
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+finish() {   # finish : print the last result and end with its code
+  cat "$dir/result.md"
+  case "$(jq -r .state "$dir/result.json")" in passed) exit 0 ;; failed) exit 3 ;; *) exit 6 ;; esac
+}
+beating() { local b; b=$(cat "$dir/beat" 2>/dev/null); [[ $b =~ ^[0-9]+$ ]] && [ $(($(date +%s) - b)) -lt 60 ]; }
+if [ "$mode" = wait ]; then
+  [ -f "$dir/result.json" ] || { echo "gate: none was started on $branch"; exit 6; }
+  until=$((SECONDS + ${TDD_GATE_WAIT:-540}))
+  while [ "$(jq -r .state "$dir/result.json" 2>/dev/null)" = running ]; do
+    beating || { echo "RESULT: blocked (the gate $(jq -r .mode "$dir/result.json") was stopped before it ended: run it again, what passed on this commit is kept)"; exit 6; }
+    [ "$SECONDS" -lt "$until" ] || { echo "gate: still at $(cat "$dir/at" 2>/dev/null): run \"$here/gate\" wait again"; exit 4; }
+    sleep 1
+  done
+  finish
+fi
+
+# --- run -------------------------------------------------------------------------------------------------------------
+mkdir -p "$dir" || die "cannot write $dir"
+lock_try "$dir/lock" || { echo "gate: one is running on $branch already, at $(cat "$dir/at" 2>/dev/null): \"$here/gate\" wait"; exit 4; }
+head=$(git rev-parse HEAD); start=$(date +%s) child="" summary="" failed="" blocked=""
+clean=true; [ -z "$(git status --porcelain)" ] || clean=false
+name=$mode; [ $with_final = 0 ] || name="full + final"
+state() {   # state STATE
+  jq -n --arg m "$name" --arg s "$1" --arg c "$head" --argjson k "$clean" --argjson a "$start" --argjson z "$(date +%s)" --arg v "${coverage:-}" --arg w "$failed$blocked" \
+    '{schema: 1, mode: $m, state: $s, commit: $c, clean: $k, started: $a, ended: (if $s == "running" then null else $z end), coverage: $v, why: $w}' >"$dir/result.tmp" && mv "$dir/result.tmp" "$dir/result.json"
+}
+ended=0
+quit() {
+  local c
+  if [ "$ended" = 0 ]; then
+    if [ -n "$child" ]; then for c in $(pgrep -P "$child" 2>/dev/null); do kill -TERM "$c" 2>/dev/null; done; kill -TERM "$child" 2>/dev/null; fi
+    blocked="stopped before it ended" failed=""; state blocked; printf 'MODE: %s\n%sRESULT: blocked (stopped before it ended)\n' "$name" "$summary" >"$dir/result.md"
+  fi
+  kill "${beater:-}" 2>/dev/null
+  lock_drop "$dir/lock"
+}
+trap quit EXIT
+trap 'exit 143' TERM INT HUP
+date +%s >"$dir/beat"
+(me=$$; trap - EXIT; while sleep 5; do ! pid_gone "$me" || exit 0; date +%s >"$dir/beat"; done) >/dev/null 2>&1 </dev/null &
+beater=$!
+state running
+say() { summary="$summary$1"$'\n'; }
+fail() { failed="$failed${failed:+, }$1"; }
+block() { blocked="$blocked${blocked:+, }$1"; }
+
+# the calls the guard started outside the sandbox wait for this one, however long the checks before them take
+if [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; then
+  again=("$mode"); [ $with_final = 0 ] || again[1]=--final
+  while IFS= read -r l; do
+    [ -n "$l" ] && split "$l" && outside_keep "$common" "$root" "${W[@]}"
+  done < <("$BASH" "$here/gate" plan "${again[@]}" 2>/dev/null)
+fi
+
+ev="$common/tdd-team/evidence/$head.json"
+was() { [ "$clean" = true ] && jq -e --arg k "$1" --arg c "$2" '.checks[$k] | select(.result == "passed" and .command == $c)' "$ev" 2>/dev/null; }   # was GATE COMMAND : it passed on this commit
+record() {   # record GATE RESULT COMMAND [JSON] [UNTRACKED] : only what was, and stayed, exactly this commit
+  [ "$clean" = true ] && [ "$(git rev-parse HEAD)" = "$head" ] && [ -z "$(git status --porcelain --untracked-files="${5:-normal}")" ] || return 0
+  mkdir -p "${ev%/*}" && lock_take "${ev%/*}/.lock" 10 || return 0
+  [ -s "$ev" ] || jq -n --arg c "$head" '{schema: 1, commit: $c, checks: {}}' >"$ev"
+  jq --arg g "$1" --arg r "$2" --arg c "$3" --arg t "$(now)" --argjson x "${4:-"{}"}" '.checks[$g] = {result: $r, command: $c, at: $t} + $x' "$ev" >"$ev.tmp" && mv "$ev.tmp" "$ev"
+  lock_drop "${ev%/*}/.lock"
+}
+timed() {   # timed GATE RESULT SECONDS
+  jq -nc --argjson t "$(date +%s)" --arg b "$branch" --arg m "$name" --arg g "$1" --arg r "$2" --argjson s "$3" --arg c "$head" \
+    '{t: $t, branch: $b, mode: $m, gate: $g, result: $r, seconds: $s, commit: $c}' >>"$common/tdd-team/gate-log.jsonl"
+}
+plain() { sed -E $'s/\033\\[[0-9;]*[A-Za-z]//g' "$1" | tr -d '\000-\010\013-\037'; }
+run() {   # run LOG : W, its output in LOG; rc and took
+  local t=$SECONDS
+  : >"$dir/mark"
+  "${W[@]}" >"$1" 2>&1 </dev/null & child=$!
+  wait "$child"; rc=$?; child="" took=$((SECONDS - t))
+}
+could_not() {   # could_not RC LOG : the run never happened, so it says nothing about the code
+  case "$1" in 126|127) return 0 ;; 5) grep -q '^device-run: .*call again$' "$2" ;; *) return 1 ;; esac
+}
+bundle() {   # bundle LOG : the Xcode result bundle the run just made
+  local b
+  b=$(plain "$1" | sed -n 's/^[[:space:]]*\(\/.*[.]xcresult\)[[:space:]]*$/\1/p' | tail -1)
+  [ -n "$b" ] && [ -d "$b" ] || b=$(find build -name '*.xcresult' -prune -newer "$dir/mark" 2>/dev/null | sort | tail -1)
+  printf '%s' "$b"
+}
+xctests() { xcrun xcresulttool get test-results summary --path "$1" --compact 2>/dev/null; }
+excerpt() {   # excerpt LOG BUNDLE : the shortest part that says what is wrong
+  local x=""
+  [ -z "$2" ] || x=$(xctests "$2" | jq -r '.testFailures[]? | "\(.targetName // "")/\(.testIdentifierString // .testName // "?"): \(.failureText // "" | gsub("\n"; " ") | .[0:300])"' 2>/dev/null | head -20)
+  [ -n "$x" ] || x=$(plain "$1" | grep -E '(^|[^A-Za-z])(error|Error|ERROR|FAIL|FAILED|[Ff]ailed|warning|Expected|Received|Actual|expected|not found)([^A-Za-z]|$)|✗|✘|\(fail\)|^[^ ]+:[0-9]+:[0-9]+' | cut -c1-300 | awk '!seen[$0]++' | head -20)
+  [ -n "$x" ] || x=$(plain "$1" | grep -v '^[[:space:]]*$' | tail -12 | cut -c1-300)
+  [ -z "$x" ] || sed 's/^/  /' <<<"$x"
+}
+count() {   # count LOG BUNDLE : " (N tests)", when the run says how many
+  local n=""
+  [ -z "$2" ] || n=$(xctests "$2" | jq -r '.passedTests // empty' 2>/dev/null)
+  [ -n "$n" ] || n=$(plain "$1" | grep -oE '[0-9]+ (pass|passed|passing)([^A-Za-z]|$)|[+][0-9]+(: All tests passed)' | tail -1 | grep -oE '[0-9]+' | head -1)
+  [ -z "$n" ] || printf ' (%s tests)' "$n"
+}
+label() { case "$1" in lint) echo LINT ;; format_check) echo FORMAT ;; suite:*) echo "SUITE ${1#suite:}" ;; targeted-final:*) echo "FINAL_TESTS" ;; *) echo TESTS ;; esac; }
+below() { awk -v p="${1%\%}" -v m="$2" 'BEGIN { exit !(p + 0 < m + 0) }'; }
+
+coverage="" report=""   # the figure, and the report or bundle it comes from
+measure() {   # measure LOG BUNDLE : the coverage of the run that just ended
+  local f each=""
+  f=$(cfg '.coverage_file // empty')
+  if [ -n "$f" ]; then
+    if [ -f "$f" ] && [ ! "$f" -ot "$dir/mark" ]; then
+      report=$f
+      coverage=$(awk -F: '/^LF:/ { f += $2 } /^LH:/ { h += $2 } /^DA:/ { d++; split($2, a, ","); if (a[2] > 0) c++ }
+        END { if (f == 0) { f = d; h = c } if (f > 0) printf "%.2f%%", h * 100 / f }' "$f")
+    fi
+  elif [ -n "$2" ]; then
+    report=$2
+    each=$(xcrun xccov view --report --json "$2" 2>/dev/null | jq -r '[.targets[]? | select(.name | endswith(".xctest") | not) | select(.executableLines > 0)]
+      | def pct: . * 10000 | round | "\(. / 100 | floor).\(. % 100 | tostring | if length < 2 then "0" + . else . end)%";
+        if length == 0 then empty else "\((map(.coveredLines) | add) / (map(.executableLines) | add) | pct)\t\(map("\(.name) \(.coveredLines / .executableLines | pct)") | join(", "))" end' 2>/dev/null)
+    coverage=${each%%$'\t'*} each=${each#*$'\t'}
+  fi
+  if [ -z "$coverage" ]; then   # the table a runner prints: its "% Lines" column, on the row for all files
+    coverage=$(plain "$1" | awk -F'|' '/% Lines/ { for (i = 1; i <= NF; i++) if ($i ~ /% Lines/) n = i } /^ *All files/ && n { gsub(/ /, "", $n); print $n "%"; exit }')
+  fi
+  targets=$each
+}
+covered() {   # covered GATE : the COVERAGE line, held against coverage_min
+  local min; min=$(cfg '.coverage_min // empty')
+  if [ -z "$coverage" ]; then say "COVERAGE: unknown (no report this gate can read: set coverage_file in paths.json${min:+; hold the figure in $dir/$full_test.log against coverage_min $min})"
+  elif [ -n "$min" ] && below "$coverage" "$min"; then say "COVERAGE: $coverage, below coverage_min $min${targets:+ ($targets)}"; fail "coverage"
+  else say "COVERAGE: $coverage${targets:+ ($targets)}"; fi
+}
+check() {   # check KEY : run one check, say how it went, keep the proof
+  local k=$1 gate=$1 cmd log had b="" res=passed what
+  cmd=$(command_of "$k")
+  what=$(label "$k")
+  if [ -z "$cmd" ]; then
+    case "$k" in targeted) say "TESTS: none" ;; test|coverage) say "TESTS: not run (paths.json has no commands.test)"; block "no test command" ;; esac
+    return 0
+  fi
+  case "$k" in suite:*) gate="test_suites:${k#suite:}" ;; esac
+  log="$dir/$(tr -c 'a-z0-9_-' '-' <<<"$k" | sed 's/-*$//').log"
+  if had=$(was "$gate" "$cmd"); then
+    say "$what: passed on this commit already$(jq -r '.note // ""' <<<"$had")"
+    if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then coverage=$(jq -r '.figure // ""' <<<"$had") targets=$(jq -r '.targets // ""' <<<"$had") report=$(jq -r '.report // ""' <<<"$had"); covered; fi
+    return 0
+  fi
+  echo "$k" >"$dir/at"
+  if ! words "$k" "$cmd"; then say "$what: not run ($SPLIT_ERR: $cmd)"; block "$k"; return 0; fi
+  run "$log"
+  if could_not $rc "$log"; then
+    say "$what: not run ($(plain "$log" | tail -1 | cut -c1-200))"; block "$k could not run"; timed "$gate" blocked $took; return 0
+  fi
+  case "$k" in lint|format_check) ;; *) [ "$stack" != swift ] || b=$(bundle "$log") ;; esac
+  # a run that is not whole has no figure of its own to give
+  if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then measure "$log" "$b"; fi
+  if [ $rc != 0 ]; then res=failed; elif checked_nothing "$(plain "$log" | tail -n 200)"; then res=empty; fi
+  note=$(count "$log" "$b")
+  case "$res" in
+    passed) say "$what: passed$note" ;;
+    empty) say "$what: failed (checked no files: the project's configuration leaves this folder out)"; fail "$k" ;;
+    *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"; [ -z "$b" ] || say "  result bundle: $b"; fail "$k" ;;
+  esac
+  if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
+  timed "$gate" $res $took
+  case "$k" in targeted*) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
+    '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r} else {} end)')" ;; esac
+}
+complexity() {
+  local out t=$SECONDS c
+  out=$("$BASH" "$here/complexity" 2>&1); c=$?
+  case $c in 0) say "$(grep '^COMPLEXITY:' <<<"$out")" ;; 3) say "$(grep '^COMPLEXITY:' <<<"$out")"; say "$(grep '^OVER ' <<<"$out" | sed 's/^/  /')"; fail complexity ;;
+    *) say "COMPLEXITY: not run ($(tail -1 <<<"$out"))"; fail complexity ;; esac
+  ! grep -q '^OLD ' <<<"$out" || say "$(sed -n 's/^OLD /  [found] debt: complexity /p' <<<"$out")"
+  timed complexity "$([ $c = 0 ] && echo passed || echo failed)" $((SECONDS - t))
+}
+diff_coverage() {
+  local out c args=() cmd min; min=$(cfg '.coverage_changed_min // .coverage_min // empty')
+  if [ -n "$(cfg '.coverage_file // empty')" ]; then args=(--lcov "$(cfg .coverage_file)")
+  elif [ "$stack" = swift ] && [ -n "$report" ]; then args=(--xcresult "$report")
+  elif [ "$stack" = swift ]; then say "DIFF_COVERAGE: not run (the test run left no result bundle)"; [ -z "$min" ] || block "diff coverage"; return; else return; fi
+  cmd="diff-coverage ${args[0]}"
+  if out=$(was diff_coverage "$cmd"); then say "DIFF_COVERAGE: $(jq -r '.figure // "passed"' <<<"$out")"; return; fi
+  echo "diff coverage" >"$dir/at"
+  local t=$SECONDS
+  out=$("$BASH" "$here/diff-coverage" "${args[@]}" 2>&1); c=$?
+  if [ $c != 0 ] && [ $c != 3 ]; then say "DIFF_COVERAGE: not run ($(head -1 <<<"$out"))"; [ -z "$min" ] || block "diff coverage"; timed diff_coverage blocked $((SECONDS - t)); return; fi
+  say "$(grep '^DIFF_COVERAGE:' <<<"$out"), $(sed -n 's/^GATE: //p' <<<"$out")"
+  [ $c = 0 ] || { say "$(grep ': not covered: ' <<<"$out" | sed 's/^/  /')"; fail "diff coverage"; }
+  timed diff_coverage "$([ $c = 0 ] && echo passed || echo failed)" $((SECONDS - t))
+  record diff_coverage "$([ $c = 0 ] && echo passed || echo failed)" "$cmd" "$(jq -n --arg f "$(sed -n 's/^DIFF_COVERAGE: //p' <<<"$out")" '{figure: $f}')"
+}
+
+# --- mutation testing ---------------------------------------------------------------------------------------------
+score() {   # score LOG FILES-JSON : {killed, valid, survivors}, or nothing when the output has no score this can read
+  local f=$1
+  if plain "$f" | grep -q 'Mutation Score of Test Suite:'; then   # Muter
+    plain "$f" | jq -Rnc --argjson files "$2" '[inputs | capture("^(?<f>\\S.*?):(?<l>[0-9]+)\\s+(?<op>[A-Za-z]+)\\s+(?<r>mutant (survived|killed).*|.*timed? ?out.*)$")] as $m
+      | {killed: [$m[] | select(.r | startswith("mutant survived") | not)] | length, valid: ($m | length),
+         survivors: [$m[] | select(.r | startswith("mutant survived")) | .f as $b | "\([$files[] | select(. == $b or endswith("/" + $b))][0] // $b):\(.l) \(.op)"]}'
+  elif plain "$f" | grep -qE '^ *All files +[|]'; then   # Stryker
+    plain "$f" | jq -Rnc '[inputs] as $l | ([$l[] | select(test("^File +[|]|[|] *# *killed"))][0] // "" | split("|") | map(gsub("^ +| +$"; ""))) as $h
+      | ([$l[] | select(test("^ *All files +[|]"))] | last | split("|") | map(gsub("^ +| +$"; ""))) as $a
+      | def col($n): ([$h | to_entries[] | select(.value | ascii_downcase | gsub("[# ]"; "") == $n) | .key][0]) as $i | if $i == null then 0 else ($a[$i] | tonumber? // 0) end;
+        (col("killed") + col("timeout")) as $k
+      | {killed: $k, valid: ($k + col("survived") + col("nocov")),
+         survivors: [range($l | length) as $i | ($l[$i] | capture("^\\s*\\[(?<s>Survived|NoCoverage)\\] (?<m>\\S+)")) as $m
+           | ($l[$i + 1:$i + 8]) as $n | "\($n[0] // "?" | gsub("^\\s+"; "")) \($m.m): \([$n[1:][] | select(startswith("-"))][0] // "" | ltrimstr("-") | gsub("^\\s+"; "")) → \([$n[1:][] | select(startswith("+"))][0] // "" | ltrimstr("+") | gsub("^\\s+"; ""))"]}'
+  elif plain "$f" | grep -q 'Undetected Mutations'; then   # mutation_test (Dart)
+    plain "$f" | jq -Rnc '[inputs | capture("(?<k>Total tests|Undetected Mutations) *: *(?<n>[0-9]+)")] | map({(.k): (.n | tonumber)}) | add // {}
+      | {killed: ((.["Total tests"] // 0) - (.["Undetected Mutations"] // 0)), valid: (.["Total tests"] // 0),
+         survivors: (if (.["Undetected Mutations"] // 0) > 0 then ["\(.["Undetected Mutations"]) undetected, listed in the report of mutation_test"] else [] end)}'
+  fi
+}
+mutation() {
+  local l n=0 log files one had='[]' got='[]' missed="" unread="" why total t0 min pct
+  if [ -z "$(runs)" ]; then say "MUTATION: skipped (no changed source files)"; return; fi
+  [ "$clean" != true ] || had=$(jq -c '.checks.mutation.runs // []' "$ev" 2>/dev/null); [ -n "$had" ] || had='[]'
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    n=$((n + 1)) log="$dir/mutation-$n.log"
+    words "mutation:$n" "$l" || { missed="$missed; $SPLIT_ERR: $l"; continue; }
+    files=$(split "$l"; if [ "${W[0]}" = "$here/device-run" ]; then printf '%s\n' "${W[@]:2}"; else tr ',' '\n' <<<"${W[${#W[@]}-1]}"; fi | jq -Rc . | jq -sc .)
+    if one=$(jq -ce --argjson f "$files" 'map(select(.files == $f))[0] // empty' <<<"$had"); then got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); continue; fi
+    echo "mutation testing, run $n" >"$dir/at"
+    run "$log"
+    if [ $rc = 0 ] || mutation_ran <<<"$(plain "$log")"; then
+      one=""
+      plain "$log" | grep -q 'able to discover any code it could mutation test' && one='{"killed": 0, "valid": 0, "survivors": []}'
+      [ -n "$one" ] || one=$(score "$log" "$files")
+      [ -n "$one" ] || unread="$unread $log"
+      one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" '{files: $f} + ($o // {unread: true})')
+      got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); timed mutation passed $took
+      l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$ev" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
+        | {files: (($m.files // []) + $f | unique), runs: (($m.runs // []) + [$o])}')
+      record mutation ran "$(command_of "mutation:$n")" "$l" no
+    else   # the tool's own words: its first line about an error, else its last one
+      why=$(plain "$log" | grep -vE '^([[:space:]]*|device-run: .*|.*Muter has encountered an error.*)$' >"$dir/said"; grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" "$dir/said" || tail -n 1 "$dir/said")
+      [ -n "$why" ] || why=$(plain "$log" | tail -1)
+      missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:200}"; timed mutation blocked $took
+      l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$ev" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
+      record mutation failed "$(command_of "mutation:$n")" "$l" no
+    fi
+  done < <(runs)
+  if [ -n "$missed" ]; then say "MUTATION: not run (${missed#; })"; block "mutation testing did not run"; return; fi
+  if [ -n "$unread" ]; then say "MUTATION: unknown (no score this gate can read, log:$unread)"; return; fi
+  total=$(jq -r '[(map(.killed) | add), (map(.valid) | add)] | @tsv' <<<"$got")
+  t0=${total#*$'\t'}
+  if [ "$t0" = 0 ]; then say "MUTATION: n/a (nothing to mutate)"; return; fi
+  pct=$(awk -v k="${total%%$'\t'*}" -v v="$t0" 'BEGIN { printf "%.2f", k * 100 / v }') min=$(cfg '.mutation_min // empty')
+  if [ -n "$min" ] && below "$pct" "$min"; then say "MUTATION: $pct%, below mutation_min $min"; fail "mutation score"; else say "MUTATION: $pct%"; fi
+  l=$(jq -r '.[].survivors[]' <<<"$got"); [ -z "$l" ] || say "$(sed 's/^/  survived: /' <<<"$l")"
+}
+
+# --- the order: what is quick first, what is slow only when the rest passed ----------------------------------------------
+targets=""
+note=""
+[ "$mode" != targeted ] || say "SELECTED: $(sed -n 's/^TESTS: //p' <<<"$selection")"
+if [ "$mode" = final ] && [ "$clean" != true ]; then say "SUITES: not run (commit everything first)"; block "uncommitted files"
+else
+  case "$mode" in targeted|full) complexity ;; esac
+  for k in ${keys[@]+"${keys[@]}"}; do check "$k"; done
+  if [ "$mode" = targeted ]; then
+    while IFS= read -r l; do [ -z "$l" ] || { say "$l"; fail "gap"; }; done < <(grep '^GAP ' <<<"$selection")
+  fi
+  [ "$mode" != full ] || diff_coverage
+  if [ $mutants = 1 ]; then
+    if [ -n "$failed$blocked" ]; then say "MUTATION: not run yet (waits for the failures above)"; else mutation; fi
+  elif [ "$mode" = mutation ]; then say "MUTATION: none (paths.json has no commands.mutation)"; fi
+  if [ ${#late[@]} -gt 0 ]; then
+    for k in "${late[@]}"; do
+      if [ -n "$failed$blocked" ]; then say "$(label "$k"): not run (waits for the failures above)"
+      elif [ "$clean" != true ]; then say "$(label "$k"): not run (commit everything first)"
+      else check "$k"; [ -n "$failed$blocked" ] || continue; fi
+    done
+  elif [ "$mode" = final ]; then say "SUITES: none is marked final"
+  elif [ "$mode" = full ]; then for s in $(suites true); do say "SUITE $s: waits for the final step"; done; fi
+fi
+if [ "$mode" = full ]; then   # what the run left behind goes once the branch is merged
+  f=$(cfg '.coverage_file // empty')
+  for a in "$f" "$report"; do
+    [ -n "$a" ] && [ -e "$a" ] || continue
+    case "$a" in /*) [[ $a == "$root/"* ]] || continue ;; esac
+    git ls-files --error-unmatch -- "$a" >/dev/null 2>&1 || "$BASH" "$here/artifact" add "$a" >/dev/null 2>&1
+  done
+fi
+
+result=passed; line=passed
+if [ -n "$failed" ]; then result=failed; line="failed ($failed${blocked:+; blocked: $blocked})"
+elif [ -n "$blocked" ]; then result=blocked; line="blocked ($blocked)"; fi
+{ printf 'MODE: %s\nCOMMIT: %s%s\n%s' "$name" "${head:0:7}" "$([ "$clean" = true ] || echo ' + uncommitted changes')" "$summary"; echo "RESULT: $line"; } | grep -v '^$' >"$dir/result.md"
+cp "$dir/result.md" "$dir/$mode.md"
+state $result
+ended=1
+finish

@@ -6,26 +6,34 @@
 #   tdd-report --out FILE      write the report to FILE instead
 #   tdd-report --resume        where a stopped run stands: every agent run in order with its
 #                              pipeline step, status, HEAD and saved hand-back (what a resume reads)
+#   tdd-report --json          the branch's totals, main session and agents apart
+#   tdd-report --all           one line per branch: what each one took, in every worktree, the dearest first
+#   tdd-report --save          for run-log.sh: all of these at once, into <git dir>/tdd-team/report.md and
+#                              resume.md, and <git common dir>/tdd-team/costs/<branch>.json for --all
 #
 # Reads every <git dir>/tdd-team/runs/<session>/events.jsonl. A run may span sessions (a resume
 # after the session expired), so events are picked by branch; events on the base branch count for
 # the feature branch their session moved to next (the analyst and branch-preparer run before it
-# exists). Tokens come from each agent's transcript, read now rather than at stop time because
+# exists). The session that leads the agents counts too: each of its requests goes to the branch of the next
+# event after it, or of its last one. Tokens come from each agent's transcript, read now rather than at stop time because
 # transcripts are written asynchronously. Transcript and hook formats are not a stable contract:
 # anything missing is reported as unknown, never an error.
+# How long each check of the gate took comes from <git common dir>/tdd-team/gate-log.jsonl.
+# Cost is the tokens at the list price below: a yardstick to compare runs with, not a bill. The totals of an agent's
+# transcript are kept beside the log (usage/<agent>.json) with its size: one that did not grow is not read again.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016  # $names inside single quotes are jq variables
 set -uo pipefail
 export LC_ALL=C
 
-usage="usage: tdd-report [--branch NAME] [--out FILE] [--resume]"
+usage="usage: tdd-report [--branch NAME] [--out FILE] [--resume | --json | --save] | --all [--out FILE]"
 die() { echo "tdd-report: $*" >&2; exit "${2:-1}"; }
 
-branch="" out="" resume=0
+branch="" out="" mode=report
 while [ $# -gt 0 ]; do
   case "$1" in
     --branch) { [ $# -ge 2 ] && [ -n "$2" ]; } || die "$usage" 2; branch=$2; shift ;;
-    --resume) resume=1 ;;
+    --resume|--json|--all|--save) [ "$mode" = report ] || die "$usage" 2; mode=${1#--} ;;
     --out) { [ $# -ge 2 ] && [ -n "$2" ]; } || die "$usage" 2; out=$2; shift ;;
     *) die "$usage" 2 ;;
   esac
@@ -33,42 +41,102 @@ while [ $# -gt 0 ]; do
 done
 command -v jq >/dev/null 2>&1 || die "jq is required (brew install jq)"
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not a git repository"
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+emit() {   # emit TEXT FILE : to FILE, whole or not at all, or to stdout without one
+  if [ -z "$2" ]; then printf '%s\n' "$1"; return; fi
+  { printf '%s\n' "$1" >"$2.new" && mv -f "$2.new" "$2"; } 2>/dev/null || die "cannot write $2"
+}
+NUM='
+  def num: if . < 1000 then tostring
+    elif . < 1000000 then (. / 100 | round) as $k | "\($k / 10 | floor).\($k % 10)k"
+    else (. / 10000 | round) as $k | "\($k / 100 | floor).\($k % 100 | tostring | if length < 2 then "0" + . else . end)M" end;
+  def money: (. * 100 | round) as $c | "$\($c / 100 | floor).\($c % 100 | tostring | if length < 2 then "0" + . else . end)";
+  def cell: tostring | gsub("\\|"; "\\|") | gsub("[\r\n]"; " ");'
+if [ "$mode" = all ]; then
+  [ -z "$branch" ] || die "$usage" 2
+  report=$(cat "$common"/tdd-team/costs/*.json 2>/dev/null | jq -Rrn "$NUM"'
+    [inputs | fromjson? | objects] | sort_by(-(.main.cost + .agents.cost)) as $all
+    | if ($all | length) == 0 then "# Cost per branch\n\nNo run recorded yet."
+      else ["# Cost per branch", "", "Tokens at list price, to compare runs with: not a bill.", "",
+        "| Branch | Last run | Agents | Main session | Its agents | Total |", "|---|---|---|---|---|---|",
+        ($all[] | "| \(.branch | cell) | \(.last | todate[0:10]) | \(.agents.n) | \(.main.cost | money) | \(.agents.cost | money) | \(.main.cost + .agents.cost | money)\(if .unknown then " or more" else "" end) |"),
+        "| **All** | | \([$all[].agents.n] | add) | \([$all[].main.cost] | add | money) | \([$all[].agents.cost] | add | money) | \([$all[] | .main.cost + .agents.cost] | add | money) |"] | join("\n") end') \
+    || die "cannot build the list"
+  emit "$report" "$out"
+  exit 0
+fi
 if [ -z "$branch" ]; then
   branch=$(git symbolic-ref --quiet --short HEAD) || die "detached HEAD: name the branch with --branch NAME"
 fi
 
 # --- the events of this branch's run ------------------------------------------------
-events=$(cat "$gitdir"/tdd-team/runs/*/events.jsonl 2>/dev/null | jq -Rnc --arg b "$branch" '
+# every event gets the branch it counts for ("for"); this branch's own are kept, the others only say when a
+# session's requests were for something else
+all=$(cat "$gitdir"/tdd-team/runs/*/events.jsonl 2>/dev/null | jq -Rnc '
   [inputs | fromjson? | objects | select(.t | type == "number")]
   | group_by(.session)
   | map(sort_by(.t)
-      # walk backwards: a base-branch event belongs to the feature branch that follows it
+      # walk backwards: a base-branch event belongs to the feature branch that follows it, if one does
       | reduce reverse[] as $e ({next: null, out: []};
-          if $e.base == true then (if .next == $b then .out += [$e] else . end)
-          else .next = $e.branch | (if $e.branch == $b then .out += [$e] else . end) end)
+          if $e.base == true then .out += [$e + {for: (.next // $e.branch)}]
+          else .next = $e.branch | .out += [$e + {for: $e.branch}] end)
       | .out | reverse)
   | add // [] | sort_by(.t)')
-[ -n "$events" ] || events='[]'
+[ -n "$all" ] || all='[]'
+events=$(jq -c --arg b "$branch" 'map(select(.for == $b) | del(.for))' <<<"$all")
 
-# --- tokens and model per agent, from its transcript ----------------------------------
-usage='{}'
-while IFS=$'\t' read -r id transcript; do
-  { [ -n "$id" ] && [ -f "$transcript" ] && [ -r "$transcript" ]; } || continue
-  meta_model=$(jq -r '.model // empty' "${transcript%.jsonl}.meta.json" 2>/dev/null)
-  one=$(jq -Rnc --arg meta "$meta_model" '
-    [inputs | fromjson? | objects | select(.type == "assistant" and (.message.usage | type) == "object")]
-    | . as $all
+# --- tokens, model and cost, from the transcripts --------------------------------------
+# $ per million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output (list prices, December 2026).
+# "long": what a request with more than that many tokens in is multiplied by.
+prices='{"opus-5": {"p": [4, 5, 8, 0.20, 20]}, "sonnet-5": {"p": [2, 2.5, 4, 0.10, 10]},
+  "haiku-5": {"p": [0.10, 0.125, 0.20, 0.01, 0.50], "long": [100000, 5]}, "fable-5": {"p": [8, 10, 16, 0.20, 40]}}'
+requests() {   # requests TRANSCRIPT : one object per request, with its time and cost
+  grep -F '"usage"' "$1" 2>/dev/null | jq -Rnc --argjson prices "$prices" '
+    [inputs | fromjson? | objects | select(.type == "assistant" and (.message.usage | type) == "object" and .message.model != "<synthetic>")]
     # streamed chunks repeat the message id; the last chunk holds the final usage
-    | [to_entries[] | .value + {k: (.value.message.id // "#\(.key)")}] | group_by(.k) | map(last.message.usage)
-    | {in: (map((.input_tokens // 0) + (.cache_creation_input_tokens // 0)) | add // 0),
-       cached: (map(.cache_read_input_tokens // 0) | add // 0),
-       out: (map(.output_tokens // 0) | add // 0),
-       model: ([$all[].message.model // empty] | last // (if $meta == "" then null else $meta end))}' "$transcript") || continue
-  usage=$(jq -c --arg id "$id" --argjson one "$one" '. + {($id): $one}' <<<"$usage")
-done < <(jq -r '.[] | select(.event == "stop" and (.transcript // "") != "") | [.agent_id, .transcript] | @tsv' <<<"$events")
+    | [to_entries[] | .value + {k: (.value.message.id // "#\(.key)")}] | group_by(.k)
+    | map(last | .message as $m | $m.usage as $u
+        | ($u.cache_creation_input_tokens // 0) as $w | ([$u.cache_creation.ephemeral_1h_input_tokens // 0, $w] | min) as $h
+        | [$u.input_tokens // 0, $w - $h, $h, $u.cache_read_input_tokens // 0, $u.output_tokens // 0] as $n
+        | ([$prices | to_entries[] | select(.key as $k | $m.model // "" | contains($k)) | .value][0]) as $p
+        | {t: ((.timestamp // "") | sub("[.][0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0)), model: ($m.model // null), side: (.isSidechain == true),
+           in: ($n[0] + $w), cached: $n[3], out: $n[4],
+           cost: (if $p == null then null
+             else ([range(5) | $n[.] * $p.p[.]] | add) / 1000000 * (if $p.long and ($n[:4] | add) > $p.long[0] then $p.long[1] else 1 end) end)})'
+}
+SUM='def sum: {in: (map(.in) | add // 0), cached: (map(.cached) | add // 0), out: (map(.out) | add // 0), cost: (map(.cost // 0) | add // 0),
+    unknown: any(.[]; .cost == null), n: length, model: ([.[].model // empty] | last)};'
+
+usage='{}'
+while IFS=$'\t' read -r session id transcript; do
+  { [ -n "$id" ] && [ -f "$transcript" ] && [ -r "$transcript" ]; } || continue
+  kept="$gitdir/tdd-team/runs/$session/usage/$id.json" size=$(wc -c <"$transcript" | tr -d ' ')
+  if ! one=$(jq -ce --argjson s "$size" 'select(.size == $s and (.n | type) == "number")' "$kept" 2>/dev/null); then
+    one=$(requests "$transcript" | jq -c --argjson s "$size" "$SUM"' sum + {size: $s}') && [ -n "$one" ] || continue
+    { mkdir -p "${kept%/*}" && printf '%s\n' "$one" >"$kept"; } 2>/dev/null
+  fi
+  meta_model=$(jq -r '.model // empty' "${transcript%.jsonl}.meta.json" 2>/dev/null)
+  usage=$(jq -c --arg id "$id" --arg meta "$meta_model" --argjson one "$one" \
+    '. + {($id): ($one | .model //= (if $meta == "" then null else $meta end))}' <<<"$usage")
+done < <(jq -r '[.[] | select(.event == "stop" and (.transcript // "") != "")] | group_by(.agent_id)[] | last | [.session, .agent_id, .transcript] | @tsv' <<<"$events")
+
+# the sessions that led them: only the requests made for this branch
+lead='[]'
+while IFS=$'\t' read -r session transcript; do
+  { [ -f "$transcript" ] && [ -r "$transcript" ]; } || continue
+  one=$(requests "$transcript" | jq -c --arg s "$session" --arg b "$branch" --slurpfile all <(printf '%s' "$all") '
+    [$all[0][] | select(.session == $s) | {t, for}] as $ev
+    | reduce (map(select(.side | not)) | sort_by(.t))[] as $r ({i: 0, out: []};
+        until(.i >= ($ev | length) - 1 or $ev[.i].t >= $r.t; .i += 1)
+        | if $ev[.i].for == $b then .out += [$r] else . end)
+    | .out') || continue
+  [ -z "$one" ] || lead=$(jq -c --slurpfile one <(printf '%s' "$one") '. + $one[0]' <<<"$lead")
+done < <(jq -r '[.[] | select((.main // "") != "")] | group_by(.session)[] | last | [.session, .main] | @tsv' <<<"$events")
+lead=$(jq -c "$SUM"' . as $r | sum + {models: (reduce ($r[].model // empty) as $m ([]; if index([$m]) then . else . + [$m] end))}' <<<"$lead")
 
 # --- resume: every run in order, with its saved hand-back ------------------------------
-if [ "$resume" = 1 ]; then
+build_resume() {
+  local handbacks session id f
   handbacks='{}'
   while IFS=$'\t' read -r session id; do
     f="$gitdir/tdd-team/runs/$session/$id.handback"
@@ -77,7 +145,7 @@ if [ "$resume" = 1 ]; then
       ([$t | splits("\n") | capture("^\\s*FILES_TOUCHED:\\s*(?<v>.*)").v] | last // "" | gsub("^\\[|\\]\\s*$"; "")
        | [splits(",") | gsub("^[\\s`]+|[\\s`]+$"; "") | select(. != "" and ascii_downcase != "none")])}}' <<<"$handbacks")
   done < <(jq -r '[.[] | select(.event == "stop")] | unique_by(.agent_id)[] | [.session, .agent_id] | @tsv' <<<"$events")
-  report=$(jq -r --arg b "$branch" --argjson hb "$handbacks" '
+  jq -r --arg b "$branch" --argjson hb "$handbacks" '
     # the orchestrator pipeline step each role belongs to
     def step: {"requirements-analyst": 1, "branch-preparer": 1, "architect": 1, "test-writer": 2,
       "test-reviewer": 3, "implementer": 4, "verifier": 5, "code-reviewer": 6, "architecture-guard": 6,
@@ -111,18 +179,17 @@ if [ "$resume" = 1 ]; then
       + [ $runs | to_entries[] | .key as $i | .value
           | "| \($i + 1) | \(.step) | \(.role) | \(.stop.status // "unfinished") | \(if (.stop.head // "") == "" then "-" else .stop.head[0:7] end) | \($hb[.id].f // "none") |" ]
       | join("\n")
-    end' <<<"$events") || die "cannot build the resume summary"
-else
+    end' <<<"$events" || die "cannot build the resume summary"
+}
 # --- the report ------------------------------------------------------------------------
-report=$(jq -r --arg b "$branch" --argjson usage "$usage" '
-  def num: if . < 1000 then tostring
-    elif . < 1000000 then (. / 100 | round) as $k | "\($k / 10 | floor).\($k % 10)k"
-    else (. / 10000 | round) as $k | "\($k / 100 | floor).\($k % 100 | tostring | if length < 2 then "0" + . else . end)M" end;
+build_report() {
+  local gates
+  gates=$(jq -Rnc --arg b "$branch" '[inputs | fromjson? | objects | select(.branch == $b and (.seconds | type) == "number")]' "$common/tdd-team/gate-log.jsonl" 2>/dev/null)
+  jq -r --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" --argjson gates "${gates:-[]}" "$NUM"'
   def pad: tostring | if length < 2 then "0" + . else . end;
   def dur: if . < 60 then "\(.)s"
     elif . < 3600 then "\(. / 60 | floor)m \(. % 60 | pad)s"
     else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor | pad)m" end;
-  def cell: tostring | gsub("\\|"; "\\|") | gsub("[\r\n]"; " ");
   def first_seen: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
 
   # seq keeps the log order when two agents start in the same second
@@ -148,29 +215,52 @@ report=$(jq -r --arg b "$branch" --argjson usage "$usage" '
       | ([$runs[] | select(.use == null)] | length) as $notok
       | [ "# Run report: \($b)", "",
           "- Agents: \($runs | length) runs over \(($ev | map(.t) | max) - ($ev | map(.t) | min) | dur)",
-          "- Tokens: \(total(.in) | num) in, \(total(.cached) | num) cached, \(total(.out) | num) out",
+          "- Tokens: \(total(.in) + $lead.in | num) in, \(total(.cached) + $lead.cached | num) cached, \(total(.out) + $lead.out | num) out",
+          "- Cost at list price: \(total(.cost) + $lead.cost | money) (\(if $lead.n == 0 then "main session not counted" else "main session \($lead.cost | money)" end), agents \(total(.cost) | money))",
           "- Loops: test-review \(count("test-reviewer")), verify \(count("verifier")) (\(count("verifier") - $retries) planned, \($retries) \(if $retries == 1 then "retry" else "retries" end)), refactor \(count("refactorer"))",
           "- Guard refusals: \($refusals | length)", "",
-          "| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Status |",
-          "|---|---|---|---|---|---|---|---|",
+          "| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Cost | Status |",
+          "|---|---|---|---|---|---|---|---|---|",
+          ( if $lead.n == 0 then empty else "| main session | - | \($lead.models | join(", ")) | - | \($lead.in | num) | \($lead.cached | num) | \($lead.out | num) | \($lead.cost | money) | - |" end ),
           ( $roles[] | .runs as $r
             | ([$r[] | .use.model // empty] | first_seen) as $models
             | ([$r[] | .time | select(. != null)]) as $times
-            | "| \(.role | cell) | \($r | length) | \(if $models == [] then "unknown" else $models | join(", ") end) | \(if $times == [] then "unknown" else $times | add | dur end) | \([$r[] | .use.in // 0] | add | num) | \([$r[] | .use.cached // 0] | add | num) | \([$r[] | .use.out // 0] | add | num) | \($r | group_by(.status) | map("\(.[0].status) \(length)") | join(", ")) |" ) ]
+            | "| \(.role | cell) | \($r | length) | \(if $models == [] then "unknown" else $models | join(", ") end) | \(if $times == [] then "unknown" else $times | add | dur end) | \([$r[] | .use.in // 0] | add | num) | \([$r[] | .use.cached // 0] | add | num) | \([$r[] | .use.out // 0] | add | num) | \([$r[] | .use.cost // 0] | add | money) | \($r | group_by(.status) | map("\(.[0].status) \(length)") | join(", ")) |" ) ]
         + ( [ (if $notime > 0 then "time for \($notime) unfinished runs" else empty end),
-              (if $notok > 0 then "tokens for \($notok) runs without a transcript" else empty end) ]
+              (if $notok > 0 then "tokens for \($notok) runs without a transcript" else empty end),
+              (if $lead.n == 0 then "the main session, which has no transcript here" else empty end),
+              (if $lead.unknown or any($runs[]; .use.unknown == true) then "the cost of a model with no known price" else empty end) ]
             | if length > 0 then ["", "Not counted: \(join("; "))."] else [] end )
+        + ( if ($gates | length) == 0 then []
+            else ["", "## Time per gate", "", "| Gate | Runs | Not passed | Time |", "|---|---|---|---|"]
+              + ($gates | group_by(.gate) | map({gate: .[0].gate, n: length, bad: (map(select(.result != "passed")) | length), s: (map(.seconds) | add)})
+                 | sort_by(-.s, .gate) | map("| \(.gate | sub("^test_suites:"; "suite ") | sub("_"; " ") | cell) | \(.n) | \(.bad) | \(.s | dur) |"))
+            end )
         + ( if ($refusals | length) == 0 then []
             else ["", "## Guard refusals", "", "| Role | Reason | Count |", "|---|---|---|"]
               + ($refusals | group_by([.role, .reason]) | map({role: .[0].role, reason: .[0].reason, n: length})
                  | sort_by(-.n, .role) | map("| \(.role | cell) | \(.reason | cell) | \(.n) |"))
             end )
       | join("\n")
-    end' <<<"$events") || die "cannot build the report"
-fi
+    end' <<<"$events" || die "cannot build the report"
+}
+build_json() {
+  jq -c --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" "$SUM"'
+    ([.[] | select(.event == "stop" or .event == "start") | .agent_id] | unique) as $ids | [$usage[]] as $u
+    | {schema: 1, branch: $b, first: (map(.t) | min), last: (map(.t) | max), sessions: ([.[].session] | unique | length),
+       main: ($lead | {in, cached, out, cost, requests: .n}), agents: ($u | sum | {in, cached, out, cost} + {n: ($ids | length)}),
+       unknown: ($lead.unknown or any($u[]; .unknown == true))}' <<<"$events" || die "cannot add up the run"
+}
 
-if [ -n "$out" ]; then
-  printf '%s\n' "$report" >"$out" || die "cannot write $out"
-else
-  printf '%s\n' "$report"
-fi
+case $mode in
+  report) report=$(build_report) || exit 1; emit "$report" "$out" ;;
+  resume) report=$(build_resume) || exit 1; emit "$report" "$out" ;;
+  json) report=$(build_json) || exit 1; emit "$report" "$out" ;;
+  save)
+    [ -z "$out" ] || die "$usage" 2
+    report=$(build_report) && emit "$report" "$gitdir/tdd-team/report.md"
+    report=$(build_resume) && emit "$report" "$gitdir/tdd-team/resume.md"
+    [ "$events" != '[]' ] || exit 0
+    mkdir -p "$common/tdd-team/costs" || die "cannot write $common/tdd-team/costs"
+    report=$(build_json) && emit "$report" "$common/tdd-team/costs/$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '-').json" ;;
+esac

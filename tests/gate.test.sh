@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Tests for plugins/tdd-team/scripts/gate: what each mode runs, the figures it reads, the proof it keeps per commit,
+# waiting for a run, and which commands leave the sandbox. The project's tools are stubs.
+# Usage: tests/gate.test.sh [bash-binary]
+# shellcheck disable=SC2015,SC2016,SC2181  # ok||ko checks, literal $ in stubs, exit codes read after $( )
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/.." && pwd -P)
+T="$repo/plugins/tdd-team/scripts"
+shell=${1:-bash}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gate-test.XXXXXX")
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home" TDD_DEVICE_SLOTS="$tmp/slots" TDD_DEVICE_POLL=1; mkdir -p "$HOME/.claude" "$tmp/bin"
+pass=0 fail=0
+ok() { pass=$((pass + 1)); }
+ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
+has() { case "$2" in *"$1"*) ok ;; *) ko "$3: lacks '$1' in: $2" ;; esac; }
+hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in: $2" ;; *) ok ;; esac; }
+is() { [ "$2" = "$1" ] && ok || ko "$3: want '$1', got '$2'"; }
+
+# stub WORDS… : every tool is one script. It logs its words, prints out/<name> and ends with rc/<name>
+export OUT="$tmp/out" LOG="$tmp/log"; mkdir -p "$OUT"
+cat >"$tmp/bin/tool" <<'S'
+#!/bin/sh
+n=${0##*/}; echo "$n $*" >>"$LOG"
+[ ! -f "$OUT/$n.do" ] || . "$OUT/$n.do"
+[ ! -f "$OUT/$n" ] || cat "$OUT/$n"
+exit "$(cat "$OUT/$n.rc" 2>/dev/null || echo 0)"
+S
+chmod +x "$tmp/bin/tool"
+for t in unit-tests linter formatter e2e ui mutate muter xcrun xcodebuild one; do ln -s tool "$tmp/bin/$t"; done
+PATH="$tmp/bin:$PATH"
+
+# --- fixture -------------------------------------------------------------------------------------------------------
+app="$tmp/app"; git init -q --bare -b main "$tmp/origin.git"; git clone -q "$tmp/origin.git" "$app" 2>/dev/null
+mkdir -p "$app/.claude" "$app/src" "$app/test"; cd "$app" || exit 1
+cat >"$tmp/base.json" <<'J'
+{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "coverage_file": "coverage/lcov.info", "coverage_min": 80,
+ "commands": {"test": "unit-tests", "coverage": "unit-tests --coverage", "lint": "linter --strict", "format_check": "formatter --check", "test_targeted": "one {tests}",
+   "test_suites": {"e2e": {"command": "e2e run", "paths": ["src/a*"]}, "ui": {"command": "ui run", "final": true}}}}
+J
+cp "$tmp/base.json" .claude/paths.json; printf 'coverage/\nbuild/\n' >.gitignore
+git add -A; git commit -qm init; git push -q origin HEAD:main 2>/dev/null; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git switch -qc feat/1-a
+printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; echo 'import "../src/a"' >test/a.test.ts; git add -A; git commit -qm a
+gate() { "$shell" "$T/gate" "$@" 2>&1; }
+D="$app/.git/tdd-team"; G="$D/gates/feat-1-a"
+ev() { jq -r "$1" "$D/evidence/$(git rev-parse HEAD).json" 2>/dev/null; }
+fresh() { git commit -q --allow-empty -m next; : >"$LOG"; }
+settings() { jq "$1" "$tmp/base.json" >.claude/paths.json; git add -A; git commit -qm settings; : >"$LOG"; }
+lcov() { cat >"$OUT/unit-tests.do" <<S
+mkdir -p coverage; printf 'SF:src/a.ts\nDA:1,1\nDA:2,$1\nLF:2\nLH:$2\nend_of_record\n' >coverage/lcov.info
+S
+}
+lcov 1 2; echo ' 12 pass' >"$OUT/unit-tests"
+
+# --- full ----------------------------------------------------------------------------------------------------------
+out=$(gate full); is 0 $? "full: $out"
+is 'linter --strict|formatter --check|unit-tests --coverage|e2e run' "$(paste -sd '|' - <"$LOG")" 'the quick checks first, each once'
+for l in 'MODE: full' 'LINT: passed' 'FORMAT: passed' 'TESTS: passed (12 tests)' 'COVERAGE: 100.00%' 'SUITE e2e: passed' 'DIFF_COVERAGE: 100.00%' 'COMPLEXITY: passed' 'SUITE ui: waits for the final step'; do has "$l" "$out" 'the summary'; done
+is 'RESULT: passed' "$(tail -1 <<<"$out")" 'its last line'
+is 'passed passed passed passed passed' "$(ev '.checks | [.coverage, .lint, .format_check, ."test_suites:e2e", .diff_coverage] | map(.result) | join(" ")')" 'the proof'
+is 'passed 100.00%' "$(jq -r '"\(.state) \(.coverage)"' "$G/result.json")" 'the result file'
+is "$out" "$(gate wait)" 'gate wait prints it again'
+is 6 "$(grep -c . "$D/gate-log.jsonl")" 'a time for every check'
+: >"$LOG"; out=$(gate full); is 0 $? 'again on the same commit'; is '' "$(cat "$LOG")" 'nothing runs twice'
+has 'COVERAGE: 100.00%' "$out" 'its figure is kept'; has 'passed on this commit already (12 tests)' "$out" 'and it says so'
+out=$(gate full --final); is 0 $? "with the final suites: $out"; has 'SUITE ui: passed' "$out" 'run at the end'; is 'ui run' "$(cat "$LOG")" 'and only they'
+is 'passed' "$(ev '.checks["test_suites:ui"].result')" 'recorded'
+grep -q 'coverage/lcov.info' "$D/artifacts.json" && ok || ko 'the report goes after the merge'
+
+fresh; echo 1 >"$OUT/linter.rc"; echo 'src/a.ts:1:1 error: unused' >"$OUT/linter"; echo 1 >"$OUT/e2e.rc"
+out=$(gate full --final); is 3 $? 'a failure'
+has 'LINT: failed (exit 1)' "$out" 'named'; has '  src/a.ts:1:1 error: unused' "$out" 'with the useful line'; has 'TESTS: passed' "$out" 'and everything else still ran'
+has 'SUITE e2e: failed' "$out" 'all failures in one run'; has 'SUITE ui: not run (waits' "$out" 'no final suite on a failure'; hasnt 'ui run' "$(cat "$LOG")" 'really'
+is 'RESULT: failed (lint, suite:e2e)' "$(tail -1 <<<"$out")" 'the last line sums up'
+is failed "$(ev .checks.lint.result)" 'a failure is recorded too'
+: >"$LOG"; echo 0 >"$OUT/linter.rc"; echo 0 >"$OUT/e2e.rc"; out=$(gate full); is 0 $? 'fixed outside the commit'
+is 'linter --strict|e2e run' "$(paste -sd '|' - <"$LOG")" 'only what failed runs again'
+fresh; echo 'Checked 0 files in 2ms.' >"$OUT/linter"; out=$(gate full); is 3 $? 'a check of no files'; has 'LINT: failed (checked no files' "$out" 'is a failure'; is empty "$(ev .checks.lint.result)" 'recorded as empty'; : >"$OUT/linter"
+fresh; lcov 0 1; out=$(gate full); is 3 $? 'coverage'; has 'COVERAGE: 50.00%, below coverage_min 80' "$out" 'below the limit'
+has 'DIFF_COVERAGE: 50.00%' "$out" 'and on the changed lines'; has 'src/a.ts: not covered: 2' "$out" 'which ones'; is 'RESULT: failed (coverage, diff coverage)' "$(tail -1 <<<"$out")" 'both'
+fresh; printf 'File | %% Funcs | %% Lines | Uncovered\nAll files | 90.00 | 85.50 |\n' >"$OUT/unit-tests"; : >"$OUT/unit-tests.do"; touch -t 202001010000 coverage/lcov.info
+out=$(gate full); has 'COVERAGE: 85.50%' "$out" 'an old report is not this run: the table it prints'; echo ' 12 pass' >"$OUT/unit-tests"
+fresh; out=$(gate full); has 'COVERAGE: unknown' "$out" 'no figure is said, never guessed'; lcov 1 2
+fresh; rm "$tmp/bin/linter"; out=$(gate full); is 6 $? 'a missing tool'; has 'LINT: not run' "$out" 'is no fault of the code'; has 'RESULT: blocked' "$out" 'blocked'; ln -s tool "$tmp/bin/linter"
+
+# what counts as proof
+fresh; echo 3 >>src/a.ts; out=$(gate full); has '+ uncommitted changes' "$out" 'uncommitted'; is '' "$(ev .)" 'proves nothing'; git checkout -q src/a.ts
+fresh; h=$(git rev-parse HEAD); echo 'git commit -q --allow-empty -m during' >"$OUT/linter.do"; gate full >/dev/null; rm "$OUT/linter.do"
+is null "$(jq -r '.checks.lint' "$D/evidence/$h.json" 2>/dev/null || echo null)" 'a commit made during the run: neither'
+
+# --- targeted --------------------------------------------------------------------------------------------------------
+fresh; out=$(gate targeted); is 0 $? "targeted: $out"
+is 'linter --strict|formatter --check|one test/a.test.ts|e2e run' "$(paste -sd '|' - <"$LOG")" 'the selected tests only'
+has 'SELECTED: test/a.test.ts' "$out" 'which'; hasnt COVERAGE "$out" 'no figure from a part'
+echo 'export const lonely = 1' >src/lonely.ts; out=$(gate targeted); is 3 $? 'a file no test covers'; has 'GAP src/lonely.ts' "$out" 'named'; rm src/lonely.ts
+{ echo 'export function knot(a) {'; for i in 1 2 3 4 5 6 7 8; do echo "if (a > $i) go()"; done; echo '}'; } >>src/a.ts
+out=$(gate targeted); is 3 $? 'a function over the limit'; has 'OVER src/a.ts:3 knot 9' "$out" 'named'; git checkout -q src/a.ts
+settings 'del(.commands.test_targeted)'; gate targeted >/dev/null; has 'unit-tests' "$(cat "$LOG")" 'no targeted command: all tests'
+
+# --- final ------------------------------------------------------------------------------------------------------------
+settings .; out=$(gate final); is 0 $? 'final'; is 'ui run' "$(cat "$LOG")" 'only the final suites'
+fresh; echo x >x; out=$(gate final); is 6 $? 'final on uncommitted files'; is '' "$(cat "$LOG")" 'runs nothing'; rm x
+
+# --- mutation -----------------------------------------------------------------------------------------------------------
+settings '.commands.mutation = "mutate --files" | .mutation_min = 70'
+cat >"$OUT/mutate" <<'S'
+[Survived] ConditionalExpression
+src/a.ts:2:7
+-     if (a > 1) {
++     if (true) {
+Tests ran:
+[Killed] x
+File      |  total | covered | # killed | # timeout | # survived | # no cov | # errors |
+All files |  75.00 |   75.00 |        5 |         1 |          2 |        0 |        0 |
+S
+out=$(gate full); is 0 $? "mutation: $out"; has 'MUTATION: 75.00%' "$out" 'its score'; has 'survived: src/a.ts:2:7 ConditionalExpression: if (a > 1) { → if (true) {' "$out" 'its survivors'
+is 'ran ["src/a.ts"]' "$(ev '.checks.mutation | "\(.result) \(.files | tojson)"')" 'its files recorded'
+: >"$LOG"; out=$(gate mutation); is '' "$(cat "$LOG")" 'not run again on this commit'; has 'MUTATION: 75.00%' "$out" 'the score kept'
+fresh; sed -i.bak 's/|        5 |         1 |          2 /|        1 |         0 |          3 /' "$OUT/mutate"; echo 1 >"$OUT/mutate.rc"; echo 'Final mutation score 25 under breaking threshold 50' >>"$OUT/mutate"
+out=$(gate mutation); is 3 $? 'a low score'; has 'MUTATION: 25.00%, below mutation_min 70' "$out" 'is a failure'; is ran "$(ev .checks.mutation.result)" 'of a run that happened'
+fresh; echo 'mutate: command not found: "node"' >"$OUT/mutate"; out=$(gate full); is 6 $? 'mutation testing that cannot run'
+has 'MUTATION: not run (src/a.ts: mutate: command not found: "node")' "$out" 'with its reason'; is failed "$(ev .checks.mutation.result)" 'recorded'; has 'command not found' "$(ev .checks.mutation.reason)" 'with it'; is '[]' "$(ev '.checks.mutation.files | tojson')" 'covering nothing'
+fresh; echo 1 >"$OUT/linter.rc"; : >"$LOG"; out=$(gate full); has 'MUTATION: not run yet' "$out" 'waits for the rest'; hasnt mutate "$(cat "$LOG")" 'really'; echo 0 >"$OUT/linter.rc"; echo 0 >"$OUT/mutate.rc"
+fresh; echo 'all fine' >"$OUT/mutate"; out=$(gate mutation); is 0 $? 'a score nobody can read'; has 'MUTATION: unknown (no score' "$out" 'is said'
+# muter: a file name, a line, an operator; build errors count for nothing; two runs are added up, not averaged
+settings '.stack = "swift" | .src = ["src/*", "Pk/*"] | del(.coverage_file) | .commands.mutation = "muter run --files-to-mutate" | .mutation_packages = ["Pk"]'
+echo s >src/A.swift; mkdir -p Pk; echo s >Pk/P.swift; echo x >Pk/Package.swift; printf 'executable: /usr/bin/swift\narguments:\n- test\n' >Pk/muter.conf.yml; git add -A; git commit -qm swift; : >"$LOG"
+cat >"$OUT/muter" <<'S'
+File            Applied Mutation Operator       Mutation Test Result
+----            -------------------------       --------------------
+A.swift:3   RelationalOperatorReplacement   mutant survived
+A.swift:4   RelationalOperatorReplacement   mutant killed (test failure)
+A.swift:5   RemoveSideEffects   build error
+A.swift:6   RemoveSideEffects   mutant killed (time out)
+Of the 4 mutants introduced into your code, your test suite killed 2.
+Mutation Score of Test Suite: 66%
+S
+out=$(gate mutation); is 0 $? "muter: $out"; is 2 "$(grep -c '^muter run' "$LOG")" 'one run for the package, one for the rest'
+has 'MUTATION: 66.67%' "$out" 'the score over both'; has 'survived: src/A.swift:3 RelationalOperatorReplacement' "$out" 'with the whole path'
+fresh; echo "Muter wasn't able to discover any code it could mutation test." >"$OUT/muter"; echo 255 >"$OUT/muter.rc"; out=$(gate mutation); is 0 $? 'nothing to change'; has 'MUTATION: n/a' "$out" 'is no failure'
+
+# --- Xcode: counts, failures and coverage come from the bundle -------------------------------------------------------------
+settings '.stack = "swift" | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
+echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"
+cat >"$OUT/xcrun.do" <<'S'
+case "$*" in
+  *test-results*) printf '%s' '{"passedTests": 41, "failedTests": 1, "testFailures": [{"targetName": "ATests", "testIdentifierString": "CartTests/testAdd()", "failureText": "expected 2\ngot 3"}]}' ;;
+  *--json*) echo '{"targets": [{"name": "A.app", "coveredLines": 90, "executableLines": 100}, {"name": "Core.framework", "coveredLines": 10, "executableLines": 100}, {"name": "ATests.xctest", "coveredLines": 9, "executableLines": 9}]}' ;;
+esac
+S
+out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (A.app 90.00%, Core.framework 10.00%)' "$out" 'coverage without the tests themselves'
+fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
+
+# --- one at a time, waiting, a run that was stopped --------------------------------------------------------------------------
+settings '.commands.test_suites.e2e.paths = ["src/*"]'; echo 'sleep 3' >"$OUT/linter.do"; gate targeted >"$tmp/first" & sleep 1.5
+out=$(gate targeted); is 4 $? 'a second one'; has 'running on feat/1-a already' "$out" 'is refused'
+out=$(TDD_GATE_WAIT=1 gate wait); is 4 $? 'still going'; has 'wait again' "$out" 'says so'
+out=$(gate wait); is 0 $? 'wait'; wait; is "$out" "$(cat "$tmp/first")" 'the same summary'
+fresh; echo 'sleep 30' >"$OUT/linter.do"; ("$shell" "$T/gate" targeted >/dev/null 2>&1) & sleep 1.5; pkill -TERM -f "$T/gate targeted"; wait
+out=$(gate wait); is 6 $? 'stopped'; has 'RESULT: blocked (stopped before it ended)' "$out" 'is not a pass'
+jq '.state = "running"' "$G/result.json" >"$tmp/r"; cp "$tmp/r" "$G/result.json"; echo 1 >"$G/beat"; out=$(gate wait); is 6 $? 'killed outright'; has 'was stopped before it ended' "$out" 'noticed by its silence'
+rm "$OUT/linter.do"; out=$(gate targeted); is 0 $? 'and the next one runs'
+for bad in "" all "full now" "targeted src" "plan" "step"; do
+  # shellcheck disable=SC2086  # words
+  gate $bad >/dev/null; is 2 $? "usage: $bad"
+done
+
+# --- what leaves the sandbox: device-run's runs, and exactly what the person's settings exclude ---------------------------------
+export TDD_OUTSIDE=1; settings '.stack = "swift" | del(.coverage_file, .coverage_min) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict", format_check: "formatter --check", test_suites: {pk: "e2e run"}}'
+is '' "$(gate plan full)" 'nothing excluded: nothing leaves'
+echo '{"sandbox": {"excludedCommands": ["xcodebuild *", "linter --strict", "formatter"]}}' >"$HOME/.claude/settings.json"
+is 'gate step lint|gate step test' "$(gate plan full | paste -sd '|' -)" 'a prefix with *, else the whole command'
+settings '.stack = "swift" | del(.coverage_file) | .devices = ["iPhone 17"] | .commands = {test: "xcodebuild test {destinations}", lint: "linter --strict", mutation: "muter run --files-to-mutate"}'
+echo s >src/B.swift; git add -A; git commit -qm b
+is "gate step lint|device-run --timeout 120 test|device-run --timeout 120 mutation src/A.swift src/B.swift|" "$(gate plan full | grep -v Pk | paste -sd '|' -)|" 'with a pool of simulators'
+guard() {   # guard ROLE COMMAND : outside, as hooks run
+  jq -cn --arg a "$1" --arg c "$2" --arg d "$app" --arg s "s$RANDOM$RANDOM" '{agent_type: $a, agent_id: "x", session_id: $s, tool_use_id: "t", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' \
+    | CLAUDE_PROJECT_DIR="$app" "$shell" "$T/guard.sh" 2>&1
+}
+settings '.stack = "swift" | del(.coverage_file) | .commands = {test: "unit-tests", lint: "linter --strict"}'
+echo 'echo "outside=${TDD_OUTSIDE_RUN:-0}" >>"$LOG"' >"$OUT/linter.do"; cp "$OUT/linter.do" "$OUT/unit-tests.do"
+out=$(guard verifier "\"$T/gate\" full"); is 0 $? "the guard lets the verifier: $out"
+gate full >/dev/null; is 'linter --strict|outside=1|unit-tests|outside=0' "$(sed 's/ $//' "$LOG" | paste -sd '|' -)" 'only the excluded command ran outside'
+guard verifier "\"$T/gate\" full" >/dev/null; sleep 1; fresh; echo 'sleep 2' >"$OUT/linter.do"; gate full >/dev/null; for _ in 1 2 3 4 5; do [ -n "$(ls "$D/outside" 2>/dev/null)" ] || break; sleep 1; done
+is '' "$(ls "$D/outside")" 'nothing stays behind'
+(TDD_OUTSIDE_RUN=1 "$shell" "$T/gate" step test >/dev/null 2>&1); [ $? -ne 0 ] && ok || ko 'a command the settings do not name never runs outside'
+for a in implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
+for bad in 'plan full' 'step lint' '' 'full now' 'targeted --base x'; do guard verifier "\"$T/gate\" $bad" >/dev/null; is 2 $? "the guard refuses gate $bad"; done
+guard verifier "\"$T/gate\" wait" >/dev/null; is 0 $? 'gate wait'
+
+echo "gate tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
+[ "$fail" -eq 0 ]

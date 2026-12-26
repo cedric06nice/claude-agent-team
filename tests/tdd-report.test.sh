@@ -104,18 +104,19 @@ expect_same 'full run: whole report' '# Run report: feat/9-filter
 
 - Agents: 7 runs over 21m 40s
 - Tokens: 4.1k in, 3.5k cached, 1.1k out
+- Cost at list price: $0.00 (main session not counted, agents $0.00)
 - Loops: test-review 1, verify 3 (2 planned, 1 retry), refactor 1
 - Guard refusals: 3
 
-| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Status |
-|---|---|---|---|---|---|---|---|
-| requirements-analyst | 1 | claude-sonnet-5-5 | 1m 30s | 1.0k | 1.0k | 80 | done 1 |
-| branch-preparer | 1 | claude-haiku-5-5 | 30s | 505 | 0 | 20 | done 1 |
-| verifier | 3 | claude-haiku-5-5 | 3m 05s | 2.6k | 2.5k | 1.0k | done 1, failed 1, unfinished 1 |
-| test-reviewer | 1 | unknown | 30s | 7 | 0 | 3 | done 1 |
-| refactorer | 1 | unknown | unknown | 0 | 0 | 0 | unfinished 1 |
+| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Cost | Status |
+|---|---|---|---|---|---|---|---|---|
+| requirements-analyst | 1 | claude-sonnet-5-5 | 1m 30s | 1.0k | 1.0k | 80 | $0.00 | done 1 |
+| branch-preparer | 1 | claude-haiku-5-5 | 30s | 505 | 0 | 20 | $0.00 | done 1 |
+| verifier | 3 | claude-haiku-5-5 | 3m 05s | 2.6k | 2.5k | 1.0k | $0.00 | done 1, failed 1, unfinished 1 |
+| test-reviewer | 1 | unknown | 30s | 7 | 0 | 3 | $0.00 | done 1 |
+| refactorer | 1 | unknown | unknown | 0 | 0 | 0 | $0.00 | unfinished 1 |
 
-Not counted: time for 2 unfinished runs; tokens for 2 runs without a transcript.
+Not counted: time for 2 unfinished runs; tokens for 2 runs without a transcript; the main session, which has no transcript here; the cost of a model with no known price.
 
 ## Guard refusals
 
@@ -129,15 +130,21 @@ expect_same '--out: nothing on stdout' '' "$(cat "$tmp/out")"
 if grep -qF '| verifier | 3 |' "$tmp/r.md"; then ok; else ko '--out: report written to the file'; fi
 
 rep --branch feat/8-other; expect_code '--branch: exit 0' 0 $?
-if grep -qF '| implementer | 1 | unknown | 50s | 0 | 0 | 0 | done 1 |' "$tmp/out"; then ok; else ko "--branch: reports that branch ($(cat "$tmp/out"))"; fi
+if grep -qF '| implementer | 1 | unknown | 50s | 0 | 0 | 0 | $0.00 | done 1 |' "$tmp/out"; then ok; else ko "--branch: reports that branch ($(cat "$tmp/out"))"; fi
 if grep -qF 'requirements-analyst' "$tmp/out"; then ko '--branch: later base events of the session stay out'; else ok; fi
 
 # number and time formats
 rm -rf "$runs"; git -C "$proj" switch -q -c feat/10-big
-st s 0 implementer big feat/10-big
-sp s 3725 implementer big feat/10-big 'done'
+lead() {   # lead SESSION T ROLE ID BRANCH EVENT [BASE] : an event that names the main session's transcript
+  ev "$1" "$(jq -cn --arg s "$1" --argjson t "$2" --arg r "$3" --arg i "$4" --arg b "$5" --arg e "$6" --argjson base "${7:-false}" --arg m "$tx/$1.main.jsonl" --arg x "$tx/$4.jsonl" \
+    '{v: 1, t: $t, session: $s, event: $e, role: $r, agent_id: $i, branch: $b, base: $base, main: $m} + (if $e == "stop" then {status: "done", transcript: $x} else {} end)')"
+}
+at() { jq -c --arg t "$(jq -rn --argjson t "$1" '$t | todate | sub("Z$"; ".123Z")')" '. + {timestamp: $t}'; }   # at EPOCH : the message on stdin, sent then
+lead s 0 implementer big feat/10-big start
+lead s 3725 implementer big feat/10-big stop
+msg k1 claude-opus-5-6 0 0 0 1 | at 5 >"$tx/s.main.jsonl"
 msg g1 claude-opus-5-5 1234567 0 999 1000 >"$tx/big.jsonl"
-rep; if grep -qF '| implementer | 1 | claude-opus-5-5 | 1h 02m | 1.23M | 999 | 1.0k | done 1 |' "$tmp/out"; then ok; else ko "formats: hours and millions ($(cat "$tmp/out"))"; fi
+rep; if grep -qF '| implementer | 1 | claude-opus-5-5 | 1h 02m | 1.23M | 999 | 1.0k | $4.96 | done 1 |' "$tmp/out"; then ok; else ko "formats: hours and millions ($(cat "$tmp/out"))"; fi
 if grep -qF -- '- Agents: 1 runs over 1h 02m' "$tmp/out"; then ok; else ko 'formats: summary wall time'; fi
 if grep -qF -- '- Guard refusals: 0' "$tmp/out"; then ok; else ko 'formats: zero refusals'; fi
 if grep -qF '## Guard refusals' "$tmp/out"; then ko 'formats: no refusal section when there are none'; else ok; fi
@@ -222,6 +229,74 @@ No events logged for this branch: start the run from step 1.' "$(cat "$tmp/out")
 git -C "$proj" checkout -q --detach
 rep; expect_code 'detached without --branch: exit 1' 1 $?
 expect_err 'detached: says so' '--branch'
+
+# --- the main session, and what each branch cost ----------------------------------------
+git -C "$proj" switch -q -c feat/13-cost
+# sess-m plans on main, works feat/13-cost, then feat/14-next: each request counts for the branch of the next event
+lead sess-m 1000 requirements-analyst m1 main start true
+lead sess-m 1100 requirements-analyst m1 main stop true
+lead sess-m 1200 implementer m2 feat/13-cost start
+lead sess-m 1300 implementer m2 feat/13-cost stop
+lead sess-m 1400 implementer m3 feat/14-next start
+lead sess-m 1500 implementer m3 feat/14-next stop
+{ msg p1 claude-opus-5-6 1000000 0 0 0 | at 990; msg p1 claude-opus-5-6 1000000 0 0 100000 | at 991   # one request, two chunks: $4 + $2
+  msg p2 claude-opus-5-6 0 1000000 5000000 0 | at 1250 | jq -c '.message.usage.cache_creation = {ephemeral_1h_input_tokens: 500000, ephemeral_5m_input_tokens: 500000}'   # $2.50 + $4 + $1
+  msg p3 claude-sonnet-5-6 1000000 0 0 0 | at 1350   # before the first event of feat/14-next: $2 there
+  msg p4 claude-sonnet-5-6 1000000 0 0 0 | at 9000   # after the last event: $2 there
+  msg p5 claude-opus-5-6 9000000 0 0 0 | at 1250 | jq -c '.isSidechain = true'   # an agent's own, counted from its transcript
+  msg p6 '<synthetic>' 0 0 0 0 | at 1250
+} >"$tx/sess-m.main.jsonl"
+msg q1 claude-haiku-5-5 1000 0 0 0 >"$tx/m1.jsonl"                 # 1,000 x $0.10
+msg q2 claude-haiku-5-5 1000000 0 0 1000000 >"$tx/m2.jsonl"        # over 100k tokens in, so five times: $0.50 + $2.50
+msg q3 claude-sonnet-5-6 500000 0 0 0 >"$tx/m3.jsonl"              # $1
+rep; grep -E '^- Cost|main session' "$tmp/out" >"$tmp/cost"
+expect_same 'main session: counted for its branch, cost by kind of token' '- Cost at list price: $16.50 (main session $13.50, agents $3.00)
+| main session | - | claude-opus-5-6 | - | 2.00M | 5.00M | 100.0k | $13.50 | - |' "$(cat "$tmp/cost")"
+rep --branch feat/14-next --json; expect_same '--json: the later branch has the later requests' '{"main":4,"agents":1,"n":1,"unknown":false}' "$(jq -c '{main: .main.cost, agents: .agents.cost, n: .agents.n, unknown}' "$tmp/out")"
+
+rep --save; expect_code '--save: exit 0' 0 $?
+expect_same '--save: nothing on stdout' '' "$(cat "$tmp/out")"
+if grep -qF '# Run report: feat/13-cost' "$proj/.git/tdd-team/report.md" && grep -qF '# Resume: feat/13-cost' "$proj/.git/tdd-team/resume.md"; then ok; else ko '--save: report and resume summary'; fi
+rep --branch feat/14-next --save
+rep --all; expect_code '--all: exit 0' 0 $?
+expect_same '--all: one line per branch, the dearest first, with the sum' '# Cost per branch
+
+Tokens at list price, to compare runs with: not a bill.
+
+| Branch | Last run | Agents | Main session | Its agents | Total |
+|---|---|---|---|---|---|
+| feat/13-cost | 1970-01-01 | 2 | $13.50 | $3.00 | $16.50 |
+| feat/14-next | 1970-01-01 | 1 | $4.00 | $1.00 | $5.00 |
+| **All** | | 3 | $17.50 | $4.00 | $21.50 |' "$(cat "$tmp/out")"
+(cd "$proj" && git worktree add -q "$tmp/wt" -b feat/15-tree 2>/dev/null; cd "$tmp/wt" && "$shell" "$report" --all >"$tmp/out" 2>"$tmp/err")
+if grep -qF '| feat/13-cost |' "$tmp/out"; then ok; else ko '--all: the same list in every worktree'; fi
+rep --all --branch x; expect_code '--all takes no branch' 2 $?
+rep --all --json; expect_code 'one mode at a time' 2 $?
+
+# the totals of a transcript are read again only when it grew
+kept="$proj/.git/tdd-team/runs/sess-m/usage/m2.json"
+jq -c '.cost = 7' "$kept" >"$tmp/kept" && cp "$tmp/kept" "$kept"
+rep; if grep -qF 'agents $7.00)' "$tmp/out"; then ok; else ko "kept totals: used while the transcript is the same ($(grep Cost "$tmp/out"))"; fi
+msg q4 claude-haiku-5-5 0 0 0 0 >>"$tx/m2.jsonl"
+rep; if grep -qF 'agents $3.00)' "$tmp/out"; then ok; else ko "kept totals: read again once it grew ($(grep Cost "$tmp/out"))"; fi
+
+# a model with no known price: said, never guessed
+msg r1 some-new-model 1000000 0 0 0 | at 1250 >>"$tx/sess-m.main.jsonl"
+rep; if grep -qF 'Not counted: the cost of a model with no known price.' "$tmp/out"; then ok; else ko "unknown price: said ($(tail -3 "$tmp/out"))"; fi
+
+# how long the gate's checks took, on this branch only
+printf '%s\n' '{"t":1,"branch":"feat/13-cost","gate":"coverage","result":"passed","seconds":100}' '{"t":2,"branch":"feat/13-cost","gate":"coverage","result":"failed","seconds":30}' \
+  '{"t":3,"branch":"feat/13-cost","gate":"test_suites:e2e","result":"passed","seconds":5}' '{"t":4,"branch":"feat/x","gate":"lint","result":"passed","seconds":5}' 'junk' >"$proj/.git/tdd-team/gate-log.jsonl"
+rep; expect_same 'time per gate' '| Gate | Runs | Not passed | Time |
+|---|---|---|---|
+| coverage | 2 | 1 | 2m 10s |
+| suite e2e | 1 | 0 | 5s |' "$(sed -n '/^## Time per gate/,$p' "$tmp/out" | sed '1,2d')"
+
+# a run that never left the default branch has a report too
+git -C "$proj" switch -q main
+rep; if grep -qF '# Run report: main' "$tmp/out" && ! grep -qF 'No events' "$tmp/out"; then ko 'on main: a run that went on to a branch is not its own'; else ok; fi
+lead sess-n 100 issue-filer n1 main start true; lead sess-n 160 issue-filer n1 main stop true
+rep; if grep -qF '| issue-filer | 1 |' "$tmp/out"; then ok; else ko "on main: work that stayed there is reported ($(cat "$tmp/out"))"; fi
 
 echo "tdd-report: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
