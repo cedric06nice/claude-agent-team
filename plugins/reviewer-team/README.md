@@ -112,6 +112,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | --- | --- | --- | --- | --- |
 | `guard.sh` | PreToolUse hook | allows or refuses each agent's command or file write | none | the run log in `<git dir>/reviewer-team/` |
 | `run-log.sh` | SubagentStart/Stop hooks | logs each agent run, rewrites the run report | none | `<git dir>/reviewer-team/` |
+| `wait-for-agents.sh` | PreToolUse hook | has the session wait for the agents it starts, where fork mode is off (`/tdd-team:init` turns it off) | none | nothing |
 | `review-gh` | pr-scout, pr-commenter | the only GitHub calls: PRs, threads, COMMENT reviews, commit status, labels | GitHub API | `<git dir>/reviewer-team/pr-N/` |
 | `review-workspace` | workspace-preparer | fetches a PR and checks it out in a worktree at its head sha | github.com (git fetch) | `<git dir>/reviewer-team/pr-N/` |
 | `review-run` | validator | runs one gate command from `.claude/paths.json` on the default branch in that worktree; the release checks call tdd-team's `tdd-release` by path | whatever the project's own command reaches (inside the sandbox) | the worktree |

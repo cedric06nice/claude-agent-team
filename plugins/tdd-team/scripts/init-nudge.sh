@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # tdd-team SessionStart hook: in a git repository without .claude/paths.json, suggest /tdd-team:init;
 # in one set up for the team but with the Bash sandbox off, say so; with it on but missing entries the
-# installed init would add (settings from an older plugin), say which. Names in CLAUDE.md or paths.json that are
+# installed init would add (settings from an older plugin), say which. The same when sessions here cannot wait for
+# their agents. Names in CLAUDE.md or paths.json that are
 # not true here are said too.
 # Only ever prints: it writes nothing and always exits 0, so it can never block a session.
 # Written for bash 3.2 (macOS /bin/bash).
@@ -38,6 +39,12 @@ if [ -f "$root/.claude/paths.json" ]; then
   else
     add 'tdd-team: the Bash sandbox is off in this repository, so the team runs project commands unconfined. Run /tdd-team:init to turn it on.' \
       'The Bash sandbox is off in this repository, so the tdd-team agents would run test, lint and format commands unconfined. Suggest the user run /tdd-team:init, which turns it on in .claude/settings.local.json.'
+  fi
+  # settings files, and the environment this session started with (their "env" ends up there too)
+  if [ -z "${CLAUDE_CODE_FORK_SUBAGENT:-}" ] && ! cat "$root/.claude/settings.local.json" "$root/.claude/settings.json" "${HOME:-/nonexistent}/.claude/settings.json" 2>/dev/null \
+      | jq -e -n '[inputs | objects | .env | objects | has("CLAUDE_CODE_FORK_SUBAGENT")] | any' >/dev/null 2>&1; then
+    add 'tdd-team: sessions here cannot wait for their agents, which makes every run cost more. Run /tdd-team:init to change that, then restart the session.' \
+      'Sessions in this repository cannot wait for their agents (fork mode is on), so each agent that ends costs an extra request of the whole context. Suggest the user run /tdd-team:init, which sets CLAUDE_CODE_FORK_SUBAGENT to 0 in .claude/settings.local.json, and then restart the session.'
   fi
   # names in CLAUDE.md and paths.json that are not true here (a placeholder of the template, a file that is not there)
   wrong=$(cd "$root" && "$BASH" "$init" --check-facts 2>/dev/null </dev/null); code=$?

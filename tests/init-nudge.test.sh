@@ -14,6 +14,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/nudge-test.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 HOME="$tmp/home"
+export CLAUDE_CODE_FORK_SUBAGENT=0   # sessions that can wait for their agents; its own cases are below
 mkdir -p "$HOME"
 
 pass=0 fail=0
@@ -36,6 +37,18 @@ git init -q "$tmp/ready"; mkdir -p "$tmp/ready/.claude" "$tmp/ready/sub"; echo '
 echo '{"sandbox": {"enabled": true}}' >"$tmp/ready/.claude/settings.local.json"
 run "$tmp/ready"; expect_silent 'paths.json present, sandbox on: silent' $?
 run "$tmp/ready/sub"; expect_silent 'paths.json present, started in a subfolder: silent' $?
+
+# sessions that cannot wait for their agents: say so, unless a settings file or the session has the switch
+export -n CLAUDE_CODE_FORK_SUBAGENT
+run "$tmp/ready"; code=$?
+if [ "$code" -eq 0 ] && jq -e '(.systemMessage | contains("wait for their agents") and contains("/tdd-team:init")) and (.hookSpecificOutput.additionalContext | contains("CLAUDE_CODE_FORK_SUBAGENT"))' "$tmp/out" >/dev/null 2>&1; then ok; else ko "cannot wait: nudges ($(cat "$tmp/out"))"; fi
+echo '{"sandbox": {"enabled": true}, "env": {"CLAUDE_CODE_FORK_SUBAGENT": "1"}}' >"$tmp/ready/.claude/settings.local.json"
+run "$tmp/ready"; expect_silent 'fork mode chosen here: silent' $?
+echo '{"sandbox": {"enabled": true}}' >"$tmp/ready/.claude/settings.local.json"
+mkdir -p "$HOME/.claude"; echo '{"env": {"CLAUDE_CODE_FORK_SUBAGENT": "0"}}' >"$HOME/.claude/settings.json"
+run "$tmp/ready"; expect_silent 'switched off for the user: silent' $?
+rm -f "$HOME/.claude/settings.json"
+export CLAUDE_CODE_FORK_SUBAGENT
 
 # a repository set up for the team, with the Bash sandbox off: say so
 expect_sandbox_nudge() {   # expect_sandbox_nudge NAME CODE

@@ -11,6 +11,7 @@ You lead the review of open pull requests. You plan, delegate, triage and decide
 
 ## Pipeline
 Pass each agent only what it needs: the PR number, the workspace path, the previous agent's NEXT_INPUT. Never whole transcripts.
+Agents started in one message run side by side and come back together; where the session can wait for them (`run_in_background: false`), it does.
 
 1. **Scout** — `pr-scout` (with the number when one PR was asked for). Show the merge mode, then one line per PR: due, release, or skipped and why.
 2. For each due or release PR, one PR at a time:

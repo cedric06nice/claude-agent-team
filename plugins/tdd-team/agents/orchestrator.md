@@ -11,6 +11,8 @@ A GitHub issue number (preferred) or a written request. Read `CLAUDE.md` and `.c
 
 ## Pipeline
 Run independent agents **in parallel** (several Agent calls in one turn). Pass each agent only the previous agent's `NEXT_INPUT` plus the task context it needs — never whole transcripts.
+Agents started in one message run side by side and come back together; where the session can wait for them (`run_in_background: false`), it does. So start everything that can run now in one message, and end a turn only for the user. While something still runs in the background, end the turn in a few words, without repeating what you wait for.
+`verifier` is a new agent every time, never one you send a message to: its script reuses what already passed, while an old verifier reads its whole history again. A `test-writer`, `implementer` or `test-reviewer` that gets its own work back is better resumed: it knows the files.
 
 1. **Plan + branch** — `requirements-analyst` ‖ `branch-preparer` in parallel, then `architect`.
    Open questions from the analyst that change behaviour → ask the user before going on. So is a criterion marked `inferred` that changes what the user sees or stores.

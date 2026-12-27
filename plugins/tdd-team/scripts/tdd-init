@@ -21,7 +21,7 @@
 #                               template, a version file that does not exist), as "<what><TAB><what to do>"
 #
 # Also turns on the Bash sandbox for the repository in .claude/settings.local.json (merged,
-# kept out of git). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
+# kept out of git), and lets its sessions wait for their agents (CLAUDE_CODE_FORK_SUBAGENT). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
 # "changelog" when the repo already keeps a CHANGELOG.md listed under notes), and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
 # Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 something found by --check-sandbox or --check-facts,
@@ -324,11 +324,20 @@ fi
 
 # --- the Bash sandbox: writing it (computed above) ------------------------------------
 local_cfg=.claude/settings.local.json
+# A setting that decides what the leading session costs, in the same file.
+# With fork mode on, the default since Claude Code 2.1.302, a session cannot wait for its agents: every one that ends
+# wakes it again, and each time it reads its whole context to say nothing. A value someone chose is left alone.
+settings_have() {   # settings_have JQ-FILTER : true in one of the settings files that apply here
+  { cat "$local_cfg" .claude/settings.json "${HOME:-/nonexistent}/.claude/settings.json" 2>/dev/null || true; } \
+    | jq -e -n "[inputs | objects | $1] | any" >/dev/null 2>&1
+}
+settings_have '(.env | objects | has("CLAUDE_CODE_FORK_SUBAGENT"))' \
+  || want_sb=$(jq '. + {env: {CLAUDE_CODE_FORK_SUBAGENT: "0"}}' <<<"$want_sb") || die "cannot build the settings"
 [ -L "$local_cfg" ] && die "refusing to write through a symlink: $local_cfg"
 if [ ! -f "$local_cfg" ]; then
   mkdir -p .claude || die "cannot create .claude"
   if printf '%s\n' "$want_sb" 2>/dev/null >"$local_cfg"; then
-    say "wrote the Bash sandbox settings to $local_cfg"
+    say "wrote the Bash sandbox and session settings to $local_cfg"
   else
     outside="$outside $local_cfg"
   fi
@@ -345,7 +354,7 @@ else
     say "$local_cfg unchanged"
   else
     if printf '%s\n' "$merged" 2>/dev/null >"$local_cfg"; then
-      say "updated the sandbox in $local_cfg"
+      say "updated the sandbox and session settings in $local_cfg"
     else
       outside="$outside $local_cfg"
     fi
