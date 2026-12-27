@@ -208,6 +208,17 @@ for bad in "" all "full now" "targeted src" "plan" "step"; do
   gate $bad >/dev/null; is 2 $? "usage: $bad"
 done
 
+# --- gate tests: for the agents at work, apart from the verifier's own result ---------------------------------------------------
+settings .; gate targeted >/dev/null; cp "$G/result.json" "$tmp/r"; fresh
+out=$(gate tests); is 0 $? "tests: $out"; is 'one test/a.test.ts|e2e run' "$(paste -sd '|' - <"$LOG")" 'the tests and their suite, no lint'
+has 'SELECTED: test/a.test.ts' "$out" 'names them'; cmp -s "$tmp/r" "$G/result.json" && ok || ko 'the result of the verify was touched'
+is "$out" "$(gate wait tests)" 'its own wait'
+echo 1 >"$OUT/one.rc"; echo 'a.test.ts:3 error: expected 2 got 3' >"$OUT/one"; out=$(gate tests); is 3 $? 'a failure'; has 'expected 2 got 3' "$out" 'with its reason'; has 'SUITE e2e' "$out" 'the rest still runs'
+echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
+rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts
+echo 'sleep 3' >"$OUT/one.do"; gate tests >/dev/null & sleep 1.5
+out=$(gate tests); is 4 $? 'two writers at once'; has 'wait tests, then run this again' "$out" 'the second one waits and runs after it'; wait; rm "$OUT/one.do"
+
 # --- what leaves the sandbox: device-run's runs, and exactly what the person's settings exclude ---------------------------------
 export TDD_OUTSIDE=1; settings '.stack = "swift" | del(.coverage_file, .coverage_min) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict", format_check: "formatter --check", test_suites: {pk: "e2e run"}}'
 is '' "$(gate plan full)" 'nothing excluded: nothing leaves'
@@ -233,7 +244,9 @@ gate full >/dev/null; is 'linter --strict|outside=1|unit-tests|outside=0' "$(sed
 guard verifier "\"$T/gate\" full" >/dev/null; sleep 1; fresh; echo 'sleep 2' >"$OUT/linter.do"; gate full >/dev/null; for _ in 1 2 3 4 5; do [ -n "$(ls "$D/outside" 2>/dev/null)" ] || break; sleep 1; done
 is '' "$(ls "$D/outside")" 'nothing stays behind'
 (TDD_OUTSIDE_RUN=1 "$shell" "$T/gate" step test >/dev/null 2>&1); [ $? -ne 0 ] && ok || ko 'a command the settings do not name never runs outside'
-for a in implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
+for a in test-writer test-reviewer implementer refactorer; do for c in tests 'wait tests'; do guard $a "\"$T/gate\" $c" >/dev/null; is 0 $? "$a runs gate $c"; done; done
+guard verifier "\"$T/gate\" tests" >/dev/null; is 2 $? 'not the verifier: it proves nothing'
+for a in test-writer implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
 for bad in 'plan full' 'step lint' '' 'full now' 'targeted --base x'; do guard verifier "\"$T/gate\" $bad" >/dev/null; is 2 $? "the guard refuses gate $bad"; done
 guard verifier "\"$T/gate\" wait" >/dev/null; is 0 $? 'gate wait'
 

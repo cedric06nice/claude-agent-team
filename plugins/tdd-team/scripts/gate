@@ -2,15 +2,17 @@
 # gate — run every check of a verify in one call, sum them up and keep the proof.
 #
 #   gate targeted        the tests the change touches (test-select), lint, format check, complexity
+#   gate tests           only the tests the change touches, for the agents that write tests and code while they work: one
+#                        call that waits and says what failed. It proves nothing: its results are in gates/<branch>/tests
 #   gate full [--final]  lint, format check, complexity, all tests with coverage, the extra suites, diff coverage, then
 #                        mutation testing when all of that passed, then (--final) the final suites
 #   gate final           only the suites marked "final": true (UI tests), on a clean commit
 #   gate mutation [FILE...]  only mutation testing: on the changed source files, or on these, changed or not
-#   gate wait            wait for the gate running on this branch and print its summary (again)
+#   gate wait [tests]    wait for the gate (or gate tests) running on this branch and print its summary (again)
 #   gate plan MODE       for the guard: the calls of MODE that have to leave the Bash sandbox, one per line
 #   gate step KEY        for gate itself: one such command (see outside.sh)
 #
-# The verifier's only command. A model used to start each check, wait for it and copy the figures; now it reads one
+# The verifier's only command (but gate tests is not for it). A model used to start each check, wait for it and copy the figures; now it reads one
 # summary, and no step can be forgotten or misread. The summary's lines go into the hand-back as they are:
 #   MODE: / TESTS: / COVERAGE: / SUITE <name>: / DIFF_COVERAGE: / COMPLEXITY: / LINT: / FORMAT: / MUTATION: …
 #   a failed line has the shortest useful part of its output below it, and "log:" the file with all of it
@@ -33,16 +35,17 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: gate targeted | full [--final] | final | mutation [FILE...] | wait" >&2; exit 2; }
+usage() { echo "usage: gate targeted | tests | full [--final] | final | mutation [FILE...] | wait [tests]" >&2; exit 2; }
 die() { echo "gate: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/outside.sh
 . "$here/outside.sh"
-planning=0 key="" given=()   # given: the files mutation testing was asked for by name
+planning=0 key="" area="" given=()   # given: the files mutation testing was asked for by name
 case "$*" in
   targeted|full|"full --final"|final|mutation|wait) mode=$1 ;;
-  "plan targeted"|"plan full"|"plan full --final"|"plan final"|"plan mutation") planning=1; shift; mode=$1 ;;
+  tests|"wait tests") mode=$1 area=/tests ;;
+  "plan targeted"|"plan tests"|"plan full"|"plan full --final"|"plan final"|"plan mutation") planning=1; shift; mode=$1 ;;
   "mutation "?*) mode=mutation; given=("${@:2}") ;;
   "plan mutation "?*) planning=1 mode=mutation; given=("${@:3}"); shift ;;
   "step mutation:"?*) mode=step key=$2; given=("${@:3}"); outside_join gate "$@" ;;
@@ -67,7 +70,7 @@ root=$(cd "$root" && pwd -P); cd "$root" || die "cannot enter $root"
 settings_load "$root" || die "$cfg_err"
 common=$(git_common "$root"); [ -n "$common" ] || die "no git directory"
 branch=$(git symbolic-ref -q --short HEAD) || branch="detached"
-dir="$common/tdd-team/gates/$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '-')"
+dir="$common/tdd-team/gates/$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '-')$area"
 cfg() { jq -r "$@" <<<"$cfg_json"; }
 stack=$(cfg '.stack // empty')
 pooled=$(cfg 'if (.devices | arrays | length) > 0 then 1 else 0 end'); pooled=${pooled:-0}
@@ -127,9 +130,9 @@ fi
 keys=(); [ "$mode" != targeted ] || keys=(lint format_check)
 full_test="test"; [ -z "$(command_of coverage)" ] || full_test=coverage
 case "$mode" in
-  targeted)
+  targeted|tests)
     select_tests
-    if grep -q '^COMMAND: none (' <<<"$selection"; then keys[2]="test"; else keys[2]=targeted; fi
+    if grep -q '^COMMAND: none (' <<<"$selection"; then keys[${#keys[@]}]="test"; else keys[${#keys[@]}]=targeted; fi
     for s in $(sed -n 's/^SUITES: //p' <<<"$selection"); do [ "$s" = none ] || keys[${#keys[@]}]="suite:$s"; done
     n=$(grep -c '^FINAL_COMMAND: ' <<<"$selection"); for ((i = 1; i <= n; i++)); do keys[${#keys[@]}]="targeted-final:$i"; done ;;
   full)
@@ -164,7 +167,7 @@ if [ "$mode" = wait ]; then
   until=$((SECONDS + ${TDD_GATE_WAIT:-540}))
   while [ "$(jq -r .state "$dir/result.json" 2>/dev/null)" = running ]; do
     beating || { echo "RESULT: blocked (the gate $(jq -r .mode "$dir/result.json") was stopped before it ended: run it again, what passed on this commit is kept)"; exit 6; }
-    [ "$SECONDS" -lt "$until" ] || { echo "gate: still at $(cat "$dir/at" 2>/dev/null): run \"$here/gate\" wait again"; exit 4; }
+    [ "$SECONDS" -lt "$until" ] || { echo "gate: still at $(cat "$dir/at" 2>/dev/null): run \"$here/gate\" wait${area:+ tests} again"; exit 4; }
     sleep 1
   done
   finish
@@ -172,7 +175,7 @@ fi
 
 # --- run -------------------------------------------------------------------------------------------------------------
 mkdir -p "$dir" || die "cannot write $dir"
-lock_try "$dir/lock" || { echo "gate: one is running on $branch already, at $(cat "$dir/at" 2>/dev/null): \"$here/gate\" wait"; exit 4; }
+lock_try "$dir/lock" || { echo "gate: one is running on $branch already, at $(cat "$dir/at" 2>/dev/null): \"$here/gate\" wait${area:+ tests}${area:+, then run this again: it may not have your last changes}"; exit 4; }
 head=$(git rev-parse HEAD); start=$(date +%s) child="" summary="" failed="" blocked=""
 clean=true; [ -z "$(git status --porcelain)" ] || clean=false
 git ls-files -z --others --exclude-standard >"$dir/untracked"; tree=$(work_tree "$root") || tree=""
@@ -329,6 +332,7 @@ diff_command() {   # what the changed lines are depends on where the branch left
   b=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || b=origin/main
   printf 'diff-coverage %s from %s' "$([ -n "$(cfg '.coverage_file // empty')" ] && echo --lcov || echo --xcresult)" "$(git merge-base "$b" HEAD 2>/dev/null)"
 }
+log_name() { printf '%s.log' "$(tr -c 'a-z0-9_-' '-' <<<"$1" | sed 's/-*$//')"; }
 check() {   # check KEY : run one check, say how it went, keep the proof
   local k=$1 gate=$1 cmd log had b="" res=passed what
   cmd=$(command_of "$k")
@@ -338,7 +342,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
     return 0
   fi
   case "$k" in suite:*) gate="test_suites:${k#suite:}" ;; esac
-  log="$dir/$(tr -c 'a-z0-9_-' '-' <<<"$k" | sed 's/-*$//').log"
+  log="$dir/$(log_name "$k")"
   if had=$(was "$gate" "$cmd") && usable "$k" "$had"; then
     say "$what: passed on these files already$(jq -r '.note // ""' <<<"$had")"
     if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then coverage=$(jq -r '.figure // ""' <<<"$had") targets=$(jq -r '.targets // ""' <<<"$had") report=$(jq -r '.report // ""' <<<"$had"); covered; fi
@@ -454,13 +458,17 @@ mutation() {
 # --- the order: what is quick first, what is slow only when the rest passed ----------------------------------------------
 targets=""
 note=""
-[ "$mode" != targeted ] || say "SELECTED: $(sed -n 's/^TESTS: //p' <<<"$selection")"
+[[ $mode != targeted && $mode != tests ]] || say "SELECTED: $(sed -n 's/^TESTS: //p' <<<"$selection")"
 if [ "$mode" = final ] && [ "$clean" != true ]; then say "SUITES: not run (commit everything first)"; block "uncommitted files"
 else
   case "$mode" in targeted|full) complexity ;; esac
-  for k in ${keys[@]+"${keys[@]}"}; do check "$k"; done
-  if [ "$mode" = targeted ]; then
-    while IFS= read -r l; do [ -z "$l" ] || { say "$l"; fail "gap"; }; done < <(grep '^GAP ' <<<"$selection")
+  for k in ${keys[@]+"${keys[@]}"}; do
+    check "$k"
+    # code that does not build fails every other run the same way, minutes later
+    if [ "$mode" = tests ] && [ -n "$failed" ] && plain "$dir/$(log_name "$k")" | grep -qE 'BUILD FAILED|[Bb]uild failed|[Cc]ompilation failed'; then say "The rest was not run: the code does not build"; break; fi
+  done
+  if [ "$mode" = targeted ] || [ "$mode" = tests ]; then
+    while IFS= read -r l; do [ -z "$l" ] || { say "$l"; [ "$mode" = tests ] || fail "gap"; }; done < <(grep '^GAP ' <<<"$selection")
   fi
   [ "$mode" != full ] || diff_coverage
   if [ $mutants = 1 ]; then
