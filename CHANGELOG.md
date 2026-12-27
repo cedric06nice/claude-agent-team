@@ -3,6 +3,13 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.11.1] - 2026-12-27
+
+### Fixed
+
+- **tdd-team:** Stop a check that hangs
+- **tdd-team:** Mutate out of Documents
+
 ## [3.11.0] - 2026-12-27
 
 ### Added
