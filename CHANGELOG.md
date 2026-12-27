@@ -9,6 +9,10 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 - **tdd-team:** Mutate only changed lines on Swift
 
+### Fixed
+
+- **tdd-team:** Skip fetched and linked files
+
 ## [3.12.0] - 2026-12-27
 
 ### Added
