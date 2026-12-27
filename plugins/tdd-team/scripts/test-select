@@ -2,6 +2,7 @@
 # test-select — the tests a change affects, so inner loops run only those.
 #
 #   test-select [--base REF]
+#   test-select --files FILE...
 #
 # Reads the changed files (git diff --name-only <merge-base of REF>...HEAD, plus uncommitted and untracked
 # files; REF defaults to origin's default branch) and .claude/paths.json, and prints one line per decision:
@@ -29,17 +30,20 @@
 # Placeholders in commands.test_targeted: a word that is exactly {tests} becomes one word per test; a word
 # with text around {tests} (-only-testing:{tests}) is repeated once per test; {tests:|} becomes one word with
 # the tests joined by | (for regex filters such as swift test --filter).
+# --files (Swift): only the ids of the tests for these source files, one per line, changed or not. For mutation testing,
+# which runs them before all the others: a file is known there by the types it declares at the top, not by those inside them.
 # It never falls back to "run everything": an unmapped source file is a GAP, and no selection is COMMAND: none.
 # Exit 0 done (gaps included), 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
 set -uo pipefail
 export LC_ALL=C
 
 die() { echo "test-select: $*" >&2; exit 1; }
-usage="usage: test-select [--base REF]"
-base=""
+usage="usage: test-select [--base REF] | --files FILE..."
+base="" given=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; base=$2; shift 2 ;;
+    --files) shift; [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }; given=1; break ;;
     -h|--help) echo "$usage"; exit 0 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
@@ -56,7 +60,8 @@ cfg=.claude/paths.json
 settings_load "$root" || die "$cfg_err"
 stack=$(jq -r '.stack // empty' <<<"$cfg_json")
 
-if [ -z "$base" ]; then
+if [ $given = 1 ]; then base=HEAD
+elif [ -z "$base" ]; then
   base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=origin/main
 fi
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "unknown base: $base"
@@ -125,6 +130,12 @@ add_suite() {
   SUITES="$SUITES $1"; emit "SUITE $1 <- $2 ($3)"
 }
 
+decls() {   # decls FILE → the names of the Swift types it declares; for --files only those at the top, when there are any
+  local all top
+  all=$(grep -E '^[[:space:]]*((public|internal|final|private|fileprivate|open|@MainActor)[[:space:]]+)*(class|struct|enum|actor|protocol|extension)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "$1" 2>/dev/null)
+  if [ $given = 1 ]; then top=$(grep -v '^[[:space:]]' <<<"$all") && all=$top; fi
+  sed -E 's/.*(class|struct|enum|actor|protocol|extension)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2/' <<<"$all" | sort -u
+}
 # --- per-stack mapping ---------------------------------------------------------------------------
 swift_classes() {   # swift_classes FILE → the outermost test types in it; "-" when a @Test function is in no type
   # A type counts when it is named …Test(s), inherits XCTestCase, has @Suite (on its line or above it) or holds a
@@ -199,8 +210,7 @@ map_source() {   # map_source FILE : selects tests for one changed source file; 
             while IFS= read -r id; do [ -n "$id" ] && { add_test "$id" "$f" "uses $ty"; found=0; }; done < <(swift_ids "$t")
           fi
         done <<<"$all_tests"
-      done < <(grep -E '^[[:space:]]*((public|internal|final|private|fileprivate|open|@MainActor)[[:space:]]+)*(class|struct|enum|actor|protocol|extension)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' "$f" 2>/dev/null \
-                 | sed -E 's/.*(class|struct|enum|actor|protocol|extension)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2/' | sort -u) ;;
+      done < <(decls "$f") ;;
     *)
       while IFS= read -r t; do
         [ -n "$t" ] || continue
@@ -210,6 +220,13 @@ map_source() {   # map_source FILE : selects tests for one changed source file; 
   esac
   return $found
 }
+
+if [ $given = 1 ]; then
+  [ "$stack" = swift ] || die "--files is for Swift"
+  for f in "$@"; do map_source "$f"; done
+  [ -z "$TESTS" ] || tr ' ' '\n' <<<"${TESTS# }"
+  exit 0
+fi
 
 n=0
 while IFS= read -r f; do

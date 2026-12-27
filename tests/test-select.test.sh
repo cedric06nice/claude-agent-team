@@ -225,6 +225,19 @@ has 'GAP src/menu.ts' "$out" 'typescript: an end-to-end test closes no gap'
 has 'FINAL_COMMAND: bunx playwright test e2e/menu.test.ts' "$out" 'a suite may name its own targeted command'
 has $'\nCOMMAND: none' "$out" 'and nothing for the main runner'
 
+# --files: the tests of given files, changed or not, for mutation testing
+repo_for swift '{"stack":"swift","src":["MyApp/*"],"test":["MyAppTests/*"],"commands":{}}'
+mkdir -p MyApp MyAppTests
+printf 'extension Home {\n  struct Content {}\n}\n' >MyApp/Home.swift; printf '  struct Inner {}\n' >MyApp/Inner.swift; echo 'enum Alone {}' >MyApp/Alone.swift
+printf 'import XCTest\nfinal class HomeTests: XCTestCase {}\n' >MyAppTests/HomeTests.swift
+printf 'import XCTest\nfinal class HomeContentTests: XCTestCase {\n  let c = Home.Content()\n}\n' >MyAppTests/HomeContentTests.swift
+printf 'import XCTest\nfinal class HUDTests: XCTestCase {\n  let c = HUD.Content()\n  let i = Inner()\n}\n' >MyAppTests/HUDTests.swift
+seed "$tmp/o$n.git"
+out=$(run --files MyApp/Home.swift); [ "$(sort <<<"$out" | paste -sd ' ' -)" = 'MyAppTests/HomeContentTests MyAppTests/HomeTests' ] && ok || ko "--files, by the types at the top: $out"
+out=$(run --files MyApp/Inner.swift MyApp/Alone.swift); [ "$out" = MyAppTests/HUDTests ] && ok || ko "--files, only an indented type: $out"
+out=$(run --files MyApp/Alone.swift); [ $? -eq 0 ] && [ -z "$out" ] && ok || ko "--files, no test: $out"
+out=$(run --files); [ $? -eq 2 ] && ok || ko "--files without one: $out"
+
 # usage and errors
 out=$(run --bogus); [ $? -eq 2 ] && ok || ko "usage: $out"
 out=$(run --base nope); [ $? -eq 1 ] && ok || ko "unknown base: $out"

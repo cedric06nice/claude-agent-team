@@ -69,6 +69,9 @@ checked_nothing() {
 }
 # A mutation tool may end with an error although it did its work: a score under the tool's own limit (Stryker,
 # mutation_test), or files that hold nothing it could change (muter). mutation_ran : its output, on stdin, says it ran.
+# device-run takes a score back when the tests turned out to fail without any mutant.
 mutation_ran() {
-  grep -qE 'Final mutation score .* under breaking threshold|Quality rating:|Mutation Score of Test Suite:|able to discover any code it could mutation test'
+  local out; out=$(cat)
+  ! grep -q '^device-run: no score' <<<"$out" || return 1
+  grep -qE 'Final mutation score .* under breaking threshold|Quality rating:|Mutation Score of Test Suite:|able to discover any code it could mutation test' <<<"$out"
 }

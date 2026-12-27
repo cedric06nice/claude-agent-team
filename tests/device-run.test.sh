@@ -321,6 +321,49 @@ out=$(mut mutation --changed); [ $? -eq 2 ] && ok || ko "--changed without a fil
 cp "$tmp/p" "$w/.claude/paths.json"; echo p >"$w/MyApp/Package.swift"; out=$(lines MyApp/Package.swift); has 'no mutants on the changed lines' "$out" 'the manifest of a package'; rm "$w/MyApp/Package.swift"
 clean 'all of them'; git -C "$w" checkout -q -- .; mv "$tmp/bin/muter.ok" "$tmp/bin/muter"
 
+# an xcodebuild configuration: the tests of the files first, all of them only for a mutant those let through
+rel="$tmp/rel"; mkdir "$rel"
+cat >"$rel/xcodebuild" <<'X'
+#!/usr/bin/env bash
+some=all; for a in "$@"; do case "$a" in -only-testing:MyAppTests/*) some=related ;; esac; done
+echo "$some ${MUTER_ACTIVE_MUTANT:--} $*" >>"$XC_LOG"
+case " $* " in *' -showBuildSettings '*) exit ;; *' -enableCodeCoverage '*) mkdir -p DerivedData/Build; echo x >DerivedData/Build/Coverage.profdata; echo "$PWD/r.xcresult" ;; esac
+case " ${XC_FAIL:-} " in *" $some:${MUTER_ACTIVE_MUTANT:--} "*) echo "Test run with 9 tests failed after 1 second with 1 issue. ($some)"; exit 65 ;; *" hang:$some:${MUTER_ACTIVE_MUTANT:--} "*) sleep 60 ;; esac
+echo "passed ($some)"
+X
+cat >"$rel/muter" <<'X'
+#!/usr/bin/env bash
+c=$3; cp "$c" "$MUTER_CONF"; x=$(sed -n 's/^executable: "\(.*\)"/\1/p' "$c")
+say() { case "$2" in *'failed after'*|*'TEST FAILED'*) echo "$1 mutant killed" ;; *error:*) echo "$1 build error" ;; *) echo "$1 mutant survived" ;; esac; }
+"$x" test -scheme A $XC_ARGS -showBuildSettings
+"$x" test -scheme A $XC_ARGS -enableCodeCoverage YES | grep -c xcresult; [ -e DerivedData/Build/Coverage.profdata ] && echo HAS-PROFILE
+export IS_MUTER_RUNNING=YES; out=$("$x" test -scheme A $XC_ARGS) || { echo "baseline failed: $out"; exit 255; }
+for m in 1 2 3; do say $m "$(MUTER_ACTIVE_MUTANT=$m "$x" test-without-building -xctestrun m $XC_ARGS)"; done
+echo 'Mutation Score of Test Suite: 50%'
+X
+printf '#!/bin/sh\ncase "$1" in xccov) exit "${XCCOV:-0}" ;; esac; exec "%s/bin/xcrun" "$@"\n' "$tmp" >"$rel/xcrun"; chmod +x "$rel/"*
+printf '%s\n' "executable: $rel/xcodebuild" 'arguments:' '- test' 'mutationTestTimeout: 9' >"$w/muter.conf.yml"
+mkdir -p "$w/MyAppTests"; echo 'struct Shop {}' >"$w/MyApp/Shop.swift"; echo 'final class ShopTests: XCTestCase {}' >"$w/MyAppTests/ShopTests.swift"; echo 'enum Lone {}' >"$w/MyApp/Lone.swift"
+export XC_LOG="$tmp/xc.log" XC_ARGS=""
+related() { : >"$XC_LOG"; TMPDIR="$tmp/own-tmp" PATH="$rel:$PATH" mut mutation "${1:-MyApp/Shop.swift}"; }
+ran() { cut -d ' ' -f 1,2 "$XC_LOG" | paste -sd , -; }
+out=$(XC_FAIL='related:1 all:2' related); [ $? -eq 0 ] && ok || ko "related tests first: $out"
+[ "$(ran)" = 'all -,related -,related -,related 1,related 2,all 2,all -,related 3,all 3' ] && ok || ko "what ran: $(ran)"
+has '1 mutant killed' "$out" 'caught by them'; has '2 mutant killed' "$out" 'caught by another test only'; has '3 mutant survived' "$out" 'missed by all'
+has '1 mutants caught by the test classes for these files, 2 needed all tests' "$out" 'says how it went'; has 'MyAppTests/ShopTests' "$out" 'and names them'
+hasnt HAS-PROFILE "$out" 'code they do not reach is not left out'
+has 'mutationTestTimeout: 86400' "$(cat "$MUTER_CONF")" 'the limit is kept outside muter'; hasnt 'mutationTestTimeout: 9' "$(cat "$MUTER_CONF")" 'instead of there'
+clean 'a run with related tests'
+out=$(XC_FAIL='all:2 all:-' related); [ $? -eq 1 ] && ok || ko "all tests fail without a mutant: $out"; has 'device-run: no score' "$out" 'gives no score'; has 'failed after 1 second' "$out" 'shows the failing test'
+[ "$(ran)" = 'all -,related -,related -,related 1,all 1,related 2,all 2,all -' ] && ok || ko "and stops testing: $(ran)"
+out=$(XC_FAIL='related:-' related); has 'all tests ran for every mutant' "$out" 'they fail without a mutant: all run'; has 'their coverage run failed' "$out" 'says why'; [ "$(ran)" = 'all -,related -,all -,all -,all 1,all 2,all 3' ] && ok || ko "all: $(ran)"
+has HAS-PROFILE "$(XCCOV=1 related)" 'no coverage from them: all run, coverage kept'
+has 'no test class belongs to these files' "$(related MyApp/Lone.swift)" 'a file without tests of its own'; hasnt related "$(ran)" 'runs all of them'
+out=$(XC_ARGS='-only-testing:MyAppTests -skip-testing:MyAppTests/Slow' related); hasnt 'all tests ran' "$out" 'a target the project chose'; hasnt '-only-testing:MyAppTests ' "$(grep ^related "$XC_LOG")" 'is narrowed'; has '-skip-testing:MyAppTests/Slow' "$(grep ^related "$XC_LOG")" 'what it leaves out stays out'
+has 'none of them is among the tests' "$(XC_ARGS='-only-testing Other' related)" 'another target'
+sed -i.bak 's/Timeout: 9/Timeout: 1/' "$w/muter.conf.yml"; rm "$w/muter.conf.yml.bak"; out=$(XC_FAIL='hang:related:1' related); grep -q 'related 1' "$XC_LOG" && [ "$(ran)" = 'all -,related -,related -,related 1,related 2,all 2,related 3,all 3' ] && ok || ko "a mutant that never ends is ended and caught: $(ran)"
+rm "$w/MyApp/Shop.swift" "$w/MyApp/Lone.swift" "$w/MyAppTests/ShopTests.swift"; git -C "$w" checkout -q -- .; clean 'all of these'
+
 # the score is the verifier's to judge: a run that gave one, or found nothing to change, ends with 0 whatever the tool says
 p2="$tmp/ts"; git init -q -b main "$p2"; mkdir -p "$p2/.claude" "$p2/src"; echo 1 >"$p2/src/a.ts"
 echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"mutation": "mutool run"}}' >"$p2/.claude/paths.json"

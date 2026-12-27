@@ -36,6 +36,8 @@
 # --changed (muter): only the mutants that touch a line this branch changed, committed or not, are tested. muter makes its
 # plan of these files, the other mutants are taken out of it, and muter runs what is left; with nothing left no test runs.
 # A muter command or configuration this cannot rewrite is run on the whole files, and says so.
+# An xcodebuild configuration of muter runs the tests that belong to these files first (test-select --files), and all of its
+# tests only for a mutant those let through: mutation-tools/xcodebuild has how.
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); from then on the command may take as
 # long as run-lib.sh gives it (paths.json "check_limit"), or it is ended.
 # Exit: the command's own, 124 when it was ended for its time, 5 no turn in time (call again), 2 usage or refused, 1 error.
@@ -225,7 +227,7 @@ fi
 mkdir -p "$slots" || die "cannot write $slots"
 poll=${TDD_DEVICE_POLL:-15}; [[ $poll =~ ^[1-9][0-9]*$ ]] || poll=15
 
-held=() mutlock="" mutlog="" copies=() mine="" was_booted="" child=""
+held=() mutlock="" mutlog="" mutstate="" copies=() mine="" was_booted="" child=""
 booted() { xcrun simctl list devices booted -j 2>/dev/null | jq -r '.devices[][] | select(.state == "Booted") | .udid' 2>/dev/null; }
 drop_copy() {   # the copies and the logs of a mutation run, and their records
   local c
@@ -246,6 +248,7 @@ release() {
   drop_copy
   [ -z "$mutlock" ] || lock_drop "$mutlock"
   [ -z "$mutlog" ] || rm -f "$mutlog"
+  [ -z "$mutstate" ] || rm -rf -- "$mutstate"
 }
 trap release EXIT
 trap 'exit 130' INT
@@ -398,9 +401,19 @@ if [ "$inside_copy" = 1 ] && [ -n "$mconf" ] && [ -f "$mconf" ]; then
   tool=$(case "$mconf" in (*.json) jq -r '.executable // empty' "$mconf" ;; (*) sed -n "s/^executable:[[:space:]]*[\"']\{0,1\}\([^\"'#]*[^\"'#[:space:]]\).*/\1/p" "$mconf" ;; esac)
   if [ "${tool##*/}" = xcodebuild ]; then
     export TDD_XCODEBUILD=$tool
+    related=$(cd "$r" && "$here/test-select" --files "${files[@]}" 2>/dev/null) || related=""
+    if [ -n "$related" ]; then
+      mutstate=$(mktemp -d "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary folder"
+      export TDD_MUTATION_TESTS=$related TDD_MUTATION_STATE=$mutstate TDD_MUTATION_LIMIT
+      # the project's own limit moves to the wrapper: muter would hold it against the related and all tests together
+      TDD_MUTATION_LIMIT=$(case "$mconf" in (*.json) jq -r '.mutationTestTimeout // empty' "$mconf" ;; (*) sed -n 's/^mutationTestTimeout:[[:space:]]*\([0-9.]*\).*/\1/p' "$mconf" ;; esac)
+      TDD_MUTATION_LIMIT=${TDD_MUTATION_LIMIT%%.*}
+      echo "device-run: first the $(grep -c . <<<"$related") test classes for these files, all tests only for what they miss: $(paste -sd ' ' - <<<"$related")"
+    else echo "device-run: all tests for every mutant: no test class belongs to these files"; fi
     case "$mconf" in
-      *.json) jq --arg x "$here/mutation-tools/xcodebuild" '.executable = $x' "$mconf" >"$mconf.new" ;;
-      *) awk -v x="$here/mutation-tools/xcodebuild" '/^executable:/ { print "executable: \"" x "\""; next } { print }' "$mconf" >"$mconf.new" ;;
+      *.json) jq --arg x "$here/mutation-tools/xcodebuild" --arg s "$mutstate" '.executable = $x | if $s != "" then .mutationTestTimeout = 86400 else . end' "$mconf" >"$mconf.new" ;;
+      *) awk -v x="$here/mutation-tools/xcodebuild" -v s="$mutstate" '/^executable:/ { print "executable: \"" x "\""; if (s != "") print "mutationTestTimeout: 86400"; next }
+           s != "" && /^mutationTestTimeout:/ { next } { print }' "$mconf" >"$mconf.new" ;;
     esac || die "cannot read $mconf"
     mv "$mconf.new" "$mconf" || die "cannot rewrite $mconf"
   fi
@@ -414,4 +427,13 @@ if [ $lines = 1 ]; then
 fi
 { "${run[@]}" & run_wait $! "$(run_limit mutation)" mutation; } 2>&1 | tee "$mutlog"; rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] || ! mutation_ran <"$mutlog" || rc=0
+if [ -n "$mutstate" ]; then
+  if [ -s "$mutstate/broken" ]; then
+    echo "device-run: no score: tests that do not belong to these files fail without any mutant:"
+    grep -E 'error:|failed|✘' "$mutstate/broken" | head -20
+    exit 1
+  fi
+  if [ -s "$mutstate/all" ]; then echo "device-run: all tests ran for every mutant: the test classes for these files were not usable, $(cat "$mutstate/all")"
+  elif [ -s "$mutstate/caught" ]; then echo "device-run: $(grep -c related "$mutstate/caught") mutants caught by the test classes for these files, $(grep -c all "$mutstate/caught") needed all tests"; fi
+fi
 exit "$rc"

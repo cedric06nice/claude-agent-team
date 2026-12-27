@@ -183,6 +183,9 @@ out=$(gate mutation Pk/P.swift); has 'MUTATION: 0.00%' "$out" 'the file by name:
 fresh; echo 'device-run: no mutants on the changed lines (muter found 9 in these files)' >"$OUT/muter"; out=$(gate mutation); is 0 $? 'none on the changed lines'
 has 'MUTATION: n/a (no mutants on the changed lines)' "$out" 'is no failure'; is '["Pk/P.swift","Pk/Package.swift"]' "$(ev '.checks.mutation.files | tojson')" 'and the files are covered'
 
+printf 'Mutation Score of Test Suite: 50%%\ndevice-run: no score: tests that do not belong to these files fail without any mutant:\n' >"$OUT/muter"; echo 1 >"$OUT/muter.rc"; fresh; out=$(gate mutation)
+has 'tests outside these files fail without any mutant' "$out" 'a score that was taken back'; hasnt '50.00%' "$out" 'is not used'; rm "$OUT/muter.rc"
+
 # --- Xcode: counts, failures and coverage come from the bundle -------------------------------------------------------------
 settings '.stack = "swift" | .test += ["src/T/**"] | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
 echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"

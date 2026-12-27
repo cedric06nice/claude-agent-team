@@ -1,7 +1,115 @@
 #!/usr/bin/env bash
-# xcodebuild for a mutation run: the project's own, building in the folder it is started in. muter gives its call for each
-# mutant no -derivedDataPath, so Xcode makes a new folder in ~/Library/Developer/Xcode/DerivedData every time and nobody
-# ever removes it. In muter's copy of the project it goes with the copy. device-run puts this script in muter's
-# configuration and the project's xcodebuild in TDD_XCODEBUILD; the name has to stay, muter tells the tool by it.
-for a in "$@"; do [ "$a" != -derivedDataPath ] || exec "${TDD_XCODEBUILD:-/usr/bin/xcodebuild}" "$@"; done
-exec "${TDD_XCODEBUILD:-/usr/bin/xcodebuild}" "$@" -derivedDataPath "$PWD/DerivedData"
+# xcodebuild for a mutation run, between muter and the project's own (TDD_XCODEBUILD). device-run puts it in muter's
+# configuration; the name has to stay, muter tells the tool by it.
+#
+# Builds stay in the folder it is started in, muter's copy of the project: muter names no -derivedDataPath for some of its
+# calls, and Xcode would then leave a folder in ~/Library/Developer/Xcode/DerivedData each time.
+#
+# With tests in TDD_MUTATION_TESTS (Target/Class, one per line) and a folder in TDD_MUTATION_STATE, those run first:
+#   coverage run   only them. What they do not reach counts as covered, or muter would leave its mutants out in silence
+#   baseline       only them
+#   a mutant       them, and only when they all pass, every test: a mutant is never reported as missed by a part of them
+# A test that fails under all of them but not under the related ones says nothing until all of them passed once without a
+# mutant, so that run is made then. When it fails, "broken" is left in the folder: the mutants cannot be judged.
+# When the related tests cannot be run (a target the test plan does not have), "all" is left there and all run every time.
+# Muter's own time limit is measured on its baseline, too short for all tests, so the limits are kept here: three times
+# the same tests without a mutant, at least two minutes, or TDD_MUTATION_LIMIT seconds.
+# Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+real=${TDD_XCODEBUILD:-/usr/bin/xcodebuild} state=${TDD_MUTATION_STATE:-}
+args=("$@") dd="" action="" coverage=0 settings=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -derivedDataPath) dd=${2:-}; [ $# -lt 2 ] || shift ;;
+    -enableCodeCoverage) coverage=1; [ $# -lt 2 ] || shift ;;
+    -showBuildSettings) settings=1 ;;
+    -scheme|-destination|-project|-workspace|-testPlan|-configuration|-xctestrun|-sdk) [ $# -lt 2 ] || shift ;;
+    test|test-without-building) action=$1 ;;
+  esac
+  shift
+done
+[ -n "$dd" ] || { dd="$PWD/DerivedData"; args=(${args[@]+"${args[@]}"} -derivedDataPath "$dd"); }
+case "$dd" in /*) ;; *) dd="$PWD/$dd" ;; esac
+all_tests() { exec "$real" "${args[@]}"; }
+
+[ -n "${TDD_MUTATION_TESTS:-}" ] && [ -d "$state" ] && [ -n "$action" ] && [ $settings = 0 ] || all_tests
+[ ! -e "$state/all" ] || all_tests
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
+. "$here/../lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/run-lib.sh
+. "$here/../run-lib.sh"
+
+# the same call for the related tests: they take the place of the ones the project chose, and only those among them count
+some=() chosen=""
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    -only-testing) i=$((i + 1)); chosen="$chosen${args[$i]:-}"$'\n' ;;
+    -only-testing:*) chosen="$chosen${args[$i]#-only-testing:}"$'\n' ;;
+    *) some[${#some[@]}]=${args[$i]} ;;
+  esac
+done
+picked=0
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  if [ -n "$chosen" ]; then
+    in=0
+    while IFS= read -r c; do [ -n "$c" ] && [[ "$t/" == "$c/"* ]] && in=1; done <<<"$chosen"
+    [ $in = 1 ] || continue
+  fi
+  some[${#some[@]}]="-only-testing:$t"; picked=$((picked + 1))
+done <<<"$TDD_MUTATION_TESTS"
+give_up() { echo "$1" >"$state/all"; all_tests; }
+[ $picked -gt 0 ] || give_up "none of them is among the tests muter's configuration names"
+
+if [ $coverage = 1 ]; then
+  # muter reads the result bundle and the index of this build; without them it leaves out kinds of mutants
+  case "$dd/" in "$PWD"/*) ;; *) all_tests ;; esac
+  "$real" "${some[@]}" >"$state/coverage.log" || give_up "their coverage run failed"
+  bundle=$(sed -n 's/^[[:space:]]*\(.*\.xcresult\)[[:space:]]*$/\1/p' "$state/coverage.log" | head -1)
+  if [ -z "$bundle" ] || ! xcrun xccov view --report --json "$bundle" >/dev/null 2>&1; then give_up "their run left no coverage"; fi
+  find "$dd" -name '*.profdata' -type f -exec rm -f {} +
+  cat "$state/coverage.log"; exit 0
+fi
+
+# timed LOG LIMIT COMMAND... : runs it into LOG; its exit code, or 124 when it was ended after LIMIT seconds. Sets took
+timed() {
+  local log=$1 limit=$2 from=$SECONDS rc; shift 2
+  "$@" >"$log" 2>&1 &
+  TDD_LIMIT_TICK=1 run_wait $! "$limit" tests >/dev/null; rc=$?
+  took=$((SECONDS - from))
+  [ $rc != 124 ] || echo "** TEST FAILED ** (ended after $limit seconds)" >>"$log"
+  return $rc
+}
+limit_of() {   # limit_of FILE ELSE : the seconds the tests in FILE's run may take under a mutant
+  local s
+  [ -z "${TDD_MUTATION_LIMIT:-}" ] || { echo "$TDD_MUTATION_LIMIT"; return; }
+  s=$(cat "$state/$1" 2>/dev/null) || { echo "$2"; return; }
+  s=$((s * 3)); [ $s -ge 120 ] || s=120
+  echo $s
+}
+forever=86400 log="$state/run.log" took=0
+
+if [ -z "${MUTER_ACTIVE_MUTANT:-}" ]; then   # the baseline
+  printf '%s\n' "${args[@]}" >"$state/baseline"
+  timed "$log" $forever "$real" "${some[@]}" || give_up "one of them fails without any mutant, or cannot be run"
+  echo $took >"$state/related.time"; cat "$log"; exit 0
+fi
+
+if [ -e "$state/broken" ]; then echo "xcodebuild: error: the tests fail without any mutant"; exit 70; fi
+timed "$log" "$(limit_of related.time 900)" "$real" "${some[@]}"; rc=$?
+if [ $rc != 0 ]; then echo related >>"$state/caught"; cat "$log"; exit $rc; fi
+timed "$log" "$(limit_of all.time 1800)" "$real" "${args[@]}"; rc=$?
+echo all >>"$state/caught"
+if [ $rc = 0 ]; then [ -e "$state/all.time" ] || echo $took >"$state/all.time"; cat "$log"; exit 0; fi
+if [ ! -e "$state/sound" ]; then
+  plain=()
+  while IFS= read -r a; do plain[${#plain[@]}]=$a; done <"$state/baseline"
+  if ! (unset MUTER_ACTIVE_MUTANT SIMCTL_CHILD_MUTER_ACTIVE_MUTANT; timed "$state/plain.log" $forever "$real" "${plain[@]}"); then
+    mv "$state/plain.log" "$state/broken"; echo "xcodebuild: error: the tests fail without any mutant"; exit 70
+  fi
+  : >"$state/sound"
+fi
+cat "$log"; exit $rc
