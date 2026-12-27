@@ -137,6 +137,8 @@ S
 out=$(gate full); is 0 $? "mutation: $out"; has 'MUTATION: 75.00%' "$out" 'its score'; has 'survived: src/a.ts:2:7 ConditionalExpression: if (a > 1) { → if (true) {' "$out" 'its survivors'
 is 'ran ["src/a.ts"]' "$(ev '.checks.mutation | "\(.result) \(.files | tojson)"')" 'its files recorded'
 : >"$LOG"; out=$(gate mutation); is '' "$(cat "$LOG")" 'not run again on this commit'; has 'MUTATION: 75.00%' "$out" 'the score kept'
+echo 'export const n = 1' >src/0.ts; echo 'import "../src/0"' >test/0.test.ts; gate mutation >/dev/null; is '["src/a.ts","src/0.ts"]' "$(jq -c .checks.mutation.runs[0].files "$D/evidence/trees/$(jq -r .tree "$G/result.json").json")" 'a new file comes last'
+git add -A; git commit -qm n; : >"$LOG"; out=$(gate mutation); is '' "$(cat "$LOG")" 'the same files in another order after the commit: not run again'; git rm -q src/0.ts test/0.test.ts; git commit -qm o
 fresh; sed -i.bak 's/|        5 |         1 |          2 /|        1 |         0 |          3 /' "$OUT/mutate"; echo 1 >"$OUT/mutate.rc"; echo 'Final mutation score 25 under breaking threshold 50' >>"$OUT/mutate"
 out=$(gate mutation); is 3 $? 'a low score'; has 'MUTATION: 25.00%, below mutation_min 70' "$out" 'is a failure'; is ran "$(ev .checks.mutation.result)" 'of a run that happened'
 fresh; echo 'mutate: command not found: "node"' >"$OUT/mutate"; out=$(gate full); is 6 $? 'mutation testing that cannot run'
@@ -190,7 +192,7 @@ fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/
 settings '.commands.test_suites.e2e.paths = ["src/*"]'; echo 'sleep 3' >"$OUT/linter.do"; gate targeted >"$tmp/first" & sleep 1.5
 out=$(gate targeted); is 4 $? 'a second one'; has 'running on feat/1-a already' "$out" 'is refused'
 out=$(TDD_GATE_WAIT=1 gate wait); is 4 $? 'still going'; has 'wait again' "$out" 'says so'
-out=$(gate wait); is 0 $? 'wait'; wait; is "$out" "$(cat "$tmp/first")" 'the same summary'
+: >"$G/beat"; out=$(gate wait); is 0 $? 'wait, even when a beat cannot be read'; wait; is "$out" "$(cat "$tmp/first")" 'the same summary'
 fresh; echo 'sleep 30' >"$OUT/linter.do"; ("$shell" "$T/gate" targeted >/dev/null 2>&1) & sleep 1.5; pkill -TERM -f "$T/gate targeted"; wait
 out=$(gate wait); is 6 $? 'stopped'; has 'RESULT: blocked (stopped before it ended)' "$out" 'is not a pass'
 jq '.state = "running"' "$G/result.json" >"$tmp/r"; cp "$tmp/r" "$G/result.json"; echo 1 >"$G/beat"; out=$(gate wait); is 6 $? 'killed outright'; has 'was stopped before it ended' "$out" 'noticed by its silence'
@@ -207,6 +209,17 @@ for bad in "" all "full now" "targeted src" "plan" "step"; do
   # shellcheck disable=SC2086  # words
   gate $bad >/dev/null; is 2 $? "usage: $bad"
 done
+
+# --- gate tests: for the agents at work, apart from the verifier's own result ---------------------------------------------------
+settings .; gate targeted >/dev/null; cp "$G/result.json" "$tmp/r"; fresh
+out=$(gate tests); is 0 $? "tests: $out"; is 'one test/a.test.ts|e2e run' "$(paste -sd '|' - <"$LOG")" 'the tests and their suite, no lint'
+has 'SELECTED: test/a.test.ts' "$out" 'names them'; cmp -s "$tmp/r" "$G/result.json" && ok || ko 'the result of the verify was touched'
+is "$out" "$(gate wait tests)" 'its own wait'
+echo 1 >"$OUT/one.rc"; echo 'a.test.ts:3 error: expected 2 got 3' >"$OUT/one"; out=$(gate tests); is 3 $? 'a failure'; has 'expected 2 got 3' "$out" 'with its reason'; has 'SUITE e2e' "$out" 'the rest still runs'
+echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
+rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts
+echo 'sleep 3' >"$OUT/one.do"; gate tests >/dev/null & sleep 1.5
+out=$(gate tests); is 4 $? 'two writers at once'; has 'wait tests, then run this again' "$out" 'the second one waits and runs after it'; wait; rm "$OUT/one.do"
 
 # --- what leaves the sandbox: device-run's runs, and exactly what the person's settings exclude ---------------------------------
 export TDD_OUTSIDE=1; settings '.stack = "swift" | del(.coverage_file, .coverage_min) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict", format_check: "formatter --check", test_suites: {pk: "e2e run"}}'
@@ -233,7 +246,9 @@ gate full >/dev/null; is 'linter --strict|outside=1|unit-tests|outside=0' "$(sed
 guard verifier "\"$T/gate\" full" >/dev/null; sleep 1; fresh; echo 'sleep 2' >"$OUT/linter.do"; gate full >/dev/null; for _ in 1 2 3 4 5; do [ -n "$(ls "$D/outside" 2>/dev/null)" ] || break; sleep 1; done
 is '' "$(ls "$D/outside")" 'nothing stays behind'
 (TDD_OUTSIDE_RUN=1 "$shell" "$T/gate" step test >/dev/null 2>&1); [ $? -ne 0 ] && ok || ko 'a command the settings do not name never runs outside'
-for a in implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
+for a in test-writer test-reviewer implementer refactorer; do for c in tests 'wait tests'; do guard $a "\"$T/gate\" $c" >/dev/null; is 0 $? "$a runs gate $c"; done; done
+guard verifier "\"$T/gate\" tests" >/dev/null; is 2 $? 'not the verifier: it proves nothing'
+for a in test-writer implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
 for bad in 'plan full' 'step lint' '' 'full now' 'targeted --base x'; do guard verifier "\"$T/gate\" $bad" >/dev/null; is 2 $? "the guard refuses gate $bad"; done
 guard verifier "\"$T/gate\" wait" >/dev/null; is 0 $? 'gate wait'
 
