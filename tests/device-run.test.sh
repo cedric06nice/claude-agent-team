@@ -299,14 +299,18 @@ has 'coverageThreshold: -1' "$c" 'a file without coverage stays in'; [ "$(grep -
 clean 'a run on changed lines'
 sed -i.bak 8s/nine/9/ "$w/MyApp/L.swift"; sed -i.bak '7s/$/x/' "$w/MyApp/L.swift"; sed -i.bak 3s/four/4/ "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"
 out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "no mutant there: $out"; has 'no mutants on the changed lines (muter found 6' "$out" 'nothing to run'; hasnt '<run' "$(cat "$MUTER_LOG")" 'and nothing is run'
-git -C "$w" checkout -q -- MyApp; sed -i.bak 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"; out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (none was' "$out" 'lines that only went away'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'
+git -C "$w" checkout -q -- MyApp; sed -i.bak 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"; out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'lines that only went away'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'
 echo n >"$w/MyApp/N.swift"; out=$(MUTER_FILE=MyApp/N.swift lines MyApp/N.swift); has '6 of 6 mutants' "$out" 'a new file, not in git yet: every line'
 echo x >>"$w/MyApp/L.swift"
 out=$(MUTER_SEES=0 lines MyApp/L.swift); has 'whole files, not only the changed lines' "$out" 'a file muter leaves out by its name'; has '<run>' "$(cat "$MUTER_LOG")" 'is run whole'
+out=$(MUTER_SEES=472 lines MyApp/L.swift); has 'muter took 472 files for 1' "$out" 'more files than asked for'
+ln -s O.swift "$w/MyApp/Link.swift"; lines MyApp/L.swift >/dev/null; has '"./MyApp/Link.swift"' "$(cat "$MUTER_CONF")" 'a linked file is left out'; has '"/DerivedData/"' "$(cat "$MUTER_CONF")" 'and what the build fetches later'; rm "$w/MyApp/Link.swift"
+git -C "$w" checkout -q -- MyApp/L.swift; { echo 'import Foundation'; echo '  // why'; echo; cat "$w/MyApp/L.swift"; } >"$w/MyApp/L2" && mv "$w/MyApp/L2" "$w/MyApp/L.swift"
+out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'only a comment, an import and an empty line'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'; echo x >>"$w/MyApp/L.swift"
 out=$(MUTER_FILE=MyApp/O.swift lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "a plan with other files: $out"; hasnt 'Mutation Score' "$out" 'gives no score'
 out=$(MUTER_FAIL=1 lines MyApp/L.swift); [ $? -eq 255 ] && ok || ko "the first step fails: $out"; hasnt '<run' "$(cat "$MUTER_LOG")" 'nothing after it'
 sed -i.bak 's/^exclude:$/exclude: [a,/' "$w/muter.conf.yml"; out=$(lines MyApp/L.swift); has 'cannot be rewritten' "$out" 'a list over several lines'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko "run whole: $(cat "$MUTER_LOG")"
-printf '{"executable": "x", "exclude": ["L.swift"]}' >"$w/muter.conf.json"; rm "$w/muter.conf.yml" "$w/muter.conf.yml.bak"; lines MyApp/L.swift >/dev/null; [ "$(jq -c '[.exclude, .coverageThreshold]' "$MUTER_CONF")" = "$(cd "$w" && find . -name '*.swift' -type f ! -path ./MyApp/L.swift | jq -Rnc '[[inputs], -1]')" ] && ok || ko "json: $(cat "$MUTER_CONF")"
+printf '{"executable": "x", "exclude": ["L.swift"]}' >"$w/muter.conf.json"; rm "$w/muter.conf.yml" "$w/muter.conf.yml.bak"; lines MyApp/L.swift >/dev/null; [ "$(jq -c '[.exclude, .coverageThreshold]' "$MUTER_CONF")" = "$(cd "$w" && find . -name '*.swift' -type f ! -path ./MyApp/L.swift | jq -Rnc '[["/DerivedData/", "/SourcePackages/", "/.build/"] + [inputs], -1]')" ] && ok || ko "json: $(cat "$MUTER_CONF")"
 jq '.commands.mutation = "muter run --operators SwapTernary --files-to-mutate"' "$tmp/p" >"$w/.claude/paths.json"; out=$(lines MyApp/L.swift); has 'commands.mutation has --operators' "$out" 'an option the two steps do not have'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko 'is run whole'
 out=$(mut mutation --changed); [ $? -eq 2 ] && ok || ko "--changed without a file: $out"
 cp "$tmp/p" "$w/.claude/paths.json"; echo p >"$w/MyApp/Package.swift"; out=$(lines MyApp/Package.swift); has 'no mutants on the changed lines' "$out" 'the manifest of a package'; rm "$w/MyApp/Package.swift"

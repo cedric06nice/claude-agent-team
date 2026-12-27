@@ -124,10 +124,13 @@ fi
 # --- the lines this branch changed, when only their mutants count ---------------------------------------------
 nothing="device-run: no mutants on the changed lines"
 whole() { lines=0; echo "device-run: whole files, not only the changed lines: $1"; }
-changed_ranges() {   # changed_ranges FILE : [[first, last], …] as the file is now; a file git does not know is new from top to end
+# changed_ranges FILE : [[first, last], …] as the file is now; a file git does not know is new from top to end. Lines that
+# are empty, a comment or an import hold no mutant, so an edit of those alone needs no run at all
+changed_ranges() {
   if ! git -C "$root" ls-files --error-unmatch -- "$1" >/dev/null 2>&1; then echo '[[1, 1000000000]]'; return; fi
   git -C "$root" diff -U0 --no-color --no-ext-diff --no-renames "$mb" -- "$1" | awk '
-    /^@@ / { split($3, a, ","); n = (a[2] == "" ? 1 : a[2] + 0); s = substr(a[1], 2) + 0; if (n > 0) print "[" s "," s + n - 1 "]" }' | jq -sc .
+    /^@@ / { split($3, a, ","); n = substr(a[1], 2) + 0; hunk = 1; next }
+    hunk && /^\+/ { if ($0 !~ /^\+[ \t]*(\/\/.*|import[ \t].*)?\r?$/) print "[" n "," n "]"; n++ }' | jq -sc .
 }
 [ $muter = 1 ] || lines=0
 if [ $lines = 1 ]; then
@@ -140,7 +143,7 @@ if [ $lines = 1 ]; then
     done
     # lines that only went away leave nothing to change
     ranges=$(jq -c 'with_entries(select(.value != []))' <<<"$ranges")
-    [ "$ranges" != '{}' ] || { echo "$nothing (none was added or edited)"; exit 0; }
+    [ "$ranges" != '{}' ] || { echo "$nothing (no line of code was added or edited)"; exit 0; }
   else whole "no merge base with $base"; fi
 fi
 
@@ -344,7 +347,8 @@ fi
 only_these() {   # only_these FROM TO : the configuration FROM for the files in $ranges alone; 1 when it cannot be rewritten
   local others
   # "./" in front: muter looks for an entry anywhere in a path, and one without it would also match below other folders
-  others=$(find . -name '*.swift' -type f | jq -Rnc --argjson r "$ranges" '[inputs | select(.[2:] as $f | $r | has($f) | not)]') || return 1
+  # the first three hold what the build fetches later on; a linked file is one muter reads too
+  others=$(find . -name '*.swift' ! -type d | jq -Rnc --argjson r "$ranges" '["/DerivedData/", "/SourcePackages/", "/.build/"] + [inputs | select(.[2:] as $f | $r | has($f) | not)]') || return 1
   case "$1" in
     *.json) jq --argjson o "$others" '.exclude = $o | .coverageThreshold = -1' "$1" >"$2" ;;
     *) awk '
@@ -357,13 +361,14 @@ only_these() {   # only_these FROM TO : the configuration FROM for the files in 
   esac
 }
 by_lines() {   # both steps of muter, and between them only the mutants that touch a changed line stay in its plan
-  local plan=muter-mappings.json n
+  local plan=muter-mappings.json n seen want
   trap - EXIT INT TERM
   "${W[0]}" mutate-without-running -c "$mconf" ${flags[@]+"${flags[@]}"} 2>&1 | tee step1.log; n=${PIPESTATUS[0]}
   # muter leaves some files out by their names (/Build/, /Spec/, …) unless they are on its command line
-  if [ "$(sed -n 's/.*Muter discovered \([0-9]*\) Swift file.*/\1/p' step1.log)" != "$(jq length <<<"$ranges")" ]; then
+  seen=$(sed -n 's/.*Muter discovered \([0-9]*\) Swift file.*/\1/p' step1.log) want=$(jq length <<<"$ranges")
+  if [ "$seen" != "$want" ]; then
     [ "$n" = 0 ] || grep -q 'able to discover any code' step1.log || return "$n"
-    whole "muter leaves out one of these files by its name"
+    if [ "${seen:-0}" -gt "$want" ]; then whole "muter took $seen files for $want"; else whole "muter leaves out one of these files by its name"; fi
     "${W[@]}"; return
   fi
   [ "$n" = 0 ] || return "$n"
