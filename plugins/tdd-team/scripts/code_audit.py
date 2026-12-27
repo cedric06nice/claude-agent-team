@@ -75,7 +75,11 @@ class Audit:
         for name in os.listdir(evidence) if os.path.isdir(evidence) else []:
             try:
                 with open(os.path.join(evidence, name), encoding="utf-8") as fh:
-                    seen.update(json.load(fh)["checks"]["mutation"]["files"])
+                    ran = json.load(fh)["checks"]["mutation"]
+                    # a run on the changed lines says nothing about the rest of the file
+                    part = {f for r in ran.get("runs", []) if r.get("lines") == "changed" for f in r["files"]}
+                    whole = {f for r in ran.get("runs", []) if r.get("lines") != "changed" for f in r["files"]}
+                    seen.update(set(ran["files"]) - (part - whole))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         rows, total = [], 0

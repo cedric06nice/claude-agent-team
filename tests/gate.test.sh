@@ -168,6 +168,21 @@ out=$(gate mutation); is 0 $? "muter: $out"; is 2 "$(grep -c '^muter run' "$LOG"
 has 'MUTATION: 66.67%' "$out" 'the score over both'; has 'survived: src/A.swift:3 RelationalOperatorReplacement' "$out" 'with the whole path'
 fresh; echo "Muter wasn't able to discover any code it could mutation test." >"$OUT/muter"; echo 255 >"$OUT/muter.rc"; out=$(gate mutation); is 0 $? 'nothing to change'; has 'MUTATION: n/a' "$out" 'is no failure'
 
+# only the mutants on changed lines: device-run says so in its output, and that proves nothing about the whole file
+rm "$OUT/muter.rc"; settings '.stack = "swift" | .src = ["Pk/*"] | del(.coverage_file) | .commands.mutation = "muter run --files-to-mutate" | .mutation_packages = ["Pk"]'
+cat >"$OUT/muter" <<'S'
+device-run: 2 of 9 mutants on the changed lines
+P.swift:3   RelationalOperatorReplacement   mutant survived
+P.swift:4   RelationalOperatorReplacement   mutant killed (test failure)
+Mutation Score of Test Suite: 50%
+S
+fresh; out=$(gate mutation); has 'MUTATION: 50.00% (changed lines)' "$out" 'a score of the changed lines'; is '["Pk/P.swift","Pk/Package.swift"] changed' "$(ev '.checks.mutation | "\(.files | tojson) \(.runs[0].lines)"')" 'recorded as such'
+: >"$LOG"; gate mutation >/dev/null; is '' "$(cat "$LOG")" 'not run again'
+echo 'Mutation Score of Test Suite: 0%' >"$OUT/muter"; echo 'P.swift:3   RelationalOperatorReplacement   mutant survived' >>"$OUT/muter"
+out=$(gate mutation Pk/P.swift); has 'MUTATION: 0.00%' "$out" 'the file by name: run whole'; hasnt 'changed lines' "$out" 'and said so'
+fresh; echo 'device-run: no mutants on the changed lines (muter found 9 in these files)' >"$OUT/muter"; out=$(gate mutation); is 0 $? 'none on the changed lines'
+has 'MUTATION: n/a (no mutants on the changed lines)' "$out" 'is no failure'; is '["Pk/P.swift","Pk/Package.swift"]' "$(ev '.checks.mutation.files | tojson')" 'and the files are covered'
+
 # --- Xcode: counts, failures and coverage come from the bundle -------------------------------------------------------------
 settings '.stack = "swift" | .test += ["src/T/**"] | del(.coverage_file) | .commands = {test: "xcodebuild test -scheme A", lint: "linter --strict"}'
 echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"
@@ -228,7 +243,7 @@ echo '{"sandbox": {"excludedCommands": ["xcodebuild *", "linter --strict", "form
 is 'gate step lint|gate step test' "$(gate plan full | paste -sd '|' -)" 'a prefix with *, else the whole command'
 settings '.stack = "swift" | del(.coverage_file) | .devices = ["iPhone 17"] | .commands = {test: "xcodebuild test {destinations}", lint: "linter --strict", mutation: "muter run --files-to-mutate"}'
 echo s >src/B.swift; git add -A; git commit -qm b
-is "gate step lint|device-run --timeout 120 test|device-run --timeout 120 mutation src/A.swift src/B.swift|" "$(gate plan full | grep -v Pk | paste -sd '|' -)|" 'with a pool of simulators'
+is "gate step lint|device-run --timeout 120 test|device-run --timeout 120 mutation --changed src/A.swift src/B.swift|" "$(gate plan full | grep -v Pk | paste -sd '|' -)|" 'with a pool of simulators'
 is 'device-run --timeout 120 mutation src/B.swift' "$(gate plan mutation src/B.swift)" 'one named file'
 cp .claude/paths.json "$tmp/pool.json"; jq 'del(.devices)' "$tmp/pool.json" >.claude/paths.json; cp "$HOME/.claude/settings.json" "$tmp/s.json"
 echo '{"sandbox": {"excludedCommands": ["muter run *"]}}' >"$HOME/.claude/settings.json"

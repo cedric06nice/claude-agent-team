@@ -7,6 +7,9 @@
 #                           neither shares a run with others
 #   mutation-files --runs FILE...   the same commands for these files instead, changed or not (mutation-review)
 #
+# Those commands test only the mutants on lines the branch changed, on a Swift project that runs them through device-run;
+# files named after --runs are mutated whole.
+#
 # The verifier hands these to commands.mutation, and `unit check` asks for a recorded run on each: one list for
 # both, or a unit could be held up by a file nobody was told to run. Files changed since the merge base with
 # origin's default branch, committed or not (deleted ones left out), that match `src` and not `test` in
@@ -61,12 +64,14 @@ for f in ${given[@]+"${given[@]}"}; do [ -f "$f" ] || die "no such file: $f"; do
 [ $runs = 1 ] || { list; exit 0; }
 # without a "devices" list the app's own files go to muter directly (see guard.sh), joined by commas
 direct=$(jq -r 'if .stack == "swift" and (.devices | type) != "array" then .commands.mutation // "" else "" end' <<<"$cfg_json")
+# muter can test only the mutants on the lines the branch changed; files asked for by name are mutated whole
+changed=$(jq -r 'if .stack == "swift" then " --changed" else "" end' <<<"$cfg_json"); [ ${#given[@]} -eq 0 ] || changed=""
 last=- files=()
 flush() {
   local f line
   [ ${#files[@]} -gt 0 ] || return 0
   if [ -z "$last" ] && [ -n "$direct" ]; then line="$direct $(settings_word "$(IFS=,; echo "${files[*]}")")"
-  else line="\"$here/device-run\" mutation"; for f in "${files[@]}"; do line="$line $(settings_word "$f")"; done; fi
+  else line="\"$here/device-run\" mutation$changed"; for f in "${files[@]}"; do line="$line $(settings_word "$f")"; done; fi
   printf '%s\n' "$line"
 }
 while IFS= read -r l; do

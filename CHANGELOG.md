@@ -3,6 +3,16 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.13.0] - 2026-12-27
+
+### Added
+
+- **tdd-team:** Mutate only changed lines on Swift
+
+### Fixed
+
+- **tdd-team:** Skip fetched and linked files
+
 ## [3.12.0] - 2026-12-27
 
 ### Added

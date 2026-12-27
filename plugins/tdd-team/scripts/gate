@@ -7,7 +7,8 @@
 #   gate full [--final]  lint, format check, complexity, all tests with coverage, the extra suites, diff coverage, then
 #                        mutation testing when all of that passed, then (--final) the final suites
 #   gate final           only the suites marked "final": true (UI tests), on a clean commit
-#   gate mutation [FILE...]  only mutation testing: on the changed source files, or on these, changed or not
+#   gate mutation [FILE...]  only mutation testing: on the changed source files (Swift: their changed lines), or on
+#                        these files, whole, changed or not
 #   gate wait [tests]    wait for the gate (or gate tests) running on this branch and print its summary (again)
 #   gate plan MODE       for the guard: the calls of MODE that have to leave the Bash sandbox, one per line
 #   gate step KEY        for gate itself: one such command (see outside.sh)
@@ -418,24 +419,27 @@ score() {   # score LOG FILES-JSON : {killed, valid, survivors}, or nothing when
   fi
 }
 mutation() {
-  local l n=0 log files one had='[]' got='[]' missed="" unread="" why total t0 min pct
+  local l n=0 log files one had='[]' got='[]' missed="" unread="" why total t0 min pct part
   if [ -z "$(runs)" ]; then say "MUTATION: skipped (no $([ ${#given[@]} -eq 0 ] && echo "changed source files" || echo "source file among those"))"; return; fi
   had=$(jq -c '.checks.mutation.runs // []' "$tv" 2>/dev/null); [ -n "$had" ] || had='[]'
   while IFS= read -r l; do
     [ -n "$l" ] || continue
     n=$((n + 1)) log="$dir/mutation-$n.log"
     words "mutation:$n" "$l" || { missed="$missed; $SPLIT_ERR: $l"; continue; }
-    files=$(split "$l"; if [ "${W[0]}" = "$here/device-run" ]; then printf '%s\n' "${W[@]:2}"; else tr ',' '\n' <<<"${W[${#W[@]}-1]}"; fi | jq -Rc . | jq -sc .)
+    files=$(split "$l"; if [ "${W[0]}" = "$here/device-run" ]; then printf '%s\n' "${W[@]:2}" | grep -vx -e --changed; else tr ',' '\n' <<<"${W[${#W[@]}-1]}"; fi | jq -Rc . | jq -sc .)
     # before the commit new files are listed apart, after it all in one order: the same files are the same run
-    if one=$(jq -ce --argjson f "$files" 'map(select((.files | sort) == ($f | sort)))[0] // empty' <<<"$had"); then got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); continue; fi
+    # a run on whole files also covers their changed lines, never the other way round
+    if one=$(jq -ce --argjson f "$files" --argjson named ${#given[@]} 'map(select((.files | sort) == ($f | sort) and ($named == 0 or .lines != "changed")))[0] // empty' <<<"$had"); then got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); continue; fi
     echo "mutation testing, run $n" >"$dir/at"
     run "$log" mutation
     if [ $rc = 0 ] || mutation_ran <<<"$(plain "$log")"; then
       one=""
       plain "$log" | grep -q 'able to discover any code it could mutation test' && one='{"killed": 0, "valid": 0, "survivors": []}'
+      part=$(plain "$log" | grep -m 1 -oE '^device-run: (no|[0-9]+ of [0-9]+) mutants on the changed lines')
+      case "$part" in *": no "*) one='{"killed": 0, "valid": 0, "survivors": []}' ;; esac
       [ -n "$one" ] || one=$(score "$log" "$files")
       [ -n "$one" ] || unread="$unread $log"
-      one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" '{files: $f} + ($o // {unread: true})')
+      one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" --arg p "$part" '{files: $f} + (if $p != "" then {lines: "changed"} else {} end) + ($o // {unread: true})')
       got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); timed mutation passed $took
       l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
         | {files: (($m.files // []) + $f | unique), runs: (($m.runs // []) + [$o])}')
@@ -452,9 +456,10 @@ mutation() {
   if [ -n "$unread" ]; then say "MUTATION: unknown (no score this gate can read, log:$unread)"; return; fi
   total=$(jq -r '[(map(.killed) | add), (map(.valid) | add)] | @tsv' <<<"$got")
   t0=${total#*$'\t'}
-  if [ "$t0" = 0 ]; then say "MUTATION: n/a (nothing to mutate)"; return; fi
+  part=""; ! jq -e 'any(.[]; .lines == "changed")' <<<"$got" >/dev/null || part=" (changed lines)"
+  if [ "$t0" = 0 ]; then say "MUTATION: n/a ($([ -n "$part" ] && echo "no mutants on the changed lines" || echo "nothing to mutate"))"; return; fi
   pct=$(awk -v k="${total%%$'\t'*}" -v v="$t0" 'BEGIN { printf "%.2f", k * 100 / v }') min=$(cfg '.mutation_min // empty')
-  if [ -n "$min" ] && below "$pct" "$min"; then say "MUTATION: $pct%, below mutation_min $min"; fail "mutation score"; else say "MUTATION: $pct%"; fi
+  if [ -n "$min" ] && below "$pct" "$min"; then say "MUTATION: $pct%$part, below mutation_min $min"; fail "mutation score"; else say "MUTATION: $pct%$part"; fi
   l=$(jq -r '.[].survivors[]' <<<"$got"); [ -z "$l" ] || say "$(sed 's/^/  survived: /' <<<"$l")"
 }
 

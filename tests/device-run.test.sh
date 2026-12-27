@@ -272,6 +272,50 @@ out=$(mut --timeout 0 mutation Packages/Core/Sources/C.swift); [ $? -eq 5 ] && o
 wait; clean 'Mac runs'
 mv "$tmp/bin/muter.app" "$tmp/bin/muter"
 
+# --changed: muter's plan holds every mutant of the files, and only those that touch a changed line are run
+mv "$tmp/bin/muter" "$tmp/bin/muter.ok"
+cat >"$tmp/bin/muter" <<'X'
+#!/usr/bin/env bash
+echo "<$1>" >>"$MUTER_LOG"; [ "$2" = -c ] && cp "$3" "$MUTER_CONF"
+case "$1" in
+  run) echo 'Mutation Score of Test Suite: 0%'; exit ;;
+  run-without-mutating) jq -c '[.mappings[].mappings[].id]' "${!#}"; echo 'Mutation Score of Test Suite: 100%'; exit ;;
+esac
+[ -z "${MUTER_FAIL:-}" ] || { echo 'error: it does not build'; exit 255; }
+echo "In total, Muter discovered ${MUTER_SEES:-1} Swift files"
+jq -n --arg p "${PWD}_mutated" --arg f "${MUTER_FILE:-MyApp/L.swift}" 'def m($i; $a; $b): {id: $i, filePath: "\($p)/\($f)", position: {line: $b}, range: {start: {line: $a}, end: {line: $b}}};
+  {mutatedProjectPath: $p, projectCoverage: 0, ignoredMutants: [1], mappings: [{filePath: "\($p)/\($f)", mappings: [m(1; 1; 1), m(2; 2; 6), m(3; 4; 4), m(4; 5; 5), (m(5; 9; 9) | del(.range)), m(6; 8; 8)]}]}' >muter-mappings.json
+X
+chmod +x "$tmp/bin/muter"; export MUTER_LOG="$tmp/muter.log" MUTER_CONF="$tmp/muter.conf"
+printf '%s\n' 'executable: /usr/bin/xcodebuild' 'exclude:' '- /Tests/' '' '  # why' '- L.swift' 'arguments:' '- test' 'coverageThreshold: 5' >"$w/muter.conf.yml"
+cp "$tmp/p" "$w/.claude/paths.json"; seq 9 >"$w/MyApp/L.swift"; echo o >"$w/MyApp/O.swift"; git -C "$w" add -A; git -C "$w" commit -qm lines
+git -C "$w" update-ref refs/remotes/origin/main HEAD; sed -i.bak -e '4s/4/four/' -e '9s/9/nine/' -e 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"   # now lines 3 and 8 are the edited ones
+lines() { : >"$MUTER_LOG"; mut mutation --changed "$@"; }
+out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "--changed: $out"
+has '[2,6]' "$out" 'a mutant over several lines counts when one of them changed'; has 'device-run: 2 of 6 mutants on the changed lines' "$out" 'says how many'
+[ "$(paste -sd ' ' "$MUTER_LOG")" = '<mutate-without-running> <run-without-mutating>' ] && ok || ko "its two steps: $(cat "$MUTER_LOG")"
+c=$(cat "$MUTER_CONF"); has '"./MyApp/O.swift"' "$c" 'the other files are left out'; hasnt 'L.swift' "$c" 'never the wanted one, whatever the project excludes'; has '- test' "$c" 'the rest stays'
+has 'coverageThreshold: -1' "$c" 'a file without coverage stays in'; [ "$(grep -c '^exclude:\|^coverageThreshold:' "$MUTER_CONF")" = 2 ] && ok || ko "one of each: $c"
+clean 'a run on changed lines'
+sed -i.bak 8s/nine/9/ "$w/MyApp/L.swift"; sed -i.bak '7s/$/x/' "$w/MyApp/L.swift"; sed -i.bak 3s/four/4/ "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"
+out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "no mutant there: $out"; has 'no mutants on the changed lines (muter found 6' "$out" 'nothing to run'; hasnt '<run' "$(cat "$MUTER_LOG")" 'and nothing is run'
+git -C "$w" checkout -q -- MyApp; sed -i.bak 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"; out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'lines that only went away'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'
+echo n >"$w/MyApp/N.swift"; out=$(MUTER_FILE=MyApp/N.swift lines MyApp/N.swift); has '6 of 6 mutants' "$out" 'a new file, not in git yet: every line'
+echo x >>"$w/MyApp/L.swift"
+out=$(MUTER_SEES=0 lines MyApp/L.swift); has 'whole files, not only the changed lines' "$out" 'a file muter leaves out by its name'; has '<run>' "$(cat "$MUTER_LOG")" 'is run whole'
+out=$(MUTER_SEES=472 lines MyApp/L.swift); has 'muter took 472 files for 1' "$out" 'more files than asked for'
+ln -s O.swift "$w/MyApp/Link.swift"; lines MyApp/L.swift >/dev/null; has '"./MyApp/Link.swift"' "$(cat "$MUTER_CONF")" 'a linked file is left out'; has '"/DerivedData/"' "$(cat "$MUTER_CONF")" 'and what the build fetches later'; rm "$w/MyApp/Link.swift"
+git -C "$w" checkout -q -- MyApp/L.swift; { echo 'import Foundation'; echo '  // why'; echo; cat "$w/MyApp/L.swift"; } >"$w/MyApp/L2" && mv "$w/MyApp/L2" "$w/MyApp/L.swift"
+out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'only a comment, an import and an empty line'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'; echo x >>"$w/MyApp/L.swift"
+out=$(MUTER_FILE=MyApp/O.swift lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "a plan with other files: $out"; hasnt 'Mutation Score' "$out" 'gives no score'
+out=$(MUTER_FAIL=1 lines MyApp/L.swift); [ $? -eq 255 ] && ok || ko "the first step fails: $out"; hasnt '<run' "$(cat "$MUTER_LOG")" 'nothing after it'
+sed -i.bak 's/^exclude:$/exclude: [a,/' "$w/muter.conf.yml"; out=$(lines MyApp/L.swift); has 'cannot be rewritten' "$out" 'a list over several lines'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko "run whole: $(cat "$MUTER_LOG")"
+printf '{"executable": "x", "exclude": ["L.swift"]}' >"$w/muter.conf.json"; rm "$w/muter.conf.yml" "$w/muter.conf.yml.bak"; lines MyApp/L.swift >/dev/null; [ "$(jq -c '[.exclude, .coverageThreshold]' "$MUTER_CONF")" = "$(cd "$w" && find . -name '*.swift' -type f ! -path ./MyApp/L.swift | jq -Rnc '[["/DerivedData/", "/SourcePackages/", "/.build/"] + [inputs], -1]')" ] && ok || ko "json: $(cat "$MUTER_CONF")"
+jq '.commands.mutation = "muter run --operators SwapTernary --files-to-mutate"' "$tmp/p" >"$w/.claude/paths.json"; out=$(lines MyApp/L.swift); has 'commands.mutation has --operators' "$out" 'an option the two steps do not have'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko 'is run whole'
+out=$(mut mutation --changed); [ $? -eq 2 ] && ok || ko "--changed without a file: $out"
+cp "$tmp/p" "$w/.claude/paths.json"; echo p >"$w/MyApp/Package.swift"; out=$(lines MyApp/Package.swift); has 'no mutants on the changed lines' "$out" 'the manifest of a package'; rm "$w/MyApp/Package.swift"
+clean 'all of them'; git -C "$w" checkout -q -- .; mv "$tmp/bin/muter.ok" "$tmp/bin/muter"
+
 # the score is the verifier's to judge: a run that gave one, or found nothing to change, ends with 0 whatever the tool says
 p2="$tmp/ts"; git init -q -b main "$p2"; mkdir -p "$p2/.claude" "$p2/src"; echo 1 >"$p2/src/a.ts"
 echo '{"stack": "typescript", "src": ["src/*"], "test": ["test/*"], "commands": {"mutation": "mutool run"}}' >"$p2/.claude/paths.json"
