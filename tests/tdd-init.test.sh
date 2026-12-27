@@ -514,6 +514,19 @@ fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
 echo '{"env": {"CLAUDE_CODE_FORK_SUBAGENT": "1"}}' >"$proj/.claude/settings.json"
 run; sb "waiting: the project's choice is not overruled" 'has("env") | not'
 
+# a CLAUDE.md above the repository loads in every session: named, and left out only when asked
+fresh; echo '{}' >"$proj/package.json"
+expect_lacks 'memory: nothing above, nothing said' "$(run; cat "$tmp/out")" 'memory:'
+up="$(dirname "$proj")/CLAUDE.md"; echo 'another app' >"$up"
+run; expect_code 'memory: succeeds' 0 $?
+expect_out 'memory: names the file and its size' "memory: $up, above this repository, loads in every session here (12 bytes)"
+sb 'memory: nothing left out unasked' 'has("claudeMdExcludes") | not'
+run --skip-parent-memory; expect_code 'memory: skipping succeeds' 0 $?
+sb 'memory: left out' ".claudeMdExcludes == [\"$up\"]"
+run; expect_lacks 'memory: left out, no longer named' "$(cat "$tmp/out")" 'memory:'
+sb 'memory: a rerun keeps it' ".claudeMdExcludes == [\"$up\"]"
+rm -f "$up"
+
 # --check-sandbox: writes nothing, lists what this init would add that no settings file has (exit 4)
 fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude"; echo '{"stack": "swift"}' >"$proj/.claude/paths.json"
 echo '{"sandbox": {"enabled": true}}' >"$proj/.claude/settings.local.json"
