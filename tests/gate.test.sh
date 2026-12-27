@@ -195,6 +195,14 @@ fresh; echo 'sleep 30' >"$OUT/linter.do"; ("$shell" "$T/gate" targeted >/dev/nul
 out=$(gate wait); is 6 $? 'stopped'; has 'RESULT: blocked (stopped before it ended)' "$out" 'is not a pass'
 jq '.state = "running"' "$G/result.json" >"$tmp/r"; cp "$tmp/r" "$G/result.json"; echo 1 >"$G/beat"; out=$(gate wait); is 6 $? 'killed outright'; has 'was stopped before it ended' "$out" 'noticed by its silence'
 rm "$OUT/linter.do"; out=$(gate targeted); is 0 $? 'and the next one runs'
+# a check that never ends
+settings '.check_limit = 2'; echo 'sleep 43' >"$OUT/linter.do"
+out=$(TDD_LIMIT_TICK=1 gate full); is 6 $? "a check that hangs: $out"; has 'LINT: not run (lint was stopped: still running after 2 minutes' "$out" 'says so'; has 'RESULT: blocked (lint could not run' "$out" 'and it is no failure of the code'
+pgrep -f 'sleep 43' >/dev/null && ko 'what it started still runs' || ok; rm "$OUT/linter.do"
+limit() { common="$app/.git" cfg_json=$2 "$shell" -c '. "$1/lock-lib.sh"; . "$1/run-lib.sh"; run_limit "$2"' - "$T" "$1"; }
+cp "$D/gate-log.jsonl" "$tmp/gl"; printf '%s\n' '{"gate":"mutation","result":"passed","seconds":2207}' 'broken' '{"gate":"mutation","result":"blocked","seconds":9999}' '{"gate":"test_suites:e2e","result":"passed","seconds":30}' >"$D/gate-log.jsonl"
+is '74 30 120 9' "$(limit mutation:1 '{}') $(limit suite:e2e '{}') $(limit coverage '{}') $(limit mutation '{"check_limit": 9}')" 'twice the longest pass, at least 30, two hours when none is known, or the setting'
+cp "$tmp/gl" "$D/gate-log.jsonl"
 for bad in "" all "full now" "targeted src" "plan" "step"; do
   # shellcheck disable=SC2086  # words
   gate $bad >/dev/null; is 2 $? "usage: $bad"

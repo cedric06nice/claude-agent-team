@@ -33,8 +33,9 @@
 # A file in one of paths.json "mutation_mac" is mutated by the app's own tests on the Mac, with the root's
 # muter.mac.conf.yml: no simulator either, and the same turn as a package. The app hosts those tests, so that file has to
 # give it a name and entitlements of its own, or it would open the person's data.
-# --timeout is how many minutes to wait for a turn (0 to 120, default 30); the command runs as long as it needs.
-# Exit: the command's own, 5 no turn in time (call again), 2 usage or refused, 1 error.
+# --timeout is how many minutes to wait for a turn (0 to 120, default 30); from then on the command may take as
+# long as run-lib.sh gives it (paths.json "check_limit"), or it is ended.
+# Exit: the command's own, 124 when it was ended for its time, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016,SC2329  # jq programs use $names bound with --arg; release runs from a trap, take from wait_turn
 set -u
@@ -93,6 +94,8 @@ why=$(settings_free_command "$tpl") && die "$why"
 . "$here/words-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/root-lib.sh
 . "$here/root-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/run-lib.sh
+. "$here/run-lib.sh"
 gitdir=$(git rev-parse --absolute-git-dir) || die "no git directory"
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 unit=$(git symbolic-ref -q --short HEAD) || unit=""
@@ -181,7 +184,7 @@ fi
 mkdir -p "$slots" || die "cannot write $slots"
 poll=${TDD_DEVICE_POLL:-15}; [[ $poll =~ ^[1-9][0-9]*$ ]] || poll=15
 
-held=() mutlock="" mutlog="" copies=() mine="" was_booted=""
+held=() mutlock="" mutlog="" copies=() mine="" was_booted="" child=""
 booted() { xcrun simctl list devices booted -j 2>/dev/null | jq -r '.devices[][] | select(.state == "Booted") | .udid' 2>/dev/null; }
 drop_copy() {   # the copies and the logs of a mutation run, and their records
   local c
@@ -193,6 +196,7 @@ drop_copy() {   # the copies and the logs of a mutation run, and their records
 }
 release() {
   local u d
+  [ -z "$child" ] || run_stop "$child"
   cd "$common" || true   # the folder the run was in may be one of those removed below
   for u in $mine; do
     [[ " $was_booted " == *" $u "* ]] || xcrun simctl shutdown "$u" >/dev/null 2>&1
@@ -298,8 +302,8 @@ fi
 
 case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
 cd "$root" || die "cannot enter $root"
-if [ "$key" != mutation ]; then "${W[@]}"; exit; fi
+if [ "$key" != mutation ]; then "${W[@]}" & child=$!; run_wait "$child" "$(run_limit "$key")" "$key"; rc=$?; child=""; exit $rc; fi
 mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
-"${W[@]}" 2>&1 | tee "$mutlog"; rc=${PIPESTATUS[0]}
+{ "${W[@]}" & run_wait $! "$(run_limit mutation)" mutation; } 2>&1 | tee "$mutlog"; rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] || ! mutation_ran <"$mutlog" || rc=0
 exit "$rc"

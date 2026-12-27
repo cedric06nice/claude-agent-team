@@ -168,6 +168,10 @@ in="$tmp/wt"
 is "t Mine $tmp/wt" "$(get .commands.test)" 'the main checkout local file applies in a worktree'
 in=""
 
+# --- check_limit ---
+echo '{"stack": "swift", "check_limit": 40}' | shared; echo '{"check_limit": 90}' | mine; is 90 "$(get .check_limit)" 'minutes for a check, here'
+echo '{"check_limit": 0}' | mine; has 'check_limit must be a whole number' "$(run show)" 'not none'; no_local
+
 # --- usage -----------------------------------------------------------------------------------------------
 run >/dev/null; is 2 $? 'no subcommand'
 run nope >/dev/null; is 2 $? 'unknown subcommand'

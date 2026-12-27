@@ -60,6 +60,8 @@ root=$(cd "$root" && pwd -P); cd "$root" || die "cannot enter $root"
 . "$here/root-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
 . "$here/lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/run-lib.sh
+. "$here/run-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "$here/words-lib.sh"
 settings_load "$root" || die "$cfg_err"
@@ -117,7 +119,9 @@ if [ "$mode" = step ]; then   # one command as the project spells it
   cmd=$(command_of "$key"); [ -n "$cmd" ] || die "no command for $key"
   [ -z "${TDD_OUTSIDE_RUN:-}" ] || excluded "$cmd" || die "$key may not leave the sandbox: $cmd"
   split "$cmd" || die "$SPLIT_ERR: $cmd"
-  exec "${W[@]}"
+  trap '[ -z "${child:-}" ] || run_stop "$child"; exit 143' TERM INT HUP
+  "${W[@]}" & child=$!
+  run_wait "$child" "$(run_limit "$key")" "$key"; exit
 fi
 
 keys=(); [ "$mode" != targeted ] || keys=(lint format_check)
@@ -179,9 +183,8 @@ state() {   # state STATE
 }
 ended=0
 quit() {
-  local c
   if [ "$ended" = 0 ]; then
-    if [ -n "$child" ]; then for c in $(pgrep -P "$child" 2>/dev/null); do kill -TERM "$c" 2>/dev/null; done; kill -TERM "$child" 2>/dev/null; fi
+    [ -z "$child" ] || run_stop "$child"
     blocked="stopped before it ended" failed=""; state blocked; printf 'MODE: %s\n%sRESULT: blocked (stopped before it ended)\n' "$name" "$summary" >"$dir/result.md"
   fi
   kill "${beater:-}" 2>/dev/null
@@ -237,14 +240,16 @@ timed() {   # timed GATE RESULT SECONDS
     '{t: $t, branch: $b, mode: $m, gate: $g, result: $r, seconds: $s, commit: $c}' >>"$common/tdd-team/gate-log.jsonl"
 }
 plain() { sed -E $'s/\033\\[[0-9;]*[A-Za-z]//g' "$1" | tr -d '\000-\010\013-\037'; }
-run() {   # run LOG : W, its output in LOG; rc and took
+run() {   # run LOG GATE : W, its output in LOG; rc and took
   local t=$SECONDS
   : >"$dir/mark"
   "${W[@]}" >"$1" 2>&1 </dev/null & child=$!
-  wait "$child"; rc=$?; child="" took=$((SECONDS - t))
+  case "${W[0]}" in "$here/device-run"|"$here/gate") wait "$child" ;;   # they keep the time themselves, from when it is their turn
+    *) run_wait "$child" "$(run_limit "$2")" "$2" >>"$1" ;; esac
+  rc=$?; child="" took=$((SECONDS - t))
 }
 could_not() {   # could_not RC LOG : the run never happened, so it says nothing about the code
-  case "$1" in 126|127) return 0 ;; 5) grep -q '^device-run: .*call again$' "$2" ;; *) return 1 ;; esac
+  case "$1" in 124|126|127) return 0 ;; 5) grep -q '^device-run: .*call again$' "$2" ;; *) return 1 ;; esac
 }
 bundle() {   # bundle LOG : the Xcode result bundle the run just made
   local b
@@ -341,7 +346,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   fi
   echo "$k" >"$dir/at"
   if ! words "$k" "$cmd"; then say "$what: not run ($SPLIT_ERR: $cmd)"; block "$k"; return 0; fi
-  run "$log"
+  run "$log" "$gate"
   if could_not $rc "$log"; then
     say "$what: not run ($(plain "$log" | tail -1 | cut -c1-200))"; block "$k could not run"; timed "$gate" blocked $took; return 0
   fi
@@ -417,7 +422,7 @@ mutation() {
     files=$(split "$l"; if [ "${W[0]}" = "$here/device-run" ]; then printf '%s\n' "${W[@]:2}"; else tr ',' '\n' <<<"${W[${#W[@]}-1]}"; fi | jq -Rc . | jq -sc .)
     if one=$(jq -ce --argjson f "$files" 'map(select(.files == $f))[0] // empty' <<<"$had"); then got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); continue; fi
     echo "mutation testing, run $n" >"$dir/at"
-    run "$log"
+    run "$log" mutation
     if [ $rc = 0 ] || mutation_ran <<<"$(plain "$log")"; then
       one=""
       plain "$log" | grep -q 'able to discover any code it could mutation test' && one='{"killed": 0, "valid": 0, "survivors": []}'
@@ -430,7 +435,7 @@ mutation() {
       record mutation ran "$(command_of "mutation:$n")" "$l" no
     else   # the tool's own words: its first line about an error, else its last one
       why=$(plain "$log" | grep -vE '^([[:space:]]*|device-run: .*|.*Muter has encountered an error.*)$' >"$dir/said"; grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" "$dir/said" || tail -n 1 "$dir/said")
-      [ -n "$why" ] || why=$(plain "$log" | tail -1)
+      [ -n "$why" ] && [ $rc != 124 ] || why=$(plain "$log" | tail -1)
       missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:200}"; timed mutation blocked $took
       l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
       record mutation failed "$(command_of "mutation:$n")" "$l" no
