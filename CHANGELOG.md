@@ -3,6 +3,16 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.12.0] - 2026-12-27
+
+### Added
+
+- **tdd-team:** Run and wait for tests in one call
+
+### Fixed
+
+- **tdd-team:** No false stop, no mutation twice
+
 ## [3.11.1] - 2026-12-27
 
 ### Fixed
