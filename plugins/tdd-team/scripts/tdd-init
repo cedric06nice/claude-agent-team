@@ -159,6 +159,8 @@ fi
 # The team's commands (test, lint, format, git, gh) run inside the Bash sandbox with no way
 # out. The block goes in the local settings file because its paths are per machine, kept out of git.
 # Merged into what is there: other keys stay, lists gain the team's entries, the switches are set.
+# No here-string in this function: bash 3.2 writes each one to a temporary file, and --check-sandbox also runs inside the
+# sandbox, in a folder it may not write.
 sandbox_want() {
   local hosts='[]' writes='[]' excl='[]' bind=false v d
   case "$stack" in
@@ -181,16 +183,16 @@ sandbox_want() {
       for v in DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR; do
         d=$(getconf "$v" 2>/dev/null) || continue
         d=$(cd "$d" 2>/dev/null && pwd -P) || continue
-        writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
+        writes=$(jq -nc --argjson w "$writes" --arg d "$d" '$w + [$d]')
       done ;;
   esac
   # device-run's turns (simulators, the one mutation job) are shared by every session on this computer
   d='~'/Library/Caches/tdd-team; [ "$(uname)" = Darwin ] || d="${XDG_CACHE_HOME:-~/.cache}/tdd-team"
-  writes=$(jq -c --arg d "$d" '. + [$d]' <<<"$writes")
+  writes=$(jq -nc --argjson w "$writes" --arg d "$d" '$w + [$d]')
   # GitHub Enterprise: gh talks to GH_HOST when it is set, so the sandbox lets that host through too
   case "${GH_HOST:-}" in
     ''|github.com) ;;
-    *) [[ $GH_HOST =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] && hosts=$(jq -c --arg g "${GH_HOST%:*}" '[$g] + .' <<<"$hosts") ;;
+    *) [[ $GH_HOST =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] && hosts=$(jq -nc --argjson h "$hosts" --arg g "${GH_HOST%:*}" '[$g] + $h') ;;
   esac
   # enableWeakerNetworkIsolation: without it gh cannot verify GitHub's certificate on macOS
   jq -n --argjson h "$hosts" --argjson w "$writes" --argjson x "$excl" --argjson b "$bind" --argjson u "$sockets" '{sandbox: (
