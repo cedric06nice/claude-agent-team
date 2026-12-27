@@ -46,7 +46,7 @@ SETTINGS_LOCAL_CHECK='
        elif .[$k] < ($shared[$k] // 0) then "\($k) may not be lower than in paths.json (\($shared[$k]))" else empty end)
     else empty end;
   if type != "object" then "it is not a JSON object" else
-    ((keys - ["devices", "mutation_device", "campaign", "values", "tools", "coverage_min", "coverage_changed_min", "mutation_min"])[]
+    ((keys - ["devices", "mutation_device", "campaign", "values", "tools", "check_limit", "coverage_min", "coverage_changed_min", "mutation_min"])[]
       | "\(.) can only be set in paths.json"),
     gate("coverage_min"), gate("coverage_changed_min"), gate("mutation_min"),
     (if has("devices") and ((.devices | type) != "array") then "devices must be a list" else empty end),
@@ -62,6 +62,7 @@ SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
     (if has("complexity_max") and ((.complexity_max | type) != "number" or .complexity_max < 1 or .complexity_max != (.complexity_max | floor)) then "complexity_max must be a whole number, 1 or more" else empty end),
+    (if has("check_limit") and ((.check_limit | type) != "number" or .check_limit < 1 or .check_limit != (.check_limit | floor)) then "check_limit must be a whole number of minutes, 1 or more" else empty end),
     (if has("layers") and ((.layers | type) != "object" or ([.layers | objects | (keys) as $names | .[]
         | select(type != "object" or (.paths | type) != "array" or (.paths | map(type != "string") | any) or ((.may_use // []) | type) != "array"
             or ((.without // []) | type) != "array" or (((.may_use // []) - $names) != []))] != []))

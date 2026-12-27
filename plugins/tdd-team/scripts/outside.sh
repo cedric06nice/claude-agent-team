@@ -65,6 +65,8 @@ case "$script ${1:-}" in "device-run "*|"devices "*|"gate step") ;; *) exit 2 ;;
 here=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
 . "$here/lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/run-lib.sh
+. "$here/run-lib.sh"
 # the same words may be allowed again while this run is ending: the folder is then the next run's
 mine() { [ "$(cat "$dir/id" 2>/dev/null)" = "$id" ]; }
 drop() { ! mine || rm -rf "${dir:?}"; }
@@ -81,10 +83,7 @@ set -C   # a new file, never one somebody put there
 TDD_OUTSIDE_RUN=1 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" "$BASH" "$here/$script" "$@" >"$dir/log" 2>&1 </dev/null &
 run=$!
 set +C
-stop() {   # the script's own trap gives back its turn; the program it runs does not hear of it
-  local c; for c in $(pgrep -P "$run" 2>/dev/null); do kill -TERM "$c" 2>/dev/null; done
-  kill -TERM "$run" 2>/dev/null
-}
+stop() { run_stop "$run"; }   # the script's own trap gives back its turn; the programs it runs do not hear of it
 trap stop INT TERM
 while kill -0 "$run" 2>/dev/null; do
   if pid_gone "$client"; then stop; wait "$run" 2>/dev/null; drop; exit 0; fi

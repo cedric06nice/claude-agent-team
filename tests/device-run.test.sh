@@ -284,5 +284,24 @@ out=$(mu 'There were failed tests in the initial test run.' 1); [ $? -eq 1 ] && 
 out=$(mu 'all killed' 0); [ $? -eq 0 ] && ok || ko "a plain pass: $out"
 mv "$tmp/bin/mutool" "$tmp/bin/gone"; out=$(mu x 0); [ $? -eq 127 ] && ok || ko "the tool is missing: $out"; has 'not found' "$out" 'says so'
 
+# a run that never ends is stopped with all it started, gives everything back and says so
+jq '.check_limit = 2' "$tmp/p" >"$w/.claude/paths.json"
+printf '#!/bin/sh\necho $$ >"%s/hung"; trap "" TERM; sleep 41 & echo $! >>"%s/hung"; wait; sleep 42\n' "$tmp" "$tmp" >"$tmp/bin/hang"; chmod +x "$tmp/bin/hang"
+gone() { local p i; while read -r p; do i=0; while kill -0 "$p" 2>/dev/null; do i=$((i + 1)); [ $i -lt 20 ] || return 1; sleep 0.2; done; done <"$tmp/hung"; }   # a killed process may take a moment to go
+mv "$tmp/bin/muter" "$tmp/bin/muter.ok"; cp "$tmp/bin/hang" "$tmp/bin/muter"
+out=$(TDD_LIMIT_TICK=1 mut mutation MyApp/A.swift); [ $? -eq 124 ] && ok || ko "a mutation run that hangs: $out"
+has 'mutation was stopped: still running after 2 minutes' "$(tail -1 <<<"$out")" 'its last line'; gone && ok || ko 'muter or what it started still runs'; clean 'a run that hung'
+mv "$tmp/bin/muter.ok" "$tmp/bin/muter"; mv "$tmp/bin/xcodebuild" "$tmp/bin/xcodebuild.ok"; cp "$tmp/bin/hang" "$tmp/bin/xcodebuild"
+out=$(TDD_LIMIT_TICK=1 mut test); [ $? -eq 124 ] && ok || ko "tests that hang: $out"; gone && ok || ko 'the tests still run'; clean 'tests that hung'
+mv "$tmp/bin/xcodebuild.ok" "$tmp/bin/xcodebuild"
+# in a folder macOS guards, the copy goes to the cache folder; elsewhere it stays beside the checkout
+h="$tmp/home dir"; mkdir -p "$h/Documents"; cp "$tmp/p" "$w/.claude/paths.json"; d="$h/Documents/proj"; cp -R "$proj" "$d"; rm -rf "$d/.git/worktrees" "$d/.git/tdd-team"; cp "$w/.claude/paths.json" "$d/.claude/paths.json"; mkdir -p "$d/MyApp"; echo a >"$d/MyApp/A.swift"
+mv "$tmp/bin/muter" "$tmp/bin/muter.ok"; printf '#!/bin/sh\necho "PWD=$PWD"; cp "%s" "%s"; exec "%s/bin/muter.ok" "$@"\n' "$d/.git/tdd-team/artifacts.json" "$tmp/seen" "$tmp" >"$tmp/bin/muter"; chmod +x "$tmp/bin/muter"
+out=$(cd "$d" && HOME="$h" TDD_OUTSIDE=1 TDD_OUTSIDE_RUN=1 "$shell" "$dr" mutation MyApp/A.swift 2>&1); [ $? -eq 0 ] && ok || ko "in Documents: $out"
+has "PWD=$h/Library/Caches/tdd-team/mutation/proj-" "$out" 'not in Documents'; has HAS-SOURCE "$out" 'with the sources'
+[ "$(ls "$h/Documents")" = proj ] && [ -z "$(ls "$h/Library/Caches/tdd-team/mutation")" ] && ok || ko 'nothing stays, there or in the cache'
+jq -e --arg p "$h/Library/Caches/tdd-team/mutation/proj-" 'length == 3 and all(.[]; .path | startswith($p))' "$tmp/seen" >/dev/null && ok || ko "recorded: $(cat "$tmp/seen")"
+mv "$tmp/bin/muter.ok" "$tmp/bin/muter"
+
 echo "device-run tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

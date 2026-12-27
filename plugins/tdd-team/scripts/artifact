@@ -53,6 +53,8 @@ self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$
 here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
 . "$here/lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/root-lib.sh
+. "$here/root-lib.sh"
 save() {   # save JQ-FILTER [jq args...]: rewrite the manifest through a filter, one writer at a time
   local f=$1 done=1; shift
   lock_take "$manifest.lock" || die "$manifest is locked by another run"
@@ -76,10 +78,14 @@ phys() {   # phys PATH: physical absolute path of an existing PATH, or nothing
 }
 
 # safe ROOT PATH: why PATH may not be recorded or removed, or nothing when it may
-# device-run records what muter leaves beside the work tree (kind "mutation"): its copies and its logs, no other path
+# device-run records what muter leaves (kind "mutation"), beside the work tree or in its cache folder: its copies and its logs, no other path
 safe() {
-  local r=$1 p=$2 rel
-  if [ "${3:-}" = mutation ]; then case "$p" in "$r"_mutated|"$r"_muter_logs|"$r"_muter|"$r"_muter_mutated|"$r"_muter_muter_logs|"$r"_muter_package|"$r"_muter_mac|"$r"_muter_mac_mutated|"$r"_muter_mac_muter_logs) return ;; esac; fi
+  local r=$1 p=$2 rel b
+  if [ "${3:-}" = mutation ]; then
+    for b in "$r" "$(mutation_base "$r")"; do
+      case "$p" in "$b"_mutated|"$b"_muter_logs|"$b"_muter|"$b"_muter_mutated|"$b"_muter_muter_logs|"$b"_muter_package|"$b"_muter_mac|"$b"_muter_mac_mutated|"$b"_muter_mac_muter_logs) return ;; esac
+    done
+  fi
   case "$p" in "$r"/?*) ;; *) echo "outside the work tree"; return ;; esac
   rel=${p#"$r"/}
   case "/$rel/" in */.git/*) echo "inside .git"; return ;; esac
@@ -105,7 +111,7 @@ case "$cmd" in
     exit $rc ;;
 
   list)
-    jq -r --arg b "$branch" '.[] | select($b == "" or .branch == $b) | "\(.branch)\t\(.path[(.root | length) + 1:])"' "$manifest"
+    jq -r --arg b "$branch" '.[] | select($b == "" or .branch == $b) | .root as $r | "\(.branch)\t\(.path | ltrimstr($r + "/"))"' "$manifest"
     n=$(jq --arg b "$branch" '[.[] | select($b == "" or .branch == $b)] | length' "$manifest")
     [ "$n" -gt 0 ] || echo "nothing recorded${branch:+ for $branch}"
     exit 0 ;;
