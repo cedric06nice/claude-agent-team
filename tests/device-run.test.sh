@@ -183,6 +183,9 @@ out=$(mut mutation MyApp/A.swift MyApp/B.swift); [ $? -eq 0 ] && ok || ko "mutat
 has '<--files-to-mutate><MyApp/A.swift,MyApp/B.swift>' "$out" 'files joined for the option'
 has 'platform=iOS Simulator,id=C0FFEE00-0000-0000-0000-1' "$out" 'muter runs on the unit simulator'
 hasnt 'iPhone Duo' "$out" 'not on the one written in its file'
+has "executable: \"$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild\"" "$out" 'xcodebuild builds in the copy'
+x=$(cd "$tmp" && TDD_XCODEBUILD="$tmp/bin/xcodebuild" "$shell" "$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild" test-without-building -xctestrun 'a b'); [ "$x" = "<test-without-building><-xctestrun><a b><-derivedDataPath><$tmp/DerivedData>" ] && ok || ko "each mutant's build folder: $x"
+x=$(TDD_XCODEBUILD="$tmp/bin/xcodebuild" "$shell" "$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild" test -derivedDataPath d); [ "$x" = '<test><-derivedDataPath><d>' ] && ok || ko "one named already: $x"
 [ "$(cat "$w/muter.conf.yml")" = "$keep" ] && ok || ko 'the project file is not changed'
 hasnt 'IN-A-LINKED-WORKTREE' "$out" 'muter copies a linked worktree incompletely: it runs in a plain copy'
 has 'HAS-SOURCE' "$out" 'with the sources, uncommitted ones too'; hasnt 'HAS-BUILD' "$out" 'without build output'
@@ -297,6 +300,7 @@ has '[2,6]' "$out" 'a mutant over several lines counts when one of them changed'
 c=$(cat "$MUTER_CONF"); has '"./MyApp/O.swift"' "$c" 'the other files are left out'; hasnt 'L.swift' "$c" 'never the wanted one, whatever the project excludes'; has '- test' "$c" 'the rest stays'
 has 'coverageThreshold: -1' "$c" 'a file without coverage stays in'; [ "$(grep -c '^exclude:\|^coverageThreshold:' "$MUTER_CONF")" = 2 ] && ok || ko "one of each: $c"
 clean 'a run on changed lines'
+has 'mutation-tools/xcodebuild"' "$c" 'and its builds go with the copy'
 sed -i.bak 8s/nine/9/ "$w/MyApp/L.swift"; sed -i.bak '7s/$/x/' "$w/MyApp/L.swift"; sed -i.bak 3s/four/4/ "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"
 out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "no mutant there: $out"; has 'no mutants on the changed lines (muter found 6' "$out" 'nothing to run'; hasnt '<run' "$(cat "$MUTER_LOG")" 'and nothing is run'
 git -C "$w" checkout -q -- MyApp; sed -i.bak 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"; out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'lines that only went away'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'
@@ -311,6 +315,7 @@ out=$(MUTER_FILE=MyApp/O.swift lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "a
 out=$(MUTER_FAIL=1 lines MyApp/L.swift); [ $? -eq 255 ] && ok || ko "the first step fails: $out"; hasnt '<run' "$(cat "$MUTER_LOG")" 'nothing after it'
 sed -i.bak 's/^exclude:$/exclude: [a,/' "$w/muter.conf.yml"; out=$(lines MyApp/L.swift); has 'cannot be rewritten' "$out" 'a list over several lines'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko "run whole: $(cat "$MUTER_LOG")"
 printf '{"executable": "x", "exclude": ["L.swift"]}' >"$w/muter.conf.json"; rm "$w/muter.conf.yml" "$w/muter.conf.yml.bak"; lines MyApp/L.swift >/dev/null; [ "$(jq -c '[.exclude, .coverageThreshold]' "$MUTER_CONF")" = "$(cd "$w" && find . -name '*.swift' -type f ! -path ./MyApp/L.swift | jq -Rnc '[["/DerivedData/", "/SourcePackages/", "/.build/"] + [inputs], -1]')" ] && ok || ko "json: $(cat "$MUTER_CONF")"
+printf '{"executable": "/usr/bin/xcodebuild", "arguments": ["test"]}' >"$w/muter.conf.json"; lines MyApp/L.swift >/dev/null; [ "$(jq -r .executable "$MUTER_CONF")" = "$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild" ] && ok || ko "json, its xcodebuild: $(cat "$MUTER_CONF")"
 jq '.commands.mutation = "muter run --operators SwapTernary --files-to-mutate"' "$tmp/p" >"$w/.claude/paths.json"; out=$(lines MyApp/L.swift); has 'commands.mutation has --operators' "$out" 'an option the two steps do not have'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko 'is run whole'
 out=$(mut mutation --changed); [ $? -eq 2 ] && ok || ko "--changed without a file: $out"
 cp "$tmp/p" "$w/.claude/paths.json"; echo p >"$w/MyApp/Package.swift"; out=$(lines MyApp/Package.swift); has 'no mutants on the changed lines' "$out" 'the manifest of a package'; rm "$w/MyApp/Package.swift"

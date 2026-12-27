@@ -390,6 +390,21 @@ case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }$
 cd "$root" || die "cannot enter $root"
 if [ "$key" != mutation ]; then "${W[@]}" & child=$!; run_wait "$child" "$(run_limit "$key")" "$key"; rc=$?; child=""; exit $rc; fi
 mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
+# what xcodebuild builds for the mutants goes with the copy (mutation-tools/xcodebuild). Only a configuration
+# that is itself a copy is rewritten: the one in the git folder, or one in the copied project
+case "$mconf" in /*) [[ $mconf == "$gitdir/"* ]] && inside_copy=1 || inside_copy=0 ;; *) inside_copy=1 ;; esac
+if [ "$inside_copy" = 1 ] && [ -n "$mconf" ] && [ -f "$mconf" ]; then
+  # "(" before each pattern: bash 3.2 ends $( at the first ")" without one
+  tool=$(case "$mconf" in (*.json) jq -r '.executable // empty' "$mconf" ;; (*) sed -n "s/^executable:[[:space:]]*[\"']\{0,1\}\([^\"'#]*[^\"'#[:space:]]\).*/\1/p" "$mconf" ;; esac)
+  if [ "${tool##*/}" = xcodebuild ]; then
+    export TDD_XCODEBUILD=$tool
+    case "$mconf" in
+      *.json) jq --arg x "$here/mutation-tools/xcodebuild" '.executable = $x' "$mconf" >"$mconf.new" ;;
+      *) awk -v x="$here/mutation-tools/xcodebuild" '/^executable:/ { print "executable: \"" x "\""; next } { print }' "$mconf" >"$mconf.new" ;;
+    esac || die "cannot read $mconf"
+    mv "$mconf.new" "$mconf" || die "cannot rewrite $mconf"
+  fi
+fi
 run=("${W[@]}")
 if [ $lines = 1 ]; then
   if [ -z "$mconf" ]; then for f in muter.conf.yml muter.conf.json; do [ -f "$f" ] && mconf=$f && break; done; fi
