@@ -26,7 +26,7 @@ list_cmds() {   # list_cmds DIR → the command scripts in DIR (bash 3.2 cannot 
   local f
   for f in "$1"/*; do
     case "${f##*/}" in *.sh|*.py|install-commands) continue ;; esac
-    [ -x "$f" ] && echo "${f##*/}"
+    [ -f "$f" ] && [ -x "$f" ] && echo "${f##*/}"
   done
   return 0
 }

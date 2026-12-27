@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# xcodebuild for a mutation run: the project's own, building in the folder it is started in. muter gives its call for each
+# mutant no -derivedDataPath, so Xcode makes a new folder in ~/Library/Developer/Xcode/DerivedData every time and nobody
+# ever removes it. In muter's copy of the project it goes with the copy. device-run puts this script in muter's
+# configuration and the project's xcodebuild in TDD_XCODEBUILD; the name has to stay, muter tells the tool by it.
+for a in "$@"; do [ "$a" != -derivedDataPath ] || exec "${TDD_XCODEBUILD:-/usr/bin/xcodebuild}" "$@"; done
+exec "${TDD_XCODEBUILD:-/usr/bin/xcodebuild}" "$@" -derivedDataPath "$PWD/DerivedData"
