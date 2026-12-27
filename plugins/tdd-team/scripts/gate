@@ -446,6 +446,7 @@ mutation() {
       record mutation ran "$(command_of "mutation:$n")" "$l" no
     else   # the tool's own words: its first line about an error, else its last one
       why=$(plain "$log" | grep -vE '^([[:space:]]*|device-run: .*|.*Muter has encountered an error.*)$' >"$dir/said"; grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" "$dir/said" || tail -n 1 "$dir/said")
+      ! plain "$log" | grep -q '^device-run: no score' || why="tests outside these files fail without any mutant, log: $log"
       [ -n "$why" ] && [ $rc != 124 ] || why=$(plain "$log" | tail -1)
       missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:200}"; timed mutation blocked $took
       l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
