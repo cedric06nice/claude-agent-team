@@ -36,7 +36,7 @@ NEXT_INPUT, in this order:
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
 
 ## Hand back
-End your reply with exactly this block, each key at the start of its own line. The STATUS line is never left out, even after notes. What you could not check is an `UNKNOWN:`, never a guess:
+Your last message is this block and nothing else, each key at the start of its own line. All the next reader needs goes into NEXT_INPUT; no introduction, summary or explanation comes before the block, since it is paid for again in every later step. The STATUS line is never left out. What you could not check is an `UNKNOWN:`, never a guess:
 
 ```
 STATUS: done | blocked | failed
