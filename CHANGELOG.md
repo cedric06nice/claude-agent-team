@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.14.0] - 2026-12-27
+
+### Added
+
+- **tdd-team:** Run related tests first on mutants
+
 ## [3.13.1] - 2026-12-27
 
 ### Fixed
