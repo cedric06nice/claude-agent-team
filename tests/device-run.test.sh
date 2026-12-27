@@ -284,5 +284,14 @@ out=$(mu 'There were failed tests in the initial test run.' 1); [ $? -eq 1 ] && 
 out=$(mu 'all killed' 0); [ $? -eq 0 ] && ok || ko "a plain pass: $out"
 mv "$tmp/bin/mutool" "$tmp/bin/gone"; out=$(mu x 0); [ $? -eq 127 ] && ok || ko "the tool is missing: $out"; has 'not found' "$out" 'says so'
 
+# in a folder macOS guards, the copy goes to the cache folder; elsewhere it stays beside the checkout
+h="$tmp/home dir"; mkdir -p "$h/Documents"; cp "$tmp/p" "$w/.claude/paths.json"; d="$h/Documents/proj"; cp -R "$proj" "$d"; rm -rf "$d/.git/worktrees" "$d/.git/tdd-team"; cp "$w/.claude/paths.json" "$d/.claude/paths.json"; mkdir -p "$d/MyApp"; echo a >"$d/MyApp/A.swift"
+mv "$tmp/bin/muter" "$tmp/bin/muter.ok"; printf '#!/bin/sh\necho "PWD=$PWD"; cp "%s" "%s"; exec "%s/bin/muter.ok" "$@"\n' "$d/.git/tdd-team/artifacts.json" "$tmp/seen" "$tmp" >"$tmp/bin/muter"; chmod +x "$tmp/bin/muter"
+out=$(cd "$d" && HOME="$h" TDD_OUTSIDE=1 TDD_OUTSIDE_RUN=1 "$shell" "$dr" mutation MyApp/A.swift 2>&1); [ $? -eq 0 ] && ok || ko "in Documents: $out"
+has "PWD=$h/Library/Caches/tdd-team/mutation/proj-" "$out" 'not in Documents'; has HAS-SOURCE "$out" 'with the sources'
+[ "$(ls "$h/Documents")" = proj ] && [ -z "$(ls "$h/Library/Caches/tdd-team/mutation")" ] && ok || ko 'nothing stays, there or in the cache'
+jq -e --arg p "$h/Library/Caches/tdd-team/mutation/proj-" 'length == 3 and all(.[]; .path | startswith($p))' "$tmp/seen" >/dev/null && ok || ko "recorded: $(cat "$tmp/seen")"
+mv "$tmp/bin/muter.ok" "$tmp/bin/muter"
+
 echo "device-run tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

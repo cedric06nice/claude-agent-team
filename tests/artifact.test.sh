@@ -140,6 +140,11 @@ run clean --yes --branch feat/5-m >/dev/null; [ ! -e "${proj}_muter_package" ] &
 for c in _muter_mac _muter_mac_mutated _muter_mac_muter_logs; do mkdir "$proj$c"; jq -n --arg p "$proj$c" --arg r "$proj" '[{path: $p, root: $r, branch: "feat/5-m", kind: "mutation", added: "x"}]' >"$manifest"
 run clean --yes --branch feat/5-m >/dev/null; [ ! -e "$proj$c" ] && ok || ko "the recorded copy of a Mac run stayed: $c"; done
 
+# for a checkout in a folder macOS guards the copy is in the cache folder, under this checkout's own name there
+base=$(HOME="${proj%/*}/none" TDD_OUTSIDE=1; mkdir -p "$HOME"; . "$repo/plugins/tdd-team/scripts/root-lib.sh"; mutation_base "$proj"); [ "$base" = "$proj" ] && ok || ko "elsewhere it stays beside the checkout: $base"
+guarded="$tmp/h/Desktop/a b"; mkdir -p "$guarded"
+base=$(HOME="$tmp/h" TDD_OUTSIDE=1; . "$repo/plugins/tdd-team/scripts/root-lib.sh"; mutation_base "$guarded"); case "$base" in "$tmp/h/Library/Caches/tdd-team/mutation/a b-"[0-9]*) ok ;; *) ko "in Desktop: $base" ;; esac
+
 [ -d "$proj" ] && ok || ko 'the work tree itself went'
 
 # missing paths are dropped quietly; gh failures keep everything

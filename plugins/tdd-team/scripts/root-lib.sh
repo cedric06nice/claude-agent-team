@@ -49,6 +49,18 @@ work_tree() {
   ) 2>/dev/null
   rm -rf "${t:?}"
 }
+# Where the copies of a mutation run go: their paths begin with what this prints, beside the checkout. macOS asks the
+# person before an app may open their Documents, Desktop, Downloads or iCloud Drive, and an app under test that was built
+# there waits for the answer, for hours when nobody is there. So for a checkout in one of those it is a cache folder.
+mutation_base() {   # mutation_base ROOT : ROOT is a physical path
+  local h
+  h=$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P) || h=""
+  if [ -n "$h" ] && { [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; }; then
+    case "$1" in "$h/Documents/"*|"$h/Desktop/"*|"$h/Downloads/"*|"$h/Library/Mobile Documents/"*)
+      printf '%s/Library/Caches/tdd-team/mutation/%s-%s\n' "$h" "${1##*/}" "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; return ;; esac
+  fi
+  printf '%s\n' "$1"
+}
 # A formatter or linter that found no file to look at still exits 0. Worktrees sit in .claude/worktrees, which many
 # projects exclude, so there such a check would pass on anything. checked_nothing OUTPUT : it says it looked at none.
 # (SwiftFormat, SwiftLint, Biome, dart format, Ruff.)
