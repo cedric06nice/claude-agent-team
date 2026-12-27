@@ -13,6 +13,8 @@
 #                               when the repo has no muter.conf.yml (only run on the user's yes)
 #   tdd-init --os VERSION       Swift: the iOS version to pin in an unpinned test destination (default: the
 #                               newest installed for its device; needed when simctl cannot run in the sandbox)
+#   tdd-init --skip-parent-memory  leave the CLAUDE.md files of the folders above this repository out of its
+#                               sessions (claudeMdExcludes; only run on the user's yes)
 #   tdd-init --check-sandbox    write nothing, print nothing on success: exit 4 and list the sandbox entries
 #                               this version of init would add that no settings file has yet (the
 #                               SessionStart nudge runs it so settings made by an older plugin get noticed)
@@ -21,7 +23,7 @@
 #                               template, a version file that does not exist), as "<what><TAB><what to do>"
 #
 # Also turns on the Bash sandbox for the repository in .claude/settings.local.json (merged,
-# kept out of git). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
+# kept out of git), and lets its sessions wait for their agents (CLAUDE_CODE_FORK_SUBAGENT). Safe to rerun: an existing paths.json is kept unless --force (init only sets "release", and
 # "changelog" when the repo already keeps a CHANGELOG.md listed under notes), and CLAUDE.md only ever gains the
 # template sections whose heading it lacks; text already there is never changed.
 # Exit codes: 0 done, 1 error, 3 stack unknown or ambiguous (rerun with --stack), 4 something found by --check-sandbox or --check-facts,
@@ -38,9 +40,9 @@ while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) s
 rerun="! $(printf '%q' "$(cd "$(dirname "$self")" && pwd -P)/$(basename "$self")")"
 for a in "$@"; do rerun="$rerun $(printf '%q' "$a")"; done
 outside=""   # what the sandbox kept init from doing; set → exit 5 with the rerun line
-usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--check-sandbox | --check-facts]"
+usage="usage: tdd-init [--stack swift|flutter|typescript] [--release ci|branch] [--force] [--install-mutation] [--os VERSION] [--skip-parent-memory] [--check-sandbox | --check-facts]"
 
-stack="" force=0 release="" check_sb=0 check_facts=0 install_mut=0 pin_os=""
+stack="" force=0 release="" check_sb=0 check_facts=0 install_mut=0 pin_os="" skip_mem=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack)
@@ -55,6 +57,7 @@ while [ $# -gt 0 ]; do
     --check-sandbox) check_sb=1 ;;
     --check-facts) check_facts=1 ;;
     --install-mutation) install_mut=1 ;;
+    --skip-parent-memory) skip_mem=1 ;;
     --os)
       [ $# -ge 2 ] || die "$usage"
       [[ $2 =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || die "--os takes an iOS version such as 26.0. $usage"
@@ -324,11 +327,33 @@ fi
 
 # --- the Bash sandbox: writing it (computed above) ------------------------------------
 local_cfg=.claude/settings.local.json
+# Two settings that decide what the leading session costs, in the same file.
+# With fork mode on, the default since Claude Code 2.1.302, a session cannot wait for its agents: every one that ends
+# wakes it again, and each time it reads its whole context to say nothing. A value someone chose is left alone.
+settings_have() {   # settings_have JQ-FILTER : true in one of the settings files that apply here
+  { cat "$local_cfg" .claude/settings.json "${HOME:-/nonexistent}/.claude/settings.json" 2>/dev/null || true; } \
+    | jq -e -n "[inputs | objects | $1] | any" >/dev/null 2>&1
+}
+settings_have '(.env | objects | has("CLAUDE_CODE_FORK_SUBAGENT"))' \
+  || want_sb=$(jq '. + {env: {CLAUDE_CODE_FORK_SUBAGENT: "0"}}' <<<"$want_sb") || die "cannot build the settings"
+# A CLAUDE.md in a folder above this repository loads in every session and every agent here, whatever it is about.
+above=() d=$root
+while [ "$d" != / ] && [ -n "$d" ]; do
+  d=$(dirname "$d")
+  for f in "${d%/}/CLAUDE.md" "${d%/}/.claude/CLAUDE.md"; do
+    [ -f "$f" ] && [ "$f" != "${HOME:-/nonexistent}/.claude/CLAUDE.md" ] || continue
+    ! settings_have "(.claudeMdExcludes | arrays | index([$(jq -Rn --arg f "$f" '$f')]) != null)" || continue
+    above+=("$f")
+  done
+done
+if [ ${#above[@]} -gt 0 ] && [ "$skip_mem" = 1 ]; then
+  want_sb=$(printf '%s\n' "${above[@]}" | jq -Rn --argjson w "$want_sb" '$w + {claudeMdExcludes: [inputs]}') || die "cannot build the settings"
+fi
 [ -L "$local_cfg" ] && die "refusing to write through a symlink: $local_cfg"
 if [ ! -f "$local_cfg" ]; then
   mkdir -p .claude || die "cannot create .claude"
   if printf '%s\n' "$want_sb" 2>/dev/null >"$local_cfg"; then
-    say "wrote the Bash sandbox settings to $local_cfg"
+    say "wrote the Bash sandbox and session settings to $local_cfg"
   else
     outside="$outside $local_cfg"
   fi
@@ -345,11 +370,16 @@ else
     say "$local_cfg unchanged"
   else
     if printf '%s\n' "$merged" 2>/dev/null >"$local_cfg"; then
-      say "updated the sandbox in $local_cfg"
+      say "updated the sandbox and session settings in $local_cfg"
     else
       outside="$outside $local_cfg"
     fi
   fi
+fi
+if [ ${#above[@]} -gt 0 ] && [ "$skip_mem" = 0 ]; then
+  for f in "${above[@]}"; do
+    say "memory: $f, above this repository, loads in every session here ($(($(wc -c <"$f"))) bytes). If it is not about this project, rerun init with --skip-parent-memory"
+  done
 fi
 ignore_here() {   # ignore_here PROBE PATTERN WHY : keep PATTERN out of git in this clone, unless git ignores PROBE already
   local exclude

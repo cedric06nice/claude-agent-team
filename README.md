@@ -159,7 +159,7 @@ It runs `scripts/tdd-init` (`--stack …`, `--release ci|branch`, `--force`; it 
 |---|---|---|
 | `.claude/paths.json` | the stack's folders and commands (test, extra test suites, coverage, lint, format, mutation, …), `coverage_min`, `release` | yes |
 | `CLAUDE.md` | template sections merged in; existing sections are never rewritten | yes |
-| `.claude/settings.local.json` | the Bash sandbox for this repository (per machine) | no (git-ignored) |
+| `.claude/settings.local.json` | the Bash sandbox for this repository (per machine), and [waiting for agents](#waiting-for-agents) | no (git-ignored) |
 | `.github/workflows/tdd-release.yml`, `tdd-pr-title.yml` | with `ci` only: the release PR and the PR title check | yes |
 | `stryker.config.json` | TypeScript only: mutation testing config | yes |
 
@@ -440,6 +440,7 @@ claude-agent-team/
 │   ├── scripts/code_scan.py, code_audit.py  read Swift, Dart and TypeScript source for those
 │   ├── scripts/gate                     every check of a verify in one call, with its summary, times and proof per commit
 │   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, says other than the gate, or names code that is not there
+│   ├── scripts/wait-for-agents.sh       hook: the session waits for the agents it starts (the same file in reviewer-team)
 │   ├── scripts/refs-lib.sh              looks up the files, lines and symbols a report names
 │   ├── scripts/status-lib.sh            how a report's status is read (shared by two hooks)
 │   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
@@ -448,7 +449,7 @@ claude-agent-team/
 │   ├── scripts/unit-stop.sh             hook: a unit's session never stops without saying how the unit stands
 │   ├── scripts/outside.sh               starts the simulator scripts outside the sandbox, for a call the guard allowed
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
-│   ├── hooks/hooks.json                 PreToolUse → guard.sh; Agent → handback.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
+│   ├── hooks/hooks.json                 PreToolUse → guard.sh; Agent → handback.sh, wait-for-agents.sh; SessionStart → init-nudge.sh; Subagent* → run-log.sh
 │   ├── scripts/guard.sh                 per-agent write paths and allowed commands
 │   ├── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
 │   ├── scripts/init-nudge.sh            suggests /tdd-team:init in repos without paths.json; says which names in CLAUDE.md are not true
@@ -480,7 +481,7 @@ claude-agent-team/
 │   ├── scripts/review-loop              the scheduled run from launchd: review, address, opt-in merge
 │   ├── scripts/review-report            the run report: verdicts, runs per role, refusals
 │   ├── scripts/install-commands         optional: links the commands into a folder on your PATH
-│   ├── hooks/hooks.json                 PreToolUse → guard.sh; Subagent* → run-log.sh
+│   ├── hooks/hooks.json                 PreToolUse → guard.sh; Agent → wait-for-agents.sh; Subagent* → run-log.sh
 │   ├── lib/shell-words.sh               the guard's word splitter, shared with review-run
 │   ├── scripts/guard.sh                 per-agent commands and the one writable file
 │   └── scripts/run-log.sh               logs each agent run and refusal, rewrites the run report
@@ -641,6 +642,21 @@ coverageThreshold: 0
 - List logic files, not views. Tests inside `#if os(iOS)` do not exist on the Mac, so a mutant only they would catch survives there. Leave out snapshot tests that have no reference for the Mac with `-skip-testing:`.
 - These runs use no simulator slot and take turns with package runs. Each one starts the app on your Mac, so its window may appear, and its container stays in `~/Library/Containers` under the name you gave.
 - Files of a listed package go with `mutation_packages`, also inside a `mutation_mac` folder. What is said above about code that does not compile, `paths.json` and preflight holds here too.
+
+## Waiting for agents
+
+The session that leads the agents is the dearest one: every request it makes reads all it has seen so far. Since version 2.1.302 Claude Code starts agents in the background and, with its default settings, a session cannot wait for them. It ends its turn, and each agent that finishes wakes it again, only for it to say what it still waits for. On one large issue 44 of 99 requests were of that kind, 35% of that session's cost.
+
+Two things change that:
+
+- `/tdd-team:init` sets `CLAUDE_CODE_FORK_SUBAGENT` to `0` in `.claude/settings.local.json`, which turns fork mode off, unless one of your settings files already has a value for it. It holds for every session in the repository and starts with the next one. What you lose there: Claude no longer starts forks of a conversation by itself (`/subtask` still works).
+- A hook (`scripts/wait-for-agents.sh`) then has the session wait for the plugins' agents. Agents started together still run side by side and come back in one request. `simulator-runner` stays in the background.
+
+While the session waits, what you type is read when the agents are back; press Esc to interrupt. An agent that is sent a second message (`SendMessage`) is never waited for: Claude Code has no way to. That is why each check gets a new verifier, which costs less than one that reads its whole history again.
+
+The run report shows the effect: `Main session: 40 requests, 9 of them without a tool call ($0.40)`.
+
+**Instructions of another project.** A `CLAUDE.md` in a folder above the repository loads in every session and most agents. Init names such files with their size; `--skip-parent-memory` leaves them out of this repository's sessions (`claudeMdExcludes`).
 
 ## Run report
 

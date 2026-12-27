@@ -95,11 +95,11 @@ requests() {   # requests TRANSCRIPT : one object per request, with its time and
     [inputs | fromjson? | objects | select(.type == "assistant" and (.message.usage | type) == "object" and .message.model != "<synthetic>")]
     # streamed chunks repeat the message id; the last chunk holds the final usage
     | [to_entries[] | .value + {k: (.value.message.id // "#\(.key)")}] | group_by(.k)
-    | map(last | .message as $m | $m.usage as $u
+    | map(any(.[].message.content | arrays[]; .type? == "tool_use") as $tool | last | .message as $m | $m.usage as $u
         | ($u.cache_creation_input_tokens // 0) as $w | ([$u.cache_creation.ephemeral_1h_input_tokens // 0, $w] | min) as $h
         | [$u.input_tokens // 0, $w - $h, $h, $u.cache_read_input_tokens // 0, $u.output_tokens // 0] as $n
         | ([$prices | to_entries[] | select(.key as $k | $m.model // "" | contains($k)) | .value][0]) as $p
-        | {t: ((.timestamp // "") | sub("[.][0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0)), model: ($m.model // null), side: (.isSidechain == true),
+        | {t: ((.timestamp // "") | sub("[.][0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0)), model: ($m.model // null), side: (.isSidechain == true), idle: ($tool | not),
            in: ($n[0] + $w), cached: $n[3], out: $n[4],
            cost: (if $p == null then null
              else ([range(5) | $n[.] * $p.p[.]] | add) / 1000000 * (if $p.long and ($n[:4] | add) > $p.long[0] then $p.long[1] else 1 end) end)})'
@@ -132,7 +132,8 @@ while IFS=$'\t' read -r session transcript; do
     | .out') || continue
   [ -z "$one" ] || lead=$(jq -c --slurpfile one <(printf '%s' "$one") '. + $one[0]' <<<"$lead")
 done < <(jq -r '[.[] | select((.main // "") != "")] | group_by(.session)[] | last | [.session, .main] | @tsv' <<<"$events")
-lead=$(jq -c "$SUM"' . as $r | sum + {models: (reduce ($r[].model // empty) as $m ([]; if index([$m]) then . else . + [$m] end))}' <<<"$lead")
+# "idle": requests that called no tool. A few of them talk to the user; the rest only end a turn while agents work
+lead=$(jq -c "$SUM"' . as $r | sum + {idle: (map(select(.idle)) | {n: length, cost: (map(.cost // 0) | add // 0)}), models: (reduce ($r[].model // empty) as $m ([]; if index([$m]) then . else . + [$m] end))}' <<<"$lead")
 
 # --- resume: every run in order, with its saved hand-back ------------------------------
 build_resume() {
@@ -217,6 +218,7 @@ build_report() {
           "- Agents: \($runs | length) runs over \(($ev | map(.t) | max) - ($ev | map(.t) | min) | dur)",
           "- Tokens: \(total(.in) + $lead.in | num) in, \(total(.cached) + $lead.cached | num) cached, \(total(.out) + $lead.out | num) out",
           "- Cost at list price: \(total(.cost) + $lead.cost | money) (\(if $lead.n == 0 then "main session not counted" else "main session \($lead.cost | money)" end), agents \(total(.cost) | money))",
+          ( if $lead.n == 0 then empty else "- Main session: \($lead.n) requests, \($lead.idle.n) of them without a tool call (\($lead.idle.cost | money))" end ),
           "- Loops: test-review \(count("test-reviewer")), verify \(count("verifier")) (\(count("verifier") - $retries) planned, \($retries) \(if $retries == 1 then "retry" else "retries" end)), refactor \(count("refactorer"))",
           "- Guard refusals: \($refusals | length)", "",
           "| Role | Runs | Model | Time | Tokens in | Cached | Tokens out | Cost | Status |",
@@ -248,7 +250,7 @@ build_json() {
   jq -c --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" "$SUM"'
     ([.[] | select(.event == "stop" or .event == "start") | .agent_id] | unique) as $ids | [$usage[]] as $u
     | {schema: 1, branch: $b, first: (map(.t) | min), last: (map(.t) | max), sessions: ([.[].session] | unique | length),
-       main: ($lead | {in, cached, out, cost, requests: .n}), agents: ($u | sum | {in, cached, out, cost} + {n: ($ids | length)}),
+       main: ($lead | {in, cached, out, cost, requests: .n, idle: .idle.n}), agents: ($u | sum | {in, cached, out, cost} + {n: ($ids | length)}),
        unknown: ($lead.unknown or any($u[]; .unknown == true))}' <<<"$events" || die "cannot add up the run"
 }
 

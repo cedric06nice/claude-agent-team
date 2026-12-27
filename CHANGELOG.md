@@ -3,6 +3,14 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.11.0] - 2026-12-27
+
+### Added
+
+- **tdd-team:** Skip notes of other projects
+- **tdd-team:** Count requests that did nothing
+- Wait for agents, not wake for each
+
 ## [3.10.0] - 2026-12-26
 
 ### Added

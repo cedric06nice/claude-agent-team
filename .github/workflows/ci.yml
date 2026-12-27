@@ -70,6 +70,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/outside.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/gate.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/handback.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/wait-for-agents.test.sh ${{ matrix.shell }}
 
   plugin-validate:
     runs-on: ubuntu-latest

@@ -244,6 +244,7 @@ lead sess-m 1500 implementer m3 feat/14-next stop
   msg p3 claude-sonnet-5-6 1000000 0 0 0 | at 1350   # before the first event of feat/14-next: $2 there
   msg p4 claude-sonnet-5-6 1000000 0 0 0 | at 9000   # after the last event: $2 there
   msg p5 claude-opus-5-6 9000000 0 0 0 | at 1250 | jq -c '.isSidechain = true'   # an agent's own, counted from its transcript
+  msg p1 claude-opus-5-6 1000000 0 0 100000 | at 992 | jq -c '.message.content = [{type: "tool_use", name: "Agent"}]'   # its last chunk calls a tool
   msg p6 '<synthetic>' 0 0 0 0 | at 1250
 } >"$tx/sess-m.main.jsonl"
 msg q1 claude-haiku-5-5 1000 0 0 0 >"$tx/m1.jsonl"                 # 1,000 x $0.10
@@ -252,6 +253,8 @@ msg q3 claude-sonnet-5-6 500000 0 0 0 >"$tx/m3.jsonl"              # $1
 rep; grep -E '^- Cost|main session' "$tmp/out" >"$tmp/cost"
 expect_same 'main session: counted for its branch, cost by kind of token' '- Cost at list price: $16.50 (main session $13.50, agents $3.00)
 | main session | - | claude-opus-5-6 | - | 2.00M | 5.00M | 100.0k | $13.50 | - |' "$(cat "$tmp/cost")"
+if grep -qxF -- '- Main session: 2 requests, 1 of them without a tool call ($7.50)' "$tmp/out"; then ok; else ko "main session: requests that only end a turn ($(grep 'Main session' "$tmp/out"))"; fi
+rep --json; expect_same '--json: idle requests' '{"requests":2,"idle":1}' "$(jq -c '.main | {requests, idle}' "$tmp/out")"
 rep --branch feat/14-next --json; expect_same '--json: the later branch has the later requests' '{"main":4,"agents":1,"n":1,"unknown":false}' "$(jq -c '{main: .main.cost, agents: .agents.cost, n: .agents.n, unknown}' "$tmp/out")"
 
 rep --save; expect_code '--save: exit 0' 0 $?

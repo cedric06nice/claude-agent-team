@@ -36,6 +36,15 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/handback.sh\""
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wait-for-agents.sh\""
+          }
+        ]
       }
     ],
     "PostToolUse": [

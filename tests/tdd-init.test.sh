@@ -458,7 +458,7 @@ run; expect_code 'sandbox merge: succeeds' 0 $?
 sb 'sandbox merge: other keys kept' '.permissions.allow == ["Bash(ls)"]'
 sb 'sandbox merge: own hosts kept, team hosts added' '.sandbox.network.allowedDomains | index("example.com") and index("registry.npmjs.org")'
 sb 'sandbox merge: switched on, no way out' '.sandbox.enabled == true and .sandbox.allowUnsandboxedCommands == false'
-expect_out 'sandbox merge: says updated' 'updated the sandbox in .claude/settings.local.json'
+expect_out 'sandbox merge: says updated' 'updated the sandbox and session settings in .claude/settings.local.json'
 
 fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
 echo 'not json' >"$proj/.claude/settings.local.json"
@@ -500,6 +500,32 @@ expect_same 'swift build/: already ignored, exclude untouched' 0 "$(grep -cxF /b
 fresh; echo '{}' >"$proj/package.json"
 run
 expect_same 'typescript: build/ left alone' 0 "$(grep -cxF /build/ "$(git -C "$proj" rev-parse --absolute-git-dir)/info/exclude" 2>/dev/null || true)"
+
+# sessions that can wait for their agents, unless someone chose otherwise
+fresh; echo '{}' >"$proj/package.json"
+run; sb 'waiting: fork mode off' '.env == {"CLAUDE_CODE_FORK_SUBAGENT": "0"}'
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '{"env": {"MINE": "x"}}' >"$proj/.claude/settings.local.json"
+run; sb 'waiting: other variables kept' '.env == {"MINE": "x", "CLAUDE_CODE_FORK_SUBAGENT": "0"}'
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '{"env": {"CLAUDE_CODE_FORK_SUBAGENT": "1"}}' >"$proj/.claude/settings.local.json"
+run; sb 'waiting: a value chosen here is kept' '.env.CLAUDE_CODE_FORK_SUBAGENT == "1"'
+fresh; echo '{}' >"$proj/package.json"; mkdir -p "$proj/.claude"
+echo '{"env": {"CLAUDE_CODE_FORK_SUBAGENT": "1"}}' >"$proj/.claude/settings.json"
+run; sb "waiting: the project's choice is not overruled" 'has("env") | not'
+
+# a CLAUDE.md above the repository loads in every session: named, and left out only when asked
+fresh; echo '{}' >"$proj/package.json"
+expect_lacks 'memory: nothing above, nothing said' "$(run; cat "$tmp/out")" 'memory:'
+up="$(dirname "$proj")/CLAUDE.md"; echo 'another app' >"$up"
+run; expect_code 'memory: succeeds' 0 $?
+expect_out 'memory: names the file and its size' "memory: $up, above this repository, loads in every session here (12 bytes)"
+sb 'memory: nothing left out unasked' 'has("claudeMdExcludes") | not'
+run --skip-parent-memory; expect_code 'memory: skipping succeeds' 0 $?
+sb 'memory: left out' ".claudeMdExcludes == [\"$up\"]"
+run; expect_lacks 'memory: left out, no longer named' "$(cat "$tmp/out")" 'memory:'
+sb 'memory: a rerun keeps it' ".claudeMdExcludes == [\"$up\"]"
+rm -f "$up"
 
 # --check-sandbox: writes nothing, lists what this init would add that no settings file has (exit 4)
 fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude"; echo '{"stack": "swift"}' >"$proj/.claude/paths.json"
