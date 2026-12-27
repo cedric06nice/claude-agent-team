@@ -137,6 +137,8 @@ S
 out=$(gate full); is 0 $? "mutation: $out"; has 'MUTATION: 75.00%' "$out" 'its score'; has 'survived: src/a.ts:2:7 ConditionalExpression: if (a > 1) { → if (true) {' "$out" 'its survivors'
 is 'ran ["src/a.ts"]' "$(ev '.checks.mutation | "\(.result) \(.files | tojson)"')" 'its files recorded'
 : >"$LOG"; out=$(gate mutation); is '' "$(cat "$LOG")" 'not run again on this commit'; has 'MUTATION: 75.00%' "$out" 'the score kept'
+echo 'export const n = 1' >src/0.ts; echo 'import "../src/0"' >test/0.test.ts; gate mutation >/dev/null; is '["src/a.ts","src/0.ts"]' "$(jq -c .checks.mutation.runs[0].files "$D/evidence/trees/$(jq -r .tree "$G/result.json").json")" 'a new file comes last'
+git add -A; git commit -qm n; : >"$LOG"; out=$(gate mutation); is '' "$(cat "$LOG")" 'the same files in another order after the commit: not run again'; git rm -q src/0.ts test/0.test.ts; git commit -qm o
 fresh; sed -i.bak 's/|        5 |         1 |          2 /|        1 |         0 |          3 /' "$OUT/mutate"; echo 1 >"$OUT/mutate.rc"; echo 'Final mutation score 25 under breaking threshold 50' >>"$OUT/mutate"
 out=$(gate mutation); is 3 $? 'a low score'; has 'MUTATION: 25.00%, below mutation_min 70' "$out" 'is a failure'; is ran "$(ev .checks.mutation.result)" 'of a run that happened'
 fresh; echo 'mutate: command not found: "node"' >"$OUT/mutate"; out=$(gate full); is 6 $? 'mutation testing that cannot run'
@@ -190,7 +192,7 @@ fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/
 settings '.commands.test_suites.e2e.paths = ["src/*"]'; echo 'sleep 3' >"$OUT/linter.do"; gate targeted >"$tmp/first" & sleep 1.5
 out=$(gate targeted); is 4 $? 'a second one'; has 'running on feat/1-a already' "$out" 'is refused'
 out=$(TDD_GATE_WAIT=1 gate wait); is 4 $? 'still going'; has 'wait again' "$out" 'says so'
-out=$(gate wait); is 0 $? 'wait'; wait; is "$out" "$(cat "$tmp/first")" 'the same summary'
+: >"$G/beat"; out=$(gate wait); is 0 $? 'wait, even when a beat cannot be read'; wait; is "$out" "$(cat "$tmp/first")" 'the same summary'
 fresh; echo 'sleep 30' >"$OUT/linter.do"; ("$shell" "$T/gate" targeted >/dev/null 2>&1) & sleep 1.5; pkill -TERM -f "$T/gate targeted"; wait
 out=$(gate wait); is 6 $? 'stopped'; has 'RESULT: blocked (stopped before it ended)' "$out" 'is not a pass'
 jq '.state = "running"' "$G/result.json" >"$tmp/r"; cp "$tmp/r" "$G/result.json"; echo 1 >"$G/beat"; out=$(gate wait); is 6 $? 'killed outright'; has 'was stopped before it ended' "$out" 'noticed by its silence'

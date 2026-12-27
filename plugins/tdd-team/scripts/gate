@@ -165,8 +165,10 @@ beating() { local b; b=$(cat "$dir/beat" 2>/dev/null); [[ $b =~ ^[0-9]+$ ]] && [
 if [ "$mode" = wait ]; then
   [ -f "$dir/result.json" ] || { echo "gate: none was started on $branch"; exit 6; }
   until=$((SECONDS + ${TDD_GATE_WAIT:-540}))
+  missed=0   # one missed beat proves nothing: a computer that wakes up reads an old one before the gate has moved
   while [ "$(jq -r .state "$dir/result.json" 2>/dev/null)" = running ]; do
-    beating || { echo "RESULT: blocked (the gate $(jq -r .mode "$dir/result.json") was stopped before it ended: run it again, what passed on this commit is kept)"; exit 6; }
+    if beating; then missed=0; else missed=$((missed + 1)); fi
+    [ $missed -lt 15 ] || { echo "RESULT: blocked (the gate $(jq -r .mode "$dir/result.json") was stopped before it ended: run it again, what passed on this commit is kept)"; exit 6; }
     [ "$SECONDS" -lt "$until" ] || { echo "gate: still at $(cat "$dir/at" 2>/dev/null): run \"$here/gate\" wait${area:+ tests} again"; exit 4; }
     sleep 1
   done
@@ -196,7 +198,7 @@ quit() {
 trap quit EXIT
 trap 'exit 143' TERM INT HUP
 date +%s >"$dir/beat"
-(me=$$; trap - EXIT; while sleep 5; do ! pid_gone "$me" || exit 0; date +%s >"$dir/beat"; done) >/dev/null 2>&1 </dev/null &
+(me=$$; trap - EXIT; while sleep 5; do ! pid_gone "$me" || exit 0; date +%s >"$dir/beat.new" && mv "$dir/beat.new" "$dir/beat"; done) >/dev/null 2>&1 </dev/null &
 beater=$!
 state running
 say() { summary="$summary$1"$'\n'; }
@@ -424,7 +426,8 @@ mutation() {
     n=$((n + 1)) log="$dir/mutation-$n.log"
     words "mutation:$n" "$l" || { missed="$missed; $SPLIT_ERR: $l"; continue; }
     files=$(split "$l"; if [ "${W[0]}" = "$here/device-run" ]; then printf '%s\n' "${W[@]:2}"; else tr ',' '\n' <<<"${W[${#W[@]}-1]}"; fi | jq -Rc . | jq -sc .)
-    if one=$(jq -ce --argjson f "$files" 'map(select(.files == $f))[0] // empty' <<<"$had"); then got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); continue; fi
+    # before the commit new files are listed apart, after it all in one order: the same files are the same run
+    if one=$(jq -ce --argjson f "$files" 'map(select((.files | sort) == ($f | sort)))[0] // empty' <<<"$had"); then got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); continue; fi
     echo "mutation testing, run $n" >"$dir/at"
     run "$log" mutation
     if [ $rc = 0 ] || mutation_ran <<<"$(plain "$log")"; then
