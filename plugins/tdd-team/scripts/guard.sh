@@ -1062,6 +1062,7 @@ case "${W[0]}" in
         allow_outside "${W[@]}" ;;
       mutation)
         [ "$role" = verifier ] || deny "only the verifier runs mutation testing"
+        [ "${W[$((k + 1))]:-}" != --changed ] || k=$((k + 1))
         [ "${#W[@]}" -ge $((k + 2)) ] || deny "device-run mutation needs the changed source files, one word each"
         for ((j = k + 1; j < ${#W[@]}; j++)); do
           f=${W[$j]}
@@ -1072,7 +1073,7 @@ case "${W[0]}" in
         done
         [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
         allow_outside "${W[@]}" ;;
-      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> | mutation <files>'" ;;
+      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> | mutation [--changed] <files>'" ;;
     esac ;;
   campaign)
     sub=${W[1]:-}

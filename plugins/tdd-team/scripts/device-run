@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # device-run — run a paths.json test command on this unit's simulators, within the computer's limit.
 #
-#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation FILE...
+#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation [--changed] FILE...
 #
 # Reads the command from .claude/paths.json (commands.<key>, or the suite's command) and fills in:
 #   {destinations}   one -destination word per simulator of the unit (devices destinations: its own set, else the
@@ -33,6 +33,9 @@
 # A file in one of paths.json "mutation_mac" is mutated by the app's own tests on the Mac, with the root's
 # muter.mac.conf.yml: no simulator either, and the same turn as a package. The app hosts those tests, so that file has to
 # give it a name and entitlements of its own, or it would open the person's data.
+# --changed (muter): only the mutants that touch a line this branch changed, committed or not, are tested. muter makes its
+# plan of these files, the other mutants are taken out of it, and muter runs what is left; with nothing left no test runs.
+# A muter command or configuration this cannot rewrite is run on the whole files, and says so.
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); from then on the command may take as
 # long as run-lib.sh gives it (paths.json "check_limit"), or it is ended.
 # Exit: the command's own, 124 when it was ended for its time, 5 no turn in time (call again), 2 usage or refused, 1 error.
@@ -41,7 +44,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation FILE..." >&2; exit 2; }
+usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation [--changed] FILE..." >&2; exit 2; }
 die() { echo "device-run: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
@@ -56,7 +59,7 @@ if [ "${1:-}" = --timeout ]; then
 fi
 [ $# -ge 1 ] || usage
 key=$1; shift
-ids=()
+ids=() lines=0
 case "$key" in
   test|coverage) [ $# -eq 0 ] || usage ;;
   test_targeted)
@@ -67,6 +70,7 @@ case "$key" in
     ids=("$@") ;;
   suite:*) [ $# -eq 0 ] && [[ ${key#suite:} =~ ^[a-z0-9_-]+$ ]] || usage ;;
   mutation)
+    [ "${1:-}" != --changed ] || { lines=1; shift; }
     [ $# -ge 1 ] || usage
     for f in "$@"; do [[ $f =~ ^[A-Za-z0-9_./\ +@-]+$ ]] && [[ $f != -* && $f != /* && /$f/ != */../* ]] || { echo "device-run: not a source file: $f" >&2; exit 2; }; done
     ids=("$@") ;;
@@ -101,7 +105,7 @@ common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 unit=$(git symbolic-ref -q --short HEAD) || unit=""
 stack=$(jq -r '.stack // empty' <<<"$cfg_json")
 muter=0; case "$tpl" in "muter run"|"muter run "*) muter=1 ;; esac
-pkg="" group=""
+pkg="" group="" files=(${ids[@]+"${ids[@]}"})
 if [ "$key" = mutation ]; then
   group=$(settings_mutation_group "${ids[0]}"); [ "$group" = :mac ] || pkg=$group
   for f in "${ids[@]}"; do
@@ -115,6 +119,29 @@ if [ "$key" = mutation ]; then
     [ $muter = 1 ] && [ "$stack" = swift ] || die "mutation_mac is for a Swift project whose commands.mutation is muter run"
     why=$(settings_mac_gap "$root"); [ -z "$why" ] || die "$why"
   fi
+fi
+
+# --- the lines this branch changed, when only their mutants count ---------------------------------------------
+nothing="device-run: no mutants on the changed lines"
+whole() { lines=0; echo "device-run: whole files, not only the changed lines: $1"; }
+changed_ranges() {   # changed_ranges FILE : [[first, last], …] as the file is now; a file git does not know is new from top to end
+  if ! git -C "$root" ls-files --error-unmatch -- "$1" >/dev/null 2>&1; then echo '[[1, 1000000000]]'; return; fi
+  git -C "$root" diff -U0 --no-color --no-ext-diff --no-renames "$mb" -- "$1" | awk '
+    /^@@ / { split($3, a, ","); n = (a[2] == "" ? 1 : a[2] + 0); s = substr(a[1], 2) + 0; if (n > 0) print "[" s "," s + n - 1 "]" }' | jq -sc .
+}
+[ $muter = 1 ] || lines=0
+if [ $lines = 1 ]; then
+  base=$(git -C "$root" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+  if mb=$(git -C "$root" merge-base "$base" HEAD 2>/dev/null); then
+    ranges='{}'
+    for ((i = 0; i < ${#ids[@]}; i++)); do
+      case "/${ids[$i]}" in */Package.swift) continue ;; esac   # muter never plans a package's manifest
+      ranges=$(jq -c --arg f "${ids[$i]}" --argjson r "$(changed_ranges "${files[$i]}")" '.[$f] = $r' <<<"$ranges") || die "cannot read the changed lines of ${files[$i]}"
+    done
+    # lines that only went away leave nothing to change
+    ranges=$(jq -c 'with_entries(select(.value != []))' <<<"$ranges")
+    [ "$ranges" != '{}' ] || { echo "$nothing (none was added or edited)"; exit 0; }
+  else whole "no merge base with $base"; fi
 fi
 
 # --- this unit's simulators --------------------------------------------------------------------------------
@@ -168,6 +195,17 @@ if [ "$stack" = swift ]; then
   case "${W[0]} ${W[1]:-}" in "xcodebuild test"|"xcodebuild build"|"muter run") ;;
     *) die "on a Swift project only xcodebuild test, xcodebuild build and muter run go through device-run; run this one directly: $tpl" ;;
   esac
+fi
+flags=() mconf=""   # what muter's two steps take over from "muter run"
+if [ $lines = 1 ]; then
+  for ((i = 2; i < ${#W[@]}; i++)); do
+    case "${W[$i]}" in
+      --skip-coverage|--skip-update-check) flags[${#flags[@]}]=${W[$i]} ;;
+      -c|--configuration) mconf=${W[$((i + 1))]:-}; i=$((i + 1)) ;;
+      --files-to-mutate) [ $((i + 1)) -eq ${#W[@]} ] || { whole "commands.mutation names files itself"; break; } ;;
+      *) whole "commands.mutation has ${W[$i]}"; break ;;
+    esac
+  done
 fi
 if [ "$key" = mutation ]; then
   if [[ ${W[${#W[@]}-1]} == -* ]]; then W[${#W[@]}]=$(IFS=,; echo "${ids[*]}")
@@ -263,8 +301,9 @@ if [ $muter = 1 ]; then
     mkdir -p "$gitdir/tdd-team" || die "cannot write $gitdir/tdd-team"
     awk -v d="$dest" '{ gsub(/platform=iOS Simulator,[^"\047]*|[{]destination[}]/, d); print }' "$root/$conf" >"$gitdir/tdd-team/$conf" || die "cannot copy $conf"
     W=("${W[0]}" "${W[1]}" -c "$gitdir/tdd-team/$conf" "${W[@]:2}")
+    [ -n "$mconf" ] || mconf="$gitdir/tdd-team/$conf"
   fi
-  [ "$group" != :mac ] || W=("${W[0]}" "${W[1]}" -c muter.mac.conf.yml "${W[@]:2}")
+  [ "$group" != :mac ] || { W=("${W[0]}" "${W[1]}" -c muter.mac.conf.yml "${W[@]:2}"); mconf=muter.mac.conf.yml; }
   artifacts="$common/tdd-team/artifacts.json"
   mkdir -p "$common/tdd-team"; [ -s "$artifacts" ] || echo '[]' >"$artifacts"
   r=$(cd "$root" && pwd -P) at=$(mutation_base "$r")
@@ -272,10 +311,10 @@ if [ $muter = 1 ]; then
   # muter 17 skips part of a linked worktree when it copies the project (the .xcodeproj comes out empty, as if
   # the .git file there ended the folder), so there it runs in a plain copy without .git and build output
   # and so does a package, always: its copies would land inside the checkout. A run on the Mac too: it can go on beside
-  # one on a simulator, whose copies would have the same names
+  # one on a simulator, whose copies would have the same names. And --changed: muter leaves its plan in the folder
   if [ -n "$pkg" ]; then left=("${at}_muter_package")
   elif [ -n "$group" ]; then left=("${at}_muter_mac" "${at}_muter_mac_mutated" "${at}_muter_mac_muter_logs")
-  elif [ "$gitdir" != "$common" ] || [ "$at" != "$r" ]; then left=("${at}_muter" "${at}_muter_mutated" "${at}_muter_muter_logs")
+  elif [ "$gitdir" != "$common" ] || [ "$at" != "$r" ] || [ $lines = 1 ]; then left=("${at}_muter" "${at}_muter_mutated" "${at}_muter_muter_logs")
   else left=("${at}_mutated" "${at}_muter_logs"); fi
   for c in "${left[@]}"; do
     [ -e "$c" ] || [ -L "$c" ] || continue
@@ -293,17 +332,66 @@ if [ $muter = 1 ]; then
     { mkdir "${at}_muter_package" && tar -C "$r" --exclude ./.git --exclude ./build --exclude .build --exclude DerivedData -cf - . | tar -C "${at}_muter_package" -xf -; } \
       || die "cannot copy the checkout to ${at}_muter_package"
     root="${at}_muter_package/$pkg"
-  elif [ -n "$group" ] || [ "$gitdir" != "$common" ] || [ "$at" != "$r" ]; then
+  elif [ -n "$group" ] || [ "$gitdir" != "$common" ] || [ "$at" != "$r" ] || [ $lines = 1 ]; then
     root=${left[0]}
     { mkdir "$root" && tar -C "$r" --exclude ./.git --exclude ./build --exclude .build --exclude DerivedData -cf - . | tar -C "$root" -xf -; } \
       || die "cannot copy the checkout to $root"
   fi
 fi
 
+# muter's first step takes no list of files, so its configuration leaves out every other one. That list takes the place
+# of the project's own, and a file without coverage stays in: both count for nothing in "muter run --files-to-mutate" too
+only_these() {   # only_these FROM TO : the configuration FROM for the files in $ranges alone; 1 when it cannot be rewritten
+  local others
+  # "./" in front: muter looks for an entry anywhere in a path, and one without it would also match below other folders
+  others=$(find . -name '*.swift' -type f | jq -Rnc --argjson r "$ranges" '[inputs | select(.[2:] as $f | $r | has($f) | not)]') || return 1
+  case "$1" in
+    *.json) jq --argjson o "$others" '.exclude = $o | .coverageThreshold = -1' "$1" >"$2" ;;
+    *) awk '
+        /^["\047](exclude|coverageThreshold)["\047]/ || /^exclude:[^#]*\[[^]]*$/ { exit 1 }
+        gone && (/^[ \t]*(#.*)?$/ || /^[ \t-]/) { next }
+        { gone = 0 }
+        /^exclude:/ { gone = 1; next }
+        /^coverageThreshold:/ { next }
+        { print }' "$1" >"$2" && { echo 'coverageThreshold: -1'; echo "exclude: $others"; } >>"$2" ;;
+  esac
+}
+by_lines() {   # both steps of muter, and between them only the mutants that touch a changed line stay in its plan
+  local plan=muter-mappings.json n
+  trap - EXIT INT TERM
+  "${W[0]}" mutate-without-running -c "$mconf" ${flags[@]+"${flags[@]}"} 2>&1 | tee step1.log; n=${PIPESTATUS[0]}
+  # muter leaves some files out by their names (/Build/, /Spec/, …) unless they are on its command line
+  if [ "$(sed -n 's/.*Muter discovered \([0-9]*\) Swift file.*/\1/p' step1.log)" != "$(jq length <<<"$ranges")" ]; then
+    [ "$n" = 0 ] || grep -q 'able to discover any code' step1.log || return "$n"
+    whole "muter leaves out one of these files by its name"
+    "${W[@]}"; return
+  fi
+  [ "$n" = 0 ] || return "$n"
+  # a mutant in a file that was not asked for means the plan is not what this expects: better no score than a wrong one
+  n=$(jq -r '[.mappings[].mappings | length] | add // 0' "$plan") || { echo "muter left no plan"; return 1; }
+  jq --argjson r "$ranges" '
+    (.mutatedProjectPath | rtrimstr("/") + "/") as $top
+    | def touches: ($r[.filePath | ltrimstr($top)] // error("not asked for: \(.filePath)")) as $l
+        | (.range.start.line // .position.line) as $a | (.range.end.line // .position.line) as $b
+        | any($l[]; .[0] <= $b and .[1] >= $a);
+    .mappings |= (map(.mappings |= map(select(touches))) | map(select(.mappings != [])))
+    | .ignoredMutants = []' "$plan" >plan.json || { echo "muter's plan could not be read"; return 1; }
+  if jq -e '.mappings == []' plan.json >/dev/null; then echo "$nothing (muter found $n in these files)"; return 0; fi
+  echo "device-run: $(jq '[.mappings[].mappings | length] | add' plan.json) of $n mutants on the changed lines"
+  "${W[0]}" run-without-mutating -c "$mconf" ${flags[@]+"${flags[@]}"} plan.json
+}
+
 case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
 cd "$root" || die "cannot enter $root"
 if [ "$key" != mutation ]; then "${W[@]}" & child=$!; run_wait "$child" "$(run_limit "$key")" "$key"; rc=$?; child=""; exit $rc; fi
 mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
-{ "${W[@]}" & run_wait $! "$(run_limit mutation)" mutation; } 2>&1 | tee "$mutlog"; rc=${PIPESTATUS[0]}
+run=("${W[@]}")
+if [ $lines = 1 ]; then
+  if [ -z "$mconf" ]; then for f in muter.conf.yml muter.conf.json; do [ -f "$f" ] && mconf=$f && break; done; fi
+  if [ ! -f "$mconf" ]; then whole "no muter configuration"
+  elif only_these "$mconf" "$PWD/changed-lines.${mconf##*.}"; then mconf="$PWD/changed-lines.${mconf##*.}"; run=(by_lines)
+  else whole "the exclude list of ${mconf##*/} cannot be rewritten"; fi
+fi
+{ "${run[@]}" & run_wait $! "$(run_limit mutation)" mutation; } 2>&1 | tee "$mutlog"; rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] || ! mutation_ran <"$mutlog" || rc=0
 exit "$rc"

@@ -1035,6 +1035,11 @@ for d in '' ' | .devices = ["iPhone 16"]'; do
   jq "$pk$d" "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
   allow verifier "\"$T/device-run\" mutation Pk/Core/a.swift Pk/Core/b.swift"
   deny  verifier "\"$T/device-run\" mutation Pk/Core/a.swift src/a.ts"
+  allow verifier "\"$T/device-run\" --timeout 9 mutation --changed Pk/Core/a.swift Pk/Core/b.swift"
+  deny  verifier "\"$T/device-run\" mutation --changed Pk/Core/a.swift src/a.ts"
+  deny  verifier "\"$T/device-run\" mutation --changed"
+  deny  verifier "\"$T/device-run\" mutation Pk/Core/a.swift --changed"
+  deny  test-writer "\"$T/device-run\" mutation --changed Pk/Core/a.swift"
   deny  verifier "\"$T/device-run\" --timeout 9 mutation Pk/Kit/a.swift Pk/Core/a.swift"
   says  verifier "\"$T/device-run\" mutation Pk/Core/a.swift src/a.ts" 'a run each'
   deny  verifier 'muter run --files-to-mutate Pk/Core/a.swift'

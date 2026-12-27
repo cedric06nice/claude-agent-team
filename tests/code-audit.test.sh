@@ -59,6 +59,9 @@ out=$(a mutation); is 'NEVER src/features/cart/domain/cart.ts (2 decisions, test
 hasnt money "$out" 'nothing to decide, nothing to mutate'
 mkdir -p .git/tdd-team/evidence; echo '{"checks":{"mutation":{"files":["src/features/cart/domain/cart.ts"]}}}' >.git/tdd-team/evidence/a.json; echo '{}' >.git/tdd-team/evidence/b.json; echo x >.git/tdd-team/evidence/c.json
 hasnt cart.ts "$(a mutation)" 'covered by a recorded run'
+E='{"checks":{"mutation":{"files":["src/features/cart/domain/cart.ts"],"runs":[{"files":["src/features/cart/domain/cart.ts"],"lines":"changed"}]}}}'
+echo "$E" >.git/tdd-team/evidence/a.json; has cart.ts "$(a mutation)" 'a run on its changed lines does not cover it'
+jq -c '.checks.mutation.runs += [{files: ["src/features/cart/domain/cart.ts"]}]' <<<"$E" >.git/tdd-team/evidence/a.json; hasnt cart.ts "$(a mutation)" 'one on the whole file as well does'
 out=$("$shell" "$T/mutation-files" --runs src/features/cart/data/row.ts src/core/money.ts); has 'device-run" mutation src/' "$out" '--runs with files that did not change'
 "$shell" "$T/mutation-files" --runs nope.ts >/dev/null 2>&1; is 1 $? 'a file that is not there'
 "$shell" "$T/mutation-files" src/core/money.ts >/dev/null 2>&1; is 2 $? 'files only with --runs'
