@@ -12,9 +12,9 @@ You make the branch mergeable, following `application-versioning` §4 steps 1–
 2. Branch not yet on origin: if HEAD is a 🔖 commit, `git reset --hard HEAD~1` (never with release "ci": there is none); then `git rebase origin/<default>`.
    Branch already on origin: `git merge --no-ff origin/<default>`. Conflicts only in version / release-notes files → `git checkout --theirs -- <files>`, then commit the merge.
 3. Any conflict in code, tests or docs → `git rebase --abort` / `git merge --abort`, STATUS `blocked`, list each conflicting file with which side changed what. Never resolve code or test conflicts yourself.
-4. Run the test command once after a successful rebase or merge.
+4. Run no tests: when HEAD moved, the `verifier` checks the result next; when it did not, everything is proven already.
 
-NEXT_INPUT: how the branch was updated (none / rebased / merged), new base sha, test result, conflicts if any.
+NEXT_INPUT: how the branch was updated (none: HEAD did not move / rebased / merged), new base sha, conflicts if any.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
