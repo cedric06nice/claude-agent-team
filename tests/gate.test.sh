@@ -224,6 +224,8 @@ cp "$tmp/xcrun.keep" "$OUT/xcrun.real"
 missing() { "$shell" -c 'W=(); . "$1/words-lib.sh"; . "$1/tests-lib.sh"; not_run "$2" build/r.xcresult' - "$T" "$1" | tr '\t\n' ' |'; }
 is '' "$(missing "xcodebuild test {destinations} -only-testing:ATests -only-testing:ATests/CartTests '-only-testing:ATests/CartTests/adds()' -only-testing ATests/OldTests/testX")" 'a target, a class, a function, an old test without its ()'
 is 'missing ATests/CartTests/removes|missing BTests|missing ATests/GoneTests|elsewhere ATests/PhoneTests|' "$(missing 'xcodebuild test -only-testing:ATests/CartTests/removes -only-testing:BTests -only-testing:ATests/GoneTests -only-testing:ATests/PhoneTests')" 'wrong names, and a class for another platform'
+printf 'import Testing\n#if os(iOS)\n#endif\nstruct NewTests {\n  @Test func adds() {}\n}\n' >t/N.swift
+is 'missing ATests/NewTests/adds|elsewhere ATests/NewTests/adds()|' "$(missing "xcodebuild test -only-testing:ATests/NewTests/adds '-only-testing:ATests/NewTests/adds()'")" 'without its () no platform finds it'
 is 'missing ATests/NoTests|' "$(missing '"/x y/device-run" test_targeted ATests/CartTests ATests/NoTests')" 'the ids device-run is given'
 counted() { printf '%b' "$1" >"$tmp/count"; "$shell" -c '. "$1/tests-lib.sh"; count "$2" ""' - "$T" "$tmp/count"; }
 is ' (12 tests)| (0 tests)| (0 tests)| (0 passed: all were skipped)||' "$(for l in "Executed 2 tests, with 0 failures\nExecuted 5 tests, with 0 failures (0 unexpected)\n✔ Test run with 7 tests in 2 suites passed after 0.1 seconds." "warning: No matching test cases were run\nExecuted 0 tests, with 0 failures" "✔ Test run with 0 tests in 0 suites passed" " 0 pass\n 3 skip" "all good"; do printf '%s|' "$(counted "$l")"; done)" 'swift test, and a run that skips all'
@@ -237,14 +239,14 @@ printf '%s\n' "$settings_now" >.claude/paths.json; rm -r t; git add -A; git comm
 xd="$HOME/Library/Developer/Xcode/DerivedData"; settings_now=$(cat .claude/paths.json); jq '.commands.test_suites = {mac: "xcodebuild test -scheme A -destination platform=macOS"}' <<<"$settings_now" >.claude/paths.json; git commit -qam mac
 cat >"$OUT/xcodebuild.do" <<S
 for i in "a $app/A.xcodeproj" "z $app/.claude/worktrees/w/A.xcodeproj" "y /else/A.xcodeproj"; do
-  mkdir -p "$xd/\${i%% *}/Logs/Test/T.xcresult"; printf '<key>WorkspacePath</key>\n\t<string>%s</string>\n' "\${i#* }" >"$xd/\${i%% *}/info.plist"
+  rm -rf "$xd/\${i%% *}"; mkdir -p "$xd/\${i%% *}/Logs/Test/T.xcresult"; echo "\${i%% *}" >"$xd/\${i%% *}/Logs/Test/T.xcresult/of"; printf '<key>WorkspacePath</key>\n\t<string>%s</string>\n' "\${i#* }" >"$xd/\${i%% *}/info.plist"
 done
 echo "Test case 'FixtureTests/x()' recorded an expected failure on 'My Mac - A (1)'"; echo "Test case 'StoreTests/failed()' passed on 'My Mac - A (1)' (0.1 seconds)"
 echo "Test case 'FlowTests/line(_:)' failed on 'My Mac - A (1)' (0.2 seconds)"; echo '** TEST FAILED **'
 S
 cp "$OUT/xcrun.do" "$tmp/xcrun.keep"; echo 'echo "$*" >>"$LOG.x"; . "$OUT/xcrun.real"' >"$OUT/xcrun.do"; cp "$tmp/xcrun.keep" "$OUT/xcrun.real"; echo 65 >"$OUT/xcodebuild.rc"
-out=$(gate full); has 'SUITE mac: failed' "$out" 'the suite fails'; has "DerivedData/a/Logs/Test/T.xcresult" "$(cat "$LOG.x")" 'this checkout has its bundle there'
-hasnt 'DerivedData/z' "$(cat "$LOG.x")" 'not the one of a worktree inside it'; hasnt 'DerivedData/y' "$(cat "$LOG.x")" 'nor of another project'; hasnt 'result bundle: ' "$out" 'no agent may open it, so it is not named'
+out=$(gate full); has 'SUITE mac: failed' "$out" 'the suite fails'; has "/suite-mac.xcresult" "$(cat "$LOG.x")" 'this checkout has its bundle there, and it is read from a copy'; hasnt "DerivedData/a/" "$(cat "$LOG.x")" 'reading writes into a bundle, which a sandbox forbids there'
+is a "$(cat "$(sed -n 's/.*--path \([^ ]*\).*/\1/p' "$LOG.x" | tail -1)/of")" 'not the one of a worktree inside it, nor of another project'; hasnt 'result bundle: ' "$out" 'no agent may open it, so it is not named'
 echo 'exit 1' >"$OUT/xcrun.real"; fresh; out=$(gate full); has "  Test case 'FlowTests/line(_:)' failed
 " "$out" 'without a bundle, the tests that failed'; hasnt 'StoreTests/failed()' "$out" 'not one that passed'; hasnt 'expected failure' "$out" 'nor one that was meant to fail'
 cp "$tmp/xcrun.keep" "$OUT/xcrun.do"; rm "$OUT/xcrun.real" "$OUT/xcodebuild.rc"; echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"

@@ -53,6 +53,8 @@ not_run() {
     if [[ $id == */* && $of =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
       while IFS= read -r f; do
         ! grep -qE '^[[:space:]]*#if ' "$f" 2>/dev/null || kind=elsewhere
+        # Swift Testing never finds a function without its "()", on any platform
+        [[ $id != */*/* || $id == *")" ]] || ! grep -q '^[[:space:]]*import Testing' "$f" || ! grep -qE "func[[:space:]]+${id##*/}[(<]" "$f" || { kind=missing; break; }
       done < <(git grep --untracked -lE "(class|struct|actor|enum|extension)[[:space:]]+$of([^A-Za-z0-9_]|\$)" -- '*.swift' 2>/dev/null)
     fi
     printf '%s\t%s\n' "$kind" "$id"
