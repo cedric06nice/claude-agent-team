@@ -3,6 +3,16 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.15.1] - 2026-12-28
+
+### Fixed
+
+- **tdd-team:** Find the bundle of a quick run
+- **tdd-team:** Allow listing the app's note folder
+- **tdd-team:** Agents read less of logs and data
+- **tdd-team:** Name only the tests that failed
+- **tdd-team:** The reviewer reads the same red run
+
 ## [3.15.0] - 2026-12-28
 
 ### Added

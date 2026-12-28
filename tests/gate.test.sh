@@ -210,6 +210,22 @@ fresh; settings_now=$(cat .claude/paths.json); jq 'del(.coverage_min) | .coverag
 out=$(gate full); has 'COVERAGE src/none: unknown' "$out" 'a folder the report does not have'; has 'blocked: coverage of src/none' "$out" 'is no pass'; has 'COVERAGE src: 50.00%, below its minimum 90 (2 source files)' "$out" 'its own minimum'
 printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mins off'
 sed -i.bak 's/"passedTests": 41/"passedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: no test ran (0 tests)' "$out" 'nothing ran: no pass'; mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
+# a suite without -derivedDataPath: its bundle is in Xcode's own folder, beside those of other checkouts
+xd="$HOME/Library/Developer/Xcode/DerivedData"; settings_now=$(cat .claude/paths.json); jq '.commands.test_suites = {mac: "xcodebuild test -scheme A -destination platform=macOS"}' <<<"$settings_now" >.claude/paths.json; git commit -qam mac
+cat >"$OUT/xcodebuild.do" <<S
+for i in "a $app/A.xcodeproj" "z $app/.claude/worktrees/w/A.xcodeproj" "y /else/A.xcodeproj"; do
+  mkdir -p "$xd/\${i%% *}/Logs/Test/T.xcresult"; printf '<key>WorkspacePath</key>\n\t<string>%s</string>\n' "\${i#* }" >"$xd/\${i%% *}/info.plist"
+done
+echo "Test case 'FixtureTests/x()' recorded an expected failure on 'My Mac - A (1)'"; echo "Test case 'StoreTests/failed()' passed on 'My Mac - A (1)' (0.1 seconds)"
+echo "Test case 'FlowTests/line(_:)' failed on 'My Mac - A (1)' (0.2 seconds)"; echo '** TEST FAILED **'
+S
+cp "$OUT/xcrun.do" "$tmp/xcrun.keep"; echo 'echo "$*" >>"$LOG.x"; . "$OUT/xcrun.real"' >"$OUT/xcrun.do"; cp "$tmp/xcrun.keep" "$OUT/xcrun.real"; echo 65 >"$OUT/xcodebuild.rc"
+out=$(gate full); has 'SUITE mac: failed' "$out" 'the suite fails'; has "DerivedData/a/Logs/Test/T.xcresult" "$(cat "$LOG.x")" 'this checkout has its bundle there'
+hasnt 'DerivedData/z' "$(cat "$LOG.x")" 'not the one of a worktree inside it'; hasnt 'DerivedData/y' "$(cat "$LOG.x")" 'nor of another project'; hasnt 'result bundle: ' "$out" 'no agent may open it, so it is not named'
+echo 'exit 1' >"$OUT/xcrun.real"; fresh; out=$(gate full); has "  Test case 'FlowTests/line(_:)' failed
+" "$out" 'without a bundle, the tests that failed'; hasnt 'StoreTests/failed()' "$out" 'not one that passed'; hasnt 'expected failure' "$out" 'nor one that was meant to fail'
+cp "$tmp/xcrun.keep" "$OUT/xcrun.do"; rm "$OUT/xcrun.real" "$OUT/xcodebuild.rc"; echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"
+printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mac off'
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 
 # --- one at a time, waiting, a run that was stopped --------------------------------------------------------------------------
@@ -243,6 +259,12 @@ cp "$tmp/r" "$G/result.json"; echo '//' >>src/a.ts; : >"$LOG"; gate targeted >/d
 has 'TESTS: passed on these files already' "$(gate wait tests)" 'its own wait'
 fresh
 echo 1 >"$OUT/one.rc"; echo 'a.test.ts:3 error: expected 2 got 3' >"$OUT/one"; out=$(gate tests); is 3 $? 'a failure'; has 'expected 2 got 3' "$out" 'with its reason'; has 'SUITE e2e' "$out" 'the rest still runs'
+# --kept: the same files give the same reds, so the reviewer reads them without another run
+: >"$LOG"; k=$(gate tests --kept); is 3 $? 'a red run is kept'; is '' "$(cat "$LOG")" 'nothing runs'; is "KEPT: no file changed since this run
+$out" "$k" 'its summary, word for word'; is '' "$(gate plan tests --kept)" 'nothing has to leave the sandbox either'
+: >"$LOG"; gate tests >/dev/null; has 'one test/a.test.ts' "$(cat "$LOG")" 'without the word, a failure runs again'
+echo '// more' >>test/a.test.ts; : >"$LOG"; k=$(gate tests --kept); is 3 $? 'after a change'; hasnt KEPT "$k" 'it is run'; has 'one test/a.test.ts' "$(cat "$LOG")" 'as always'; git checkout -q test/a.test.ts
+gate targeted --kept >/dev/null; is 2 $? 'only for gate tests'
 echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
 rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts
 echo 'sleep 3' >"$OUT/one.do"; gate tests >/dev/null & sleep 1.5
@@ -274,6 +296,8 @@ guard verifier "\"$T/gate\" full" >/dev/null; sleep 1; fresh; echo 'sleep 2' >"$
 is '' "$(ls "$D/outside")" 'nothing stays behind'
 (TDD_OUTSIDE_RUN=1 "$shell" "$T/gate" step test >/dev/null 2>&1); [ $? -ne 0 ] && ok || ko 'a command the settings do not name never runs outside'
 for a in test-writer test-reviewer implementer refactorer; do for c in tests 'wait tests'; do guard $a "\"$T/gate\" $c" >/dev/null; is 0 $? "$a runs gate $c"; done; done
+guard test-reviewer "\"$T/gate\" tests --kept" >/dev/null; is 0 $? 'the reviewer may take the kept result'
+guard test-writer "\"$T/gate\" tests --kept" >/dev/null; is 2 $? 'whoever changes files runs them'
 guard verifier "\"$T/gate\" tests" >/dev/null; is 2 $? 'not the verifier: it proves nothing'
 for a in test-writer implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
 for bad in 'plan full' 'step lint' '' 'full now' 'targeted --base x'; do guard verifier "\"$T/gate\" $bad" >/dev/null; is 2 $? "the guard refuses gate $bad"; done
