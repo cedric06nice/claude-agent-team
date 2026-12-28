@@ -3,6 +3,14 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.16.1] - 2026-12-28
+
+### Fixed
+
+- **tdd-team:** No retest when main stood still
+- **tdd-team:** Docs before the last check
+- **tdd-team:** Let agents search gate logs
+
 ## [3.16.0] - 2026-12-28
 
 ### Added
