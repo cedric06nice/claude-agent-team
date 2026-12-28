@@ -1103,6 +1103,15 @@ allow verifier 'bun test'                                        # no devices li
 allow campaign-planner 'gh issue list --label bug --json number,title'
 allow campaign-planner 'gh issue view 12 --json title,body'
 allow campaign-planner 'git log --oneline -5'
+for a in campaign-planner requirements-analyst; do
+  allow $a 'gh pr list --state open --json number,title,headRefName,files'; allow $a "gh pr list --state all --limit 30 --search '206 in:body'"
+  allow $a 'gh repo view --json visibility'; allow $a 'git branch -a --no-merged main'
+  deny $a 'gh pr list --web'; deny $a 'gh pr list -R other/repo'; deny $a 'gh repo view other/repo'; deny $a 'gh repo delete'; deny $a 'gh pr close 3'; deny $a 'git branch new'; deny $a 'git branch -D --merged main'
+done
+git -C "$proj" remote set-url origin https://github.com/acme/app.git 2>/dev/null || git -C "$proj" remote add origin https://github.com/acme/app.git
+allow campaign-planner 'gh repo view acme/app --json visibility'; deny campaign-planner 'gh repo view acme/other --json visibility'; deny campaign-planner 'gh repo view acme/app acme/other'
+mkdir -p "$proj/.git/tdd-team/gates/feat-1/tests"; ln -s / "$proj/.git/tdd-team/gates/out"
+allow test-writer "ls -la $proj/.git/tdd-team/gates/feat-1/tests"; deny test-writer "ls $proj/.git/tdd-team/gates/out/etc"; deny test-writer "ls $proj/.git/tdd-team/gates/../.."; deny test-writer "ls $tmp"
 allow campaign-planner "$T/campaign status c1"
 allow campaign-planner "$T/campaign check"
 deny  campaign-planner "$T/campaign set c1 u1 running"

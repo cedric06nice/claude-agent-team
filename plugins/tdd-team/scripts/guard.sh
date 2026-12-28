@@ -774,7 +774,7 @@ git_read() {   # git_read : allow read-only git commands with their flag allowli
         --contains=* --no-contains=* --merged --merged=* --no-merged --no-merged=* --points-at=* --sort=*
         --format=* --column --no-column -i --ignore-case --abbrev=* --no-abbrev)
       need 2
-      [ "$(npos)" -eq 0 ] || has --list -l || deny "git branch may only list branches (use --list for patterns)"
+      [ "$(npos)" -eq 0 ] || has --list -l --merged --no-merged || deny "git branch may only list branches (use --list for patterns)"
       allow ;;
   esac
   return 1
@@ -802,7 +802,7 @@ gh_cmd() {   # gh_cmd "issue view" … : the first two words after gh
 
 # An agent often names the repository it is in. For the reads, that option is left out of the checks when it names
 # origin's own repository on github.com; any other one stays, and no role allows it.
-if gh_cmd "issue view" "issue list" "pr view" "pr list"; then
+if gh_cmd "issue view" "issue list" "pr view" "pr list" "repo view"; then
   own=$(in_git config --get remote.origin.url | tr '[:upper:]' '[:lower:]')
   case "$own" in https://github.com/*|git@github.com:*|ssh://git@github.com/*) own=${own#*github.com?}; own=${own%/}; own=${own%.git} ;; *) own="" ;; esac
   if [ -n "$own" ]; then
@@ -814,6 +814,8 @@ if gh_cmd "issue view" "issue list" "pr view" "pr list"; then
       i=$((i + n))
     done
     W=("${kept[@]}")
+    # gh repo view names it without an option
+    if gh_cmd "repo view" && v=$(tr '[:upper:]' '[:lower:]' <<<"${W[3]:-}") && [ "${v#https://github.com/}" = "$own" ]; then W=("${W[@]:0:3}" "${W[@]:4}"); fi
   fi
 fi
 
@@ -876,6 +878,10 @@ search_grep() {
   [ "$pat" = 1 ] || deny "grep needs a pattern"
   allow
 }
+gate_logs() {   # gate_logs PATH : the folder where gate keeps this repository's results; its summary names files there
+  local g; g=$(git_common "$root")/tdd-team/gates
+  [[ /$1/ != */../* && $1/ == "$g/"* ]] && [ -d "$1" ] && [[ $(phys "$1")/ == "$(phys "$g")/"* ]]
+}
 search_ls() {
   local i=1 a
   while [ "$i" -lt "${#W[@]}" ]; do
@@ -886,18 +892,20 @@ search_ls() {
           only_reads && slip "ls: without $a; -l -a -h -t -r -S -d -R -1 are fine"
           deny "ls: option not allowed: $a"
         fi ;;
-      *) readable "$a" || deny "ls stays inside the project: $a" ;;
+      *) readable "$a" || gate_logs "$a" || deny "ls stays inside the project: $a" ;;
     esac
   done
   allow
 }
 case "$role" in
-  unit-session|conductor)   # what is where, and how a pull request stands: read-only
+  requirements-analyst|campaign-planner|unit-session|conductor)   # what is where, and how a pull request stands: read-only
     if [ "${W[*]}" = "git worktree list" ]; then allow; fi
     if gh_cmd "pr view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3
       [ "$(npos)" -le 1 ] || deny "gh pr view [<number|branch>] only"; allow; fi
-    if gh_cmd "pr list"; then FLAGS=(); VALS=(-H --head -B --base -s --state -L --limit --json -q --jq -t --template); need 3
-      [ "$(npos)" -eq 0 ] || deny "gh pr list takes no positional arguments"; allow; fi ;;
+    if gh_cmd "pr list"; then FLAGS=(); VALS=(-H --head -B --base -s --state -S --search -L --limit --json -q --jq -t --template); need 3
+      [ "$(npos)" -eq 0 ] || deny "gh pr list takes no positional arguments"; allow; fi
+    if gh_cmd "repo view"; then FLAGS=(); VALS=(--json -q --jq -t --template); need 3
+      [ "$(npos)" -eq 0 ] || deny "gh repo view of this repository only"; allow; fi ;;
 esac
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
@@ -1349,7 +1357,7 @@ if [ -n "$led" ]; then
 fi
 
 case "$role" in
-  requirements-analyst|campaign-planner|conductor)
+  requirements-analyst|campaign-planner|unit-session|conductor)
     # what earlier runs recorded: read-only
     if [ "${W[0]}" = tdd-issue ]; then
       [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
