@@ -75,7 +75,7 @@ Off by default. With `"boy_scout": true` in `.claude/paths.json`, a run may also
 
 A test proves something only once it has run and failed because the value was wrong. When a type is missing, a Swift or Dart test does not compile, and a TypeScript test cannot load its module: nothing runs, and a test that could never fail stays hidden until the code exists.
 
-So when the plan has a new type, function or file, one implementer writes empty stubs from the architect's contracts while the test-writers write the tests. A stub has the exact signature and returns a plainly wrong value; it never crashes or throws. The first test run then shows each new test failing on its assertion, and test-reviewer approves nothing that did not run. After that the implementers replace the stubs with the real code. A change that only touches existing code needs no stubs.
+So when the plan has a new type, function or file, one implementer writes empty stubs from the architect's contracts while the test-writers write the tests. A stub has the exact signature and returns a plainly wrong value (a wrong object rather than `nil`, so that a test gets past its setup to its own check); it never crashes or throws. The first test run then shows each new test failing on its assertion, and test-reviewer approves nothing that did not run. After that the implementers replace the stubs with the real code. A change that only touches existing code needs no stubs.
 
 `scripts/gate` prints `NOT BUILT` under a failed run when the compiler or the module loader stopped it, so a run without tests is not taken for a red one.
 
