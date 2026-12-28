@@ -26,6 +26,8 @@ When the plan and the preflight are both there, and not before, show the person 
 
 Ask once: "Start campaign <id> with these N units?" Their yes covers starting every unit of the plan, now and later as others merge. It never covers a push, a merge or an answer. A change they ask for goes into the record first (`close` this campaign, record a new id).
 
+Then record every open decision the plan had, before you start its unit: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "<the decision, as you asked it>" --recommended "<what you recommended>" --words "<their exact words>" --source "<link to their message, or this session>"`, one call for each decision and unit it touches. Their yes to a plan whose message says it accepts your recommendations is an answer: those words go in. The unit reads it as it starts, so it neither guesses nor asks again. An answer the guard cannot find in their own messages (a choice on a card, for example): ask them to write it, in one line.
+
 ## 3. Start
 `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" next <id>` says what may start. Run it after the yes, after every merge, and whenever a unit changes state.
 For each `START <unit>` line, start one session, all of them at once **in the very turn the person said yes**: the app starts sessions only on a turn the person began, so run nothing in the background first.

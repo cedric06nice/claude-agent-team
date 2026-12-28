@@ -10,7 +10,7 @@ Run scripts as `"${CLAUDE_PLUGIN_ROOT}/scripts/<name>" …`, the path in quotes,
 
 ## Take it
 `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" start C U`. It puts this worktree on the unit's branch, from the default branch or from the unit it stacks on. Refused → report what it says and stop: never make the branch another way. From then on a guard hook holds this session to its part: it writes no files and commits nothing, its agents do.
-It prints the issues to work and the files the plan expects. `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" status C U` shows earlier questions and answers: with a status from before, go on as in **Resume** of the orchestrator's page.
+It prints the issues to work and the files the plan expects, and what the person `settled` with the plan: give those lines word for word to `requirements-analyst` and `architect`, and never ask them again. Where their words only say yes, what was recommended to them holds. `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" status C U` shows earlier questions and answers: with a status from before, go on as in **Resume** of the orchestrator's page.
 
 ## Work it
 Steps 1 to 10 of the pipeline, without asking for anything between them; the final suites (10b) wait for **Finish it**. `branch-preparer` only checks the branch (`RESUME CHECK` with the branch and HEAD). Related found items are not folded in. Step 9b (clean-ups) runs as on any branch, only where `paths.json` turns it on, and never in a security unit.

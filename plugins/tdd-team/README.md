@@ -45,7 +45,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `device-run` | agents that run tests, when `devices` is set; verifier, for mutation testing | runs `test`, `coverage`, `test_targeted`, a suite or `mutation` on the branch's simulators, within the computer's limit, one mutation job at a time (and one on `mutation_packages` or `mutation_mac`, which use no simulator) | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
 | `preflight` | a campaign's conductor | tries what the units will need (trust, git, GitHub, sandbox, names in `CLAUDE.md`, tools, disk, simulators, tests, coverage) and lists every gap with its fix | git remote and GitHub API (`git fetch`, `gh auth status`), and what the project's own commands reach | a probe branch and file, removed again |
 | `campaign` | the conductor; a unit's session (`ready`, `may-push`, `approve`); planner reads (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals, and the clean-up after a merge; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/`; `clean` deletes the merged unit's branch and simulators |
-| `unit` | a unit's session; the conductor (`answer`, `status`) | takes a unit in its worktree, its status, questions and answers, the check that its commit is finished, and the move onto the default branch of a stacked one | git remote (`start`, `restack`) | `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, the unit's own branch |
+| `unit` | a unit's session; the conductor (`decide`, `answer`, `status`) | takes a unit in its worktree, its status, questions and answers, the check that its commit is finished, and the move onto the default branch of a stacked one | git remote (`start`, `restack`) | `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, the unit's own branch |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
 
 ## Settings: shared, local and calculated
@@ -207,7 +207,7 @@ In `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, one JSON file each, alway
 | File | Written by | Holds |
 | --- | --- | --- |
 | `status.json` | the unit; the guard, when it stops an agent for a repeated refusal | `state` (`running`, `waiting` for an answer or another unit's merge, `blocked`, `ready`), `step`, `reason`, `commit`, `updated_at`; after a refusal also `command`, `rule`, `fix` |
-| `questions/q1.json` | the unit | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
+| `questions/q1.json` | the unit; the conductor, for what you settled with the plan | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
 | `answers/q1.json` | the session you reply in | `words` (exactly yours, they win over `choice`), `choice`, `source` (a link), `question_sha256`; written once, never replaced |
 | `approval.json` | the session you reply in | `commit`, `found`, `words`, `source`, `approved_at`; void once the unit goes back to work |
 | `evidence/<commit>.json` | copied by `campaign ready` | each gate's result, command, time and figure; for mutation testing also the files covered, the mutants of each run and why a run failed |
