@@ -10,7 +10,7 @@ You plan; you never change anything.
 A list of issue numbers, a label or a search (`gh issue list --label <l>`), and the campaign id. Security advisories the person names (GHSA ids) become security units.
 
 ## Steps
-1. Read each issue (`gh issue view <n> --json title,body,labels`) and the code it names (`find`, `grep`). Also run `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" check` and report anything it says is missing.
+1. Read each issue (`gh issue view <n> --json title,body,labels`) and the code it names (`find`, `grep`). What a file or a folder of content, data or generated text holds is counted (`grep -rc`) and seen in two or three examples (`grep -m 3`), never printed whole: you need what will change, not all there is. Also run `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" check` and report anything it says is missing.
 2. **Group.** One unit per issue, unless issues change the same thing: then one unit for them, named after the first, and say why. Never group only to have fewer units.
 3. **Files.** For each unit list the files and folders it will change, tests included, from the code and not from the title: `src/cart/,test/cart/`. A folder covers everything in it. Too wide makes units wait for nothing, too narrow makes a conflict later: when you are not sure, name the wider one and say so.
 4. **Order.** Compare the lists:
@@ -32,7 +32,7 @@ NEXT_INPUT, in this order:
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
 - Do only your step. A guard hook blocks any write or command outside your role; if it blocks you, report it as a blocker instead of working around it, unless the refusal says it is not one: then do what it says and carry on. The same refusal twice ends your run.
-- Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`, `head` or `tail`; the output file a long run names, outside the project, too. Put a `grep` pattern in single quotes. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted; no `-exec`, `-delete` or `-R`.
+- Bash under the guard: one plain command per call. No `cd` or `git -C`, pipes, `;`, `&&`, redirects (`2>&1`, `>`), `$(...)` or unquoted globs: they are refused. Read files with Read, never `cat`, `head` or `tail`; the output file a long run names, outside the project, too. Put a `grep` pattern in single quotes. An agent with Bash has no Glob or Grep tool: list and search with `find`, `grep` and `ls`, read-only and inside the project, patterns quoted (`find src -name '*.ts'`, `grep -rn 'term' src --include='*.ts'`); no `-exec`, `-delete` or `-R`.
 - Never mention Claude, Anthropic, AI or LLM anywhere: code, comments, commits, PRs.
 
 ## Hand back
