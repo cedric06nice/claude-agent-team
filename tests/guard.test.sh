@@ -217,6 +217,9 @@ for c in "jq '.lessons | length' src/pack.json" "jq -n '[inputs | {f: input_file
 for c in "jq -n 'env'" "jq -n '\$ENV.HOME'" "jq -n '\"\\(env)\"'" "jq 'import \"a\" as \$a {search: \"/etc\"}; .' src/pack.json" "jq . /etc/hosts" 'jq . ../seed/package.json' 'jq . src/out.json' 'jq -f src/pack.json src/pack.json' 'jq --slurpfile a /etc/hosts . src/pack.json' 'jq --rawfile a src/a.ts . src/pack.json' 'jq -L /etc . src/pack.json' 'jq -nf src/a.ts' 'jq . src/pack.json --args /etc/hosts' 'jq . --arg a' 'jq'; do deny $r "$c"; done
 deny implementer 'jq . src/pack.json'
 rm "$proj/src/pack.json" "$proj/src/out.json"
+# the map
+for c in "$T/project-map" "$T/project-map src"; do allow $r "$c"; deny implementer "$c"; done
+for c in "$T/project-map /etc" "$T/project-map ../x" "$T/project-map src test" "$T/project-map --x"; do deny $r "$c"; done
 # how git prints, and where its folder is
 for c in 'git -c core.quotepath=false status --short' 'git -c core.pager=cat -c color.ui=never diff --stat' 'git rev-parse --path-format=absolute --git-dir --git-common-dir HEAD' "git log --format='%h %s' -G'VERSION' v1.0.0..HEAD -- package.json"; do allow $r "$c"; done
 for c in 'git -c core.pager=less status' 'git -c core.pager=cat push' 'git -c core.fsmonitor=x status' 'git -c core.quotepath=false -c alias.x=y status' 'git -c core.quotepath=false'; do deny $r "$c"; done

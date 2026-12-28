@@ -35,6 +35,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `diff-coverage` | `gate`, verifier | coverage of the changed lines from an lcov report or an Xcode bundle, gated by `coverage_changed_min` (read-only) | none | nothing |
 | `complexity` | verifier, implementer, refactorer, `unit`, `tdd-init`, you | lists the functions over `complexity_max` that the branch added or changed, or with `--all` every one; needs python3 (read-only) | none | nothing |
 | `test-audit` | test-writer, test-reviewer, verifier, `tdd-init`, you | lists what in the tests is worth a look (UI tests, XCTest, duplicates, fixed waits, …) and, with `--times`, the slowest of a finished run; needs python3 (read-only) | none | nothing |
+| `project-map` | analyst, campaign planner, test-reviewer, `unit`, `campaign`, you | the project's modules, or the files of one folder with what they declare; needs python3 (read-only) | none | the last maps, under the git directory |
 | `code-audit` | `/tdd-team:*-review`, `project-review`, you | one quick scan: `mutation`, `architecture`, `concurrency` or `dead-code`; needs python3 (read-only) | none | nothing |
 | `project-review` | `/tdd-team:project-review`, you | runs the settings, complexity, test and code scans in one go and names the review command each needs (read-only) | none | nothing |
 | `code_scan.py`, `code_audit.py` | `complexity`, `test-audit`, `code-audit` | read the Swift, Dart and TypeScript source for them | none | nothing |
@@ -107,6 +108,23 @@ A function may hold at most 8 decisions, counted as cyclomatic complexity: 1, pl
 - A `switch` that only looks a value up (each case one short statement, no decision inside) counts once, however many cases it has: a 60-case enum with a title per case is not a complex function. SwiftLint's `cyclomatic_complexity` counts each case, and leaves out ternaries, `&&`, `||` and computed properties, so its numbers can differ.
 - A named function inside another counts on its own; an unnamed closure counts in the function around it. Code outside any function is not measured.
 - `"$TDD/scripts/complexity" --all [folder]` lists every function over the limit. It reads the source directly: no build, and about a second for a whole app.
+
+## Large projects
+
+The more unrelated code a session holds, the more easily it mixes things up. Two things keep it small:
+
+- **A project map.** In a project of 30 source files or more, the analyst, the architect and the campaign planner start with a map of its modules: how large each is, what it uses, and the types and functions other code relies on most. It is read from the source every time a file changed, never written by a model, so it cannot fall behind. `"$TDD/scripts/project-map"` prints it, and `project-map <folder>` lists the files of one folder with what each declares. It needs python3 and no build.
+- **A size limit.** A plan that changes more than 15 production files goes back to the architect once, to be split into parts that each work and are merged by themselves. You choose: build the first part and file the rest as issues, or build it whole.
+
+All of it can be set in `.claude/paths.json`; these are optional:
+
+```json
+"modules": ["App/Features/*", "Packages/*/Sources/*"],
+"project_map": false,
+"unit_max_files": 15
+```
+
+`modules` says which folders are modules; without it large folders are split into their subfolders until the map is detailed enough. `unit_max_files: 0` turns the limit off.
 
 ## Reviews of an existing project
 

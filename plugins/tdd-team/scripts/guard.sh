@@ -374,7 +374,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit|gate) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit|project-map|gate) return 0 ;;
   esac
   return 1
 }
@@ -1041,6 +1041,11 @@ case "${W[0]}" in
         case "${W[0]}" in device-run) start_outside "${W[@]}" ;; gate) outside_start "$(git_common "$root")" "$root" "${W[@]}" ;; esac
       done < <(cd "$root" && "$BASH" "$plugin_root/scripts/gate" plan "${W[@]:1}" 2>/dev/null)
     fi
+    allow ;;
+  project-map)   # read-only: the modules, or the files of one folder
+    case "$role" in requirements-analyst|campaign-planner|test-reviewer|unit-session|conductor) ;; *) deny "$role does not run project-map" ;; esac
+    [ "${#W[@]}" -le 2 ] && [[ ${W[1]:-} != -* ]] || deny "only 'project-map' or 'project-map <folder>'"
+    [ "${#W[@]}" -eq 1 ] || inside "${W[1]}" || deny "project-map stays inside the project: ${W[1]}"
     allow ;;
   complexity|test-audit)   # read-only: both only read the project's own files
     case "${W[0]}:$role" in

@@ -437,6 +437,8 @@ claude-agent-team/
 │   ├── scripts/test-audit               what in the tests is worth a look, and the slowest ones of a run
 │   ├── scripts/project-review           every quick scan at once, and which review command to run
 │   ├── scripts/code-audit               quick scans for mutation testing, layers, concurrency and dead code
+│   ├── scripts/project-map, project_map.py  the modules of the project, their types and what uses what
+│   ├── scripts/map-for-agent.sh         hook: hands that map to the agents that plan
 │   ├── scripts/code_scan.py, code_audit.py  read Swift, Dart and TypeScript source for those
 │   ├── scripts/gate                     every check of a verify in one call, with its summary, times and proof per commit
 │   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, says other than the gate, or names code that is not there
@@ -714,6 +716,7 @@ tests/guard.test.sh /bin/bash  # the same cases on macOS bash 3.2
 tests/guard-worktree.test.sh   # guard in a linked worktree, corrected commands, drop-file, stop after a repeated refusal
 tests/complexity.test.sh       # what counts as a decision per language, new against old functions, the limit, and the test audit
 tests/code-audit.test.sh       # layers, concurrency, dead code and files without a mutation run, on small projects of each stack
+tests/project-map.test.sh      # modules, what uses what, how much of it fits, and the hook that hands it over
 tests/project-review.test.sh   # one block per area, the command it names, nothing changed, nothing unscanned passed as fine
 tests/tidy.test.sh             # small clean-ups: off by default, which files, how many lines, one commit of their own
 tests/settings.test.sh         # paths.json with paths.local.json: calculated values, gates the local file cannot lower

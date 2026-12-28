@@ -62,6 +62,9 @@ SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
     (if has("complexity_max") and ((.complexity_max | type) != "number" or .complexity_max < 1 or .complexity_max != (.complexity_max | floor)) then "complexity_max must be a whole number, 1 or more" else empty end),
+    (if has("unit_max_files") and ((.unit_max_files | type) != "number" or .unit_max_files < 0 or .unit_max_files != (.unit_max_files | floor)) then "unit_max_files must be a whole number of files, or 0 for no limit" else empty end),
+    (if has("modules") and ((.modules | type) != "array" or (.modules | map(type != "string" or . == "") | any)) then "modules must be a list of folder globs (\"App/Features/*\")" else empty end),
+    (if has("project_map") and ((.project_map | type) != "boolean") then "project_map must be true or false" else empty end),
     (if has("check_limit") and ((.check_limit | type) != "number" or .check_limit < 1 or .check_limit != (.check_limit | floor)) then "check_limit must be a whole number of minutes, 1 or more" else empty end),
     (if has("layers") and ((.layers | type) != "object" or ([.layers | objects | (keys) as $names | .[]
         | select(type != "object" or (.paths | type) != "array" or (.paths | map(type != "string") | any) or ((.may_use // []) | type) != "array"
