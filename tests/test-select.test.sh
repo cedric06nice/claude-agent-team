@@ -151,9 +151,9 @@ git checkout -q -- .claude MyApp; rm MyAppTests/MacCartTests.swift
 # --- placeholders and configuration ---------------------------------------------------------------
 printf 'struct Cart {\n  var n = 2\n}\n' >MyApp/Cart/Cart.swift
 jq '.commands.test_targeted = "swift test --filter '"'"'{tests:|}'"'"'"' .claude/paths.json >p && mv p .claude/paths.json
-out=$(run); has "COMMAND: swift test --filter 'MyAppTests/CartTests'" "$out" 'join placeholder, one test'
+out=$(run); has "COMMAND: swift test --filter 'MyAppTests.CartTests'" "$out" 'join placeholder, one test'
 printf 'final class Pricing {\n  var c = 9\n}\n' >MyApp/Cart/Pricing.swift
-out=$(run); has "COMMAND: swift test --filter 'MyAppTests/CartTests|MyAppTests/CheckoutTests'" "$out" 'join placeholder, two tests'
+out=$(run); has "COMMAND: swift test --filter 'MyAppTests.CartTests|MyAppTests.CheckoutTests'" "$out" 'join placeholder, two tests'
 jq '.devices = ["iPhone 16"]' .claude/paths.json >p && mv p .claude/paths.json
 out=$(run); has "COMMAND: \"$repo/plugins/tdd-team/scripts/device-run\" test_targeted MyAppTests/CartTests MyAppTests/CheckoutTests" "$out" 'with a simulator pool the command goes through device-run'
 jq 'del(.devices)' .claude/paths.json >p && mv p .claude/paths.json

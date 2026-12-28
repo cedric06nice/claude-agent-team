@@ -965,6 +965,7 @@ deny  verifier "xcodebuild test -scheme Other -destination 'platform=iOS Simulat
 deny  verifier "xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:-x -quiet"
 tt "swift test --filter '{tests:|}'"            # quoted, or the shell would read | as a pipe
 allow verifier 'swift test --filter AppTests/CartTests'
+allow verifier "swift test --filter 'AppTests.CartTests|AppTests.PriceTests'"
 allow verifier "swift test --filter 'AppTests/CartTests|AppTests/PriceTests'"
 deny  verifier 'swift test --filter AppTests/CartTests|AppTests/PriceTests'   # a real pipe
 deny  verifier 'swift test --filter AppTests/CartTests AppTests/PriceTests'
