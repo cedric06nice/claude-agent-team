@@ -383,3 +383,167 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 - **orchestrator:** Address review when scheduled
 - **reviewer-team:** Add the scheduled review-loop
+
+## [1.12.1] - 2026-12-13
+
+### Fixed
+
+- **validator:** Always end with the hand-back block
+- **review-workspace:** Move what the sandbox keeps to trash
+- **reviewer-team:** Take finding lines from the file
+- **run-log:** Log the refused command or path
+- **templates:** Pin the Stryker package for bunx
+
+## [1.12.0] - 2026-12-13
+
+### Added
+
+- **init:** Print the rulesets for reviewer-team merges
+- **reviewer-team:** Merge opt-in PRs through review-merge
+
+## [1.11.1] - 2026-12-13
+
+### Fixed
+
+- **init:** Open the 1Password signing socket
+
+## [1.11.0] - 2026-12-13
+
+### Added
+
+- **orchestrator:** Address review on a PR
+- **tdd-review:** Answer reviewer-team reviews
+
+### Fixed
+
+- **test-reviewer:** Run only test commands
+- **tdd-review:** Print the reply link
+- **reviewer-team:** Refuse lines past the file end
+- **tdd-review:** Keep body-only items open
+- **reviewer-team:** Count replies as answers
+
+## [1.10.3] - 2026-12-13
+
+### Fixed
+
+- **run-log:** Read STATUS inside sentences
+
+## [1.10.2] - 2026-12-13
+
+### Fixed
+
+- **reviewer-team:** Carry body-only findings over
+- **reviewer-team:** Read STATUS inside sentences
+
+## [1.10.1] - 2026-12-13
+
+### Fixed
+
+- **reviewer-team:** Count each agent's stop once
+- **reviewer-team:** Quiet gh, skip absent labels
+- **reviewer-team:** Clone PRs without .git/config
+- **reviewer-team:** Check PRs out without git worktree
+
+## [1.10.0] - 2026-12-13
+
+### Added
+
+- **reviewer-team:** Review open PRs
+
+## [1.9.1] - 2026-12-13
+
+### Fixed
+
+- **guard:** Allow find and grep for Bash agents
+
+## [1.9.0] - 2026-12-13
+
+### Added
+
+- **resume:** Resume a stopped run from the run log
+
+## [1.8.0] - 2026-12-13
+
+### Added
+
+- **report:** Report per-run tokens and refusals
+
+## [1.7.0] - 2026-12-13
+
+### Added
+
+- **verify:** Mutation-test the changed files
+
+## [1.6.0] - 2026-12-12
+
+### Added
+
+- **sandbox:** Run team commands sandboxed
+
+## [1.5.2] - 2026-12-12
+
+### Fixed
+
+- **changelog:** Keep hand-written sections
+- **release:** Update an existing CHANGELOG.md
+
+## [1.5.1] - 2026-12-12
+
+### Fixed
+
+- **templates:** Run release workflows on Node 24
+
+## [1.5.0] - 2026-12-12
+
+### Added
+
+- **release:** Open release PRs and tag from CI
+
+## [1.4.0] - 2026-12-12
+
+### Added
+
+- **skills:** Add /tdd-team:init and setup reminder
+
+## [1.3.0] - 2026-12-12
+
+### Added
+
+- **skills:** Generate CHANGELOG.md from history
+
+### Security
+
+- **guard:** Limit conflict sides to derived files
+
+## [1.2.2] - 2026-12-12
+
+### Fixed
+
+- **skills:** Spell guard-safe git commands in versioning skill
+- **guard:** Accept spaced filter values on git tag
+
+## [1.2.1] - 2026-12-12
+
+### Fixed
+
+- **agents:** State the guard's bash rules in agent prompts
+- **hooks:** Stop formatting version, notes and deps files
+- **guard:** Enforce commit format, allow amend and tag reads
+
+## [1.2.0] - 2026-12-12
+
+### Added
+
+- **skills:** Add fix-build skill
+
+## [1.1.1] - 2026-12-12
+
+### Security
+
+- **guard:** Close flag and refspec bypasses
+
+## [1.1.0] - 2026-12-10
+
+### Added
+
+- **hooks:** Add xcode protection and multi-stack formatter
