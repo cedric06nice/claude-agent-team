@@ -9,6 +9,7 @@
 #     another coverage figure than the one measured. Sent back up to twice, then recorded as failed;
 #   - the architect's plan names a file or symbol that is not there (refs-lib.sh). Sent back once; still wrong, the plan
 #     is blocked, and test-writer and implementer do not start before a plan that holds;
+#   - that plan changes more production files than unit_max_files (15) and proposes no split. Sent back once;
 #   - a finding cites a file or line that is not there. Sent back once; then those findings are marked, to be dropped.
 # An agent the guard stopped is never asked again. Claude Code hands a report over in one of two ways: as the last
 # message, or through its SubagentHandback tool, whose text the stop event does not carry. This hook sees both and keeps
@@ -63,6 +64,22 @@ back() {   # back REASON : the agent goes on, with what to correct
   else deny "$1"; fi
   exit 0
 }
+has_split() {   # the plan proposes parts, or says why there are none: a bare "none" is no answer
+  awk '/^[*_ \t]*SPLIT[*_]*:/ { sub(/^[^:]*:[*_ \t]*/, ""); at = 1 } at && /[^ \t]/ { hit = !($0 ~ /^[A-Z_]+:/ || tolower($0) ~ /^[[(]?none[])]?[. \t]*$/); exit } END { exit !hit }' <<<"$text"
+}
+too_many() {   # too_many : "COUNT LIMIT" when the plan's CHANGES are more production files than one unit may change
+  local most
+  most=$(jq -r '.unit_max_files // 15 | numbers' "$root/.claude/paths.json" 2>/dev/null) || return 0
+  [[ $most =~ ^[1-9][0-9]*$ ]] || return 0
+  jq -rn --arg t "$text" --arg root "${root%/}/" --argjson most "$most" --slurpfile p "$root/.claude/paths.json" '
+    def globs($g): [$g[]? | strings | gsub("(?<c>[.+^$(){}|\\\\\\[\\]])"; "\\\(.c)") | gsub("[*]+"; ".*") | gsub("[?]"; ".") | "^" + . + "$"];
+    def fits($l): . as $f | any($l[]; . as $re | $f | test($re));
+    globs($p[0].src) as $src | globs($p[0].test) as $test
+    | [label $done | ($t | split("\n")) as $l | ([range($l | length) | select($l[.] | test("^[*_\\s]*CHANGES[*_]*:"))] | last // empty) as $at
+        | ($l[$at] | sub("^[*_\\s]*CHANGES[*_]*:"; "")), ($l[$at + 1:][] | if test("^[*_\\s]*[A-Z][A-Z_]{3,}[*_]*:") then break $done else . end)]
+    | map(gsub("[`\\[\\]]"; "") | splits(",\\s+|^\\s*[-*•]\\s+") | sub("^\\s*(NEW|DELETE)\\s+"; "") | sub("^\\s+"; "") | ltrimstr($root) | ltrimstr("./") | sub("(:[0-9].*|\\s+[(—–-].*|\\s+)$"; ""))
+    | unique | map(select(. != "" and fits($src) and (fits($test) | not))) | length | select(. > $most) | "\(.) \($most)"' 2>/dev/null
+}
 status=$(status_of "$text")
 if [ "$status" = unknown ]; then
   [ "$asked" -gt 0 ] || back "Your report has no STATUS line, so nobody can tell how the step ended. Send the whole report again with the hand-back block at its end, one of the three words on its first line: STATUS: done, STATUS: blocked or STATUS: failed. Do no more work."
@@ -103,11 +120,24 @@ case "$role:$status" in
     missing=$(awk -F'\t' '$1 == "!" { print "- " $2 ": " $3 }' <<<"$wrong" | sort -u)
     [ "$role" != architect ] || printf '%s' "$missing" 2>/dev/null >"$dir/plan.wrong" ;;
 esac
+# a change that is too large for one session is split before anything is built on the plan
+large=""
+if [ "$role:$status:$turn" = architect:done:0 ] && ! has_split; then
+  read -r count most < <(too_many)
+  [ -z "${most:-}" ] || large="The plan changes $count production files, and one unit may change $most (unit_max_files). A session that holds more mixes things up. Add this under CHANGES and send the whole report again:
+SPLIT:
+- 1: <what works for the user or the code once this part alone is merged> (<its production files>)
+- 2: …
+Each part is built, tested and merged by itself, in that order. If no part can stand alone, write 'SPLIT: none, <why>'."
+fi
 send() { echo $((turn + 1)) 2>/dev/null >"$dir/$id.refs" || pass; back "$1"; }
+[ -z "$large" ] || [ -n "$listed" ] || send "$large"
 if [ -n "$listed" ] && [ "$turn" = 0 ]; then
   if [ "$role" = architect ]; then send "These references of your plan do not hold:
 $listed
-Look each one up and send the whole report again. Existing code is 'path:line symbol', what this change makes is 'NEW path symbol'. What you cannot find is 'UNKNOWN: what', never a guess. This is the only correction: a plan that still names what is not there stops the run."
+Look each one up and send the whole report again. Existing code is 'path:line symbol', what this change makes is 'NEW path symbol'. What you cannot find is 'UNKNOWN: what', never a guess. This is the only correction: a plan that still names what is not there stops the run.${large:+
+
+$large}"
   else send "These places do not exist:
 $listed
 Open each file, correct its path and line, or take the finding out. Then send the whole report again."; fi

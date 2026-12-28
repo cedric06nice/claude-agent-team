@@ -78,6 +78,16 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/run-log.sh\""
           }
         ]
+      },
+      {
+        "matcher": "^tdd-team:(requirements-analyst|architect|campaign-planner)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/map-for-agent.sh\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "SubagentStop": [

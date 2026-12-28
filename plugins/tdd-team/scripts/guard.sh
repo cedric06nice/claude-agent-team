@@ -374,7 +374,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit|gate) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit|project-map|gate) return 0 ;;
   esac
   return 1
 }
@@ -415,6 +415,11 @@ fi
 # git told to work in the folder it is in already is plain git
 if [ "${W[0]}" = git ] && [ "${W[1]:-}" = -C ] && [ ${#W[@]} -gt 3 ] && [[ ${W[2]} == /* ]] && [ -n "$(phys "$root")" ] \
    && [ "$(phys "${W[2]}")" = "$(phys "$root")" ] && [ "$(phys "${cwd:-$root}")" = "$(phys "$root")" ]; then W=(git "${W[@]:3}"); fi
+
+# settings of one call that only change how git prints
+while [ "${W[0]}" = git ] && [ "${W[1]:-}" = -c ] && [ ${#W[@]} -gt 3 ]; do
+  case "${W[2]}" in core.quotepath=false|core.quotePath=false|core.pager=cat|color.ui=false|color.ui=never) W=(git "${W[@]:3}") ;; *) break ;; esac
+done
 
 w0=${W[0]}
 if plugin_script "${w0##*/}"; then
@@ -473,6 +478,9 @@ need() {   # need FROM : parse or deny with the offending option
 }
 
 # project command from paths.json: the configured words, optionally followed by plain arguments
+same_word() {   # same_word CONFIGURED GIVEN : equal, or the same file or folder of this checkout with its full path in front
+  [ "$1" = "$2" ] || { [[ $2 == "$root/$1" || $2 == "$proot/$1" ]] && [ -n "$1" ] && [[ $1 != -* && /$1/ != */../* ]] && [ -e "$2" ]; }
+}
 is_cmd() {
   local k v j ok
   local -a mine
@@ -485,7 +493,7 @@ is_cmd() {
     [ ${#W[@]} -le ${#mine[@]} ] || ok=0
     j=0
     while [ $ok = 1 ] && [ $j -lt ${#W[@]} ]; do
-      [ "${W[$j]}" = "${mine[$j]}" ] || ok=0
+      same_word "${W[$j]}" "${mine[$j]}" || ok=0
       j=$((j + 1))
     done
     W=("${mine[@]}")
@@ -561,7 +569,9 @@ is_suite() {
   for n in ${names[@]+"${names[@]}"}; do
     v=$(cfgcmd "test_suites:$n")
     if ! split "$v"; then
-      bad="${bad:+$bad; }test_suites.$n ignored: $SPLIT_ERR"; W=("${mine[@]}"); continue
+      # a place to fill, as {destinations}: device-run runs that suite, and nothing is wrong with it
+      [[ $v =~ [{][a-z][a-z0-9_]*[}] ]] || bad="${bad:+$bad; }test_suites.$n ignored: $SPLIT_ERR"
+      W=("${mine[@]}"); continue
     fi
     W=("${mine[@]}")
     if is_cmd "test_suites:$n"; then
@@ -714,7 +724,7 @@ LOG_FLAGS=(-p -u --patch -s --no-patch --stat --stat=* --shortstat --numstat --n
   -w -b --ignore-all-space --ignore-space-change --ignore-blank-lines --diff-filter=* -M -M[0-9]* -C -C[0-9]*
   --find-renames --find-renames=* --find-copies --no-renames --minimal --patience --histogram --dirstat
   --dirstat=* -z --full-index --binary --no-ext-diff --no-textconv --show-signature --parents --children
-  --name-rev --notes --no-notes --source --merge --diff-merges=* --cc -m --remerge-diff)
+  --name-rev --notes --no-notes --source --merge --diff-merges=* --cc -m --remerge-diff -G?* -S?* --pickaxe-regex)
 LOG_VALS=(-n --max-count --skip --author --committer --grep --since --until --after --before
   --date --diff-filter --decorate-refs --decorate-refs-exclude -L -G -S)
 
@@ -732,7 +742,7 @@ git_read() {   # git_read : allow read-only git commands with their flag allowli
     rev-parse)
       FLAGS=(--abbrev-ref --abbrev-ref=* --short --short=* --verify -q --quiet --show-toplevel --git-dir
         --absolute-git-dir --is-inside-work-tree --is-shallow-repository --symbolic-full-name --show-prefix
-        --show-cdup)
+        --show-cdup --git-common-dir --path-format=absolute --path-format=relative)
       need 2; allow ;;
     describe)
       FLAGS=(--tags --all --abbrev=* --always --long --exact-match --first-parent --dirty --candidates=*
@@ -878,6 +888,29 @@ search_grep() {
   [ "$pat" = 1 ] || deny "grep needs a pattern"
   allow
 }
+# jq on files of the project, to count or compare what is in data without reading all of it. Its program may not reach
+# the environment or load a module, and no option may name a file.
+JQ_NO='(^|[^A-Za-z0-9_])(env|ENV|import|include|get_search_list|modulemeta)([^A-Za-z0-9_]|$)'
+search_jq() {
+  local i=1 a prog="" n=${#W[@]}
+  while [ "$i" -lt "$n" ]; do
+    a=${W[$i]}; i=$((i + 1))
+    case "$a" in
+      --arg|--argjson) [ $((i + 1)) -lt "$n" ] || deny "jq: $a needs a name and a value"; i=$((i + 2)); continue ;;
+      --raw-output|--compact-output|--null-input|--slurp|--sort-keys|--exit-status|--raw-input|--tab) continue ;;
+      -?*) [[ $a == --* || $a == *[!-rcnsSeRjM]* ]] && deny "jq: option not allowed: $a (-r -c -n -s -S -e -R -j and --arg are fine)"; continue ;;
+    esac
+    if [ -z "$prog" ]; then
+      prog=$a
+      [ -n "$prog" ] || deny "jq needs a program"
+      [[ ! $prog =~ $JQ_NO ]] || deny "jq: no ${BASH_REMATCH[2]} in the program"
+      continue
+    fi
+    readable "$a" || deny "jq stays inside the project: $a"
+  done
+  [ -n "$prog" ] || deny "jq needs a program"
+  allow
+}
 gate_logs() {   # gate_logs PATH : the folder where gate keeps this repository's results; its summary names files there
   local g; g=$(git_common "$root")/tdd-team/gates
   [[ /$1/ != */../* && $1/ == "$g/"* ]] && [ -d "$1" ] && [[ $(phys "$1")/ == "$(phys "$g")/"* ]]
@@ -918,6 +951,7 @@ case "$role" in
       find) search_find ;;
       grep) search_grep ;;
       ls) search_ls ;;
+      jq) case "$role" in requirements-analyst|campaign-planner|test-reviewer|unit-session|conductor) search_jq ;; esac ;;
     esac ;;
 esac
 
@@ -1007,6 +1041,11 @@ case "${W[0]}" in
         case "${W[0]}" in device-run) start_outside "${W[@]}" ;; gate) outside_start "$(git_common "$root")" "$root" "${W[@]}" ;; esac
       done < <(cd "$root" && "$BASH" "$plugin_root/scripts/gate" plan "${W[@]:1}" 2>/dev/null)
     fi
+    allow ;;
+  project-map)   # read-only: the modules, or the files of one folder
+    case "$role" in requirements-analyst|campaign-planner|test-reviewer|unit-session|conductor) ;; *) deny "$role does not run project-map" ;; esac
+    [ "${#W[@]}" -le 2 ] && [[ ${W[1]:-} != -* ]] || deny "only 'project-map' or 'project-map <folder>'"
+    [ "${#W[@]}" -eq 1 ] || inside "${W[1]}" || deny "project-map stays inside the project: ${W[1]}"
     allow ;;
   complexity|test-audit)   # read-only: both only read the project's own files
     case "${W[0]}:$role" in

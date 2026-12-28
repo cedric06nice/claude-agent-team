@@ -211,6 +211,18 @@ deny  $r 'gh issue comment 42 --body x'
 deny  $r 'gh api repos/x/y'
 deny  $r 'gh pr create --title x --body y'
 deny_write $r docs/x.md
+# jq on the project's own files, to count what is in data; never the environment, a module or a file elsewhere
+echo '{"lessons": []}' >"$proj/src/pack.json"; ln -s /etc/passwd "$proj/src/out.json"
+for c in "jq '.lessons | length' src/pack.json" "jq -n '[inputs | {f: input_filename, l: .lessons[]}] | length' src/pack.json $proj/src/pack.json" "jq -rs --arg a b 'map(.x == \$a)' src/pack.json"; do allow $r "$c"; done
+for c in "jq -n 'env'" "jq -n '\$ENV.HOME'" "jq -n '\"\\(env)\"'" "jq 'import \"a\" as \$a {search: \"/etc\"}; .' src/pack.json" "jq . /etc/hosts" 'jq . ../seed/package.json' 'jq . src/out.json' 'jq -f src/pack.json src/pack.json' 'jq --slurpfile a /etc/hosts . src/pack.json' 'jq --rawfile a src/a.ts . src/pack.json' 'jq -L /etc . src/pack.json' 'jq -nf src/a.ts' 'jq . src/pack.json --args /etc/hosts' 'jq . --arg a' 'jq'; do deny $r "$c"; done
+deny implementer 'jq . src/pack.json'
+rm "$proj/src/pack.json" "$proj/src/out.json"
+# the map
+for c in "$T/project-map" "$T/project-map src"; do allow $r "$c"; deny implementer "$c"; done
+for c in "$T/project-map /etc" "$T/project-map ../x" "$T/project-map src test" "$T/project-map --x"; do deny $r "$c"; done
+# how git prints, and where its folder is
+for c in 'git -c core.quotepath=false status --short' 'git -c core.pager=cat -c color.ui=never diff --stat' 'git rev-parse --path-format=absolute --git-dir --git-common-dir HEAD' "git log --format='%h %s' -G'VERSION' v1.0.0..HEAD -- package.json"; do allow $r "$c"; done
+for c in 'git -c core.pager=less status' 'git -c core.pager=cat push' 'git -c core.fsmonitor=x status' 'git -c core.quotepath=false -c alias.x=y status' 'git -c core.quotepath=false'; do deny $r "$c"; done
 
 # --- branch-preparer -------------------------------------------------------------
 b=branch-preparer
@@ -856,6 +868,16 @@ for r in requirements-analyst architect branch-preparer code-reviewer architectu
   deny $r 'zsh -f tools/screenshots/tests/run.zsh'
   deny $r 'bun run e2e'
 done
+# a folder of this checkout, written with its full path, is the same command; another checkout's is not
+mkdir -p "$proj/tools/v" "$tmp/seed/tools/v"; suites '{"v": "bun --cwd tools/v test", "pool": "xcodebuild test {destinations}"}'
+for a in implementer test-writer; do
+  allow $a "bun --cwd $proj/tools/v test"; allow $a "bun --cwd $proj/tools/v test a.test.ts"
+  for c in "bun --cwd $tmp/seed/tools/v test" "bun --cwd $proj/tools/w test" "bun --cwd $proj/tools/v/../v test" "bun --cwd $proj/tools/v build" "$proj/bun --cwd tools/v test"; do deny $a "$c"; done
+done
+says implementer 'bun --cwd tools/v build' 'command not allowed for implementer'
+out=$(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" "$shell" "$guard" 2>&1 >/dev/null <<<"$(jq -cn --arg d "$proj" '{agent_type:"implementer",tool_name:"Bash",tool_input:{command:"bun x"},cwd:$d}')")
+case "$out" in *pool*) fail=$((fail + 1)); echo "FAIL  a suite with a place to fill is no mistake: $out" ;; *) pass=$((pass + 1)) ;; esac
+rm -r "$proj/tools/v"
 # malformed entries are ignored and named in the refusal; the valid ones still work
 suites '{"ok": "bun run e2e", "Bad Name": "zsh x.zsh", "../x": "zsh y.zsh", "num": 3, "empty": "", "chain": "zsh a.zsh && rm -rf src", "sub": "zsh $(whoami).zsh"}'
 allow verifier 'bun run e2e'

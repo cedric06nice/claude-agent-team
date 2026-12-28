@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# project-map — the project's modules, how large they are, what they use and which types they hold, read from the source.
+#
+#   project-map            every module, at most 9,000 characters
+#   project-map FOLDER     the files of a folder, each with the types and functions it declares and their lines
+#
+# Reads the Swift, Dart and TypeScript files under `src` of .claude/paths.json, never a stored description, so it cannot
+# fall behind the code. The overview is kept under the git directory until a source file changes. "modules" in paths.json
+# (globs of folders, "App/Features/*") says what a module is; without it large folders are split into their subfolders.
+# Exit 0 done, 1 failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -uo pipefail
+export LC_ALL=C
+
+die() { echo "project-map: $*" >&2; exit 1; }
+[ $# -le 1 ] && [[ ${1:-} != -* ]] || { echo "usage: project-map [FOLDER]" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || die "needs jq"
+command -v python3 >/dev/null 2>&1 || die "needs python3 (macOS: xcode-select --install)"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+cd "$root" || die "cannot enter $root"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+[ $# = 0 ] || exec python3 "$here/project_map.py" "$cfg_json" "$1"
+# the same commit, the same edits and the same settings give the same map
+key=$({ git rev-parse HEAD 2>/dev/null; git diff HEAD 2>/dev/null; git ls-files -z --others --exclude-standard | xargs -0 git hash-object -- 2>/dev/null
+  git ls-files --others --exclude-standard; jq -c '[.src, .test, .modules]' <<<"$cfg_json"; cat "$here/project_map.py" "$here/code_scan.py"; } | git hash-object --stdin) || key=""
+dir="$common/tdd-team/map"
+if [ -n "$key" ] && [ -s "$dir/$key" ]; then cat "$dir/$key"; exit 0; fi
+map=$(python3 "$here/project_map.py" "$cfg_json") || exit 1
+printf '%s\n' "$map"
+[ -n "$key" ] && mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$map" >"$dir/$key.$$" 2>/dev/null && mv "$dir/$key.$$" "$dir/$key" 2>/dev/null \
+  && find "$dir" -type f -mtime +7 -exec rm -f {} + 2>/dev/null
+exit 0
