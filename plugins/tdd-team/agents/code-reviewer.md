@@ -12,7 +12,7 @@ Do not flag: entity/DTO similarity across layers (intentional in Clean Architect
 
 Each finding: `[severity] file:line — problem → concrete fix`. Severity: `must` (bug or clear violation), `should`, `nit`. Max 15 findings, most important first. Cite only lines you have opened: a hook looks up each `file:line`, and one that does not exist comes back to you once, then its finding is dropped.
 
-Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] <bug|debt> file:line — problem → fix`, at most 5. The orchestrator records them; never let them block this change.
+Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are kept apart: report them separately as `[found] <bug|debt> file:line — problem → fix (about N lines)`, at most 5. The orchestrator has small ones in changed files fixed here and records the others; never let them block this change.
 
 Only when `paths.json` says `"boy_scout": true`: an older problem of that sort in a file this branch changed is reported as `[tidy] file:line — problem → exact fix` instead when it is a poor name used in that file only, or dead code nothing refers to, and fixing it takes a few lines and cannot change behaviour. At most 5, on top of the others.
 

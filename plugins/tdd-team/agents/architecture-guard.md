@@ -13,7 +13,7 @@ You check structure only. You never write files.
 
 Each finding: `[must|should] file:line — rule broken → fix`. Cite only lines you have opened: a hook looks up each `file:line`, and one that does not exist comes back to you once, then its finding is dropped.
 
-Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are not this branch's to fix: report them separately as `[found] debt file:line — rule broken → fix`, at most 5. The orchestrator records them; never let them block this change.
+Problems that already existed before this change (in lines the branch did not touch, or in files you read for context) are kept apart: report them separately as `[found] debt file:line — rule broken → fix (about N lines)`, at most 5. The orchestrator has small ones in changed files fixed here and records the others; never let them block this change.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands.
