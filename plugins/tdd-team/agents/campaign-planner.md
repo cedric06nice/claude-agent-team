@@ -20,7 +20,7 @@ A list of issue numbers, a label or a search (`gh issue list --label <l>`), and 
    `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" unit` refuses two units with a shared file that are not in order. Put the unit most others depend on first, and keep it small.
 5. **Simulators.** A unit whose tests run on a simulator (Swift UI or snapshot tests, `xcodebuild` in its test command) is `--needs-device`.
 6. **Security.** Neutral names only. The unit id is `sec<n>` and the branch is `fix/sec-<n>`. Never put the advisory's subject in a unit id, branch, title or note.
-7. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan.
+7. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan. Another one: open found issues about a file a unit changes (`gh issue list --label tdd-team:found --search '"<File name>" in:body -label:security' --json number,title`, one call for each main file). Name them, and recommend taking along those with a small fix, since a run of their own costs far more; they then join the unit's `--issue` list.
 
 NEXT_INPUT, in this order:
 - one line per unit, in an order where a unit comes after those it names:
