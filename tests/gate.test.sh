@@ -243,6 +243,12 @@ cp "$tmp/r" "$G/result.json"; echo '//' >>src/a.ts; : >"$LOG"; gate targeted >/d
 has 'TESTS: passed on these files already' "$(gate wait tests)" 'its own wait'
 fresh
 echo 1 >"$OUT/one.rc"; echo 'a.test.ts:3 error: expected 2 got 3' >"$OUT/one"; out=$(gate tests); is 3 $? 'a failure'; has 'expected 2 got 3' "$out" 'with its reason'; has 'SUITE e2e' "$out" 'the rest still runs'
+# --kept: the same files give the same reds, so the reviewer reads them without another run
+: >"$LOG"; k=$(gate tests --kept); is 3 $? 'a red run is kept'; is '' "$(cat "$LOG")" 'nothing runs'; is "KEPT: no file changed since this run
+$out" "$k" 'its summary, word for word'; is '' "$(gate plan tests --kept)" 'nothing has to leave the sandbox either'
+: >"$LOG"; gate tests >/dev/null; has 'one test/a.test.ts' "$(cat "$LOG")" 'without the word, a failure runs again'
+echo '// more' >>test/a.test.ts; : >"$LOG"; k=$(gate tests --kept); is 3 $? 'after a change'; hasnt KEPT "$k" 'it is run'; has 'one test/a.test.ts' "$(cat "$LOG")" 'as always'; git checkout -q test/a.test.ts
+gate targeted --kept >/dev/null; is 2 $? 'only for gate tests'
 echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
 rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts
 echo 'sleep 3' >"$OUT/one.do"; gate tests >/dev/null & sleep 1.5
@@ -274,6 +280,8 @@ guard verifier "\"$T/gate\" full" >/dev/null; sleep 1; fresh; echo 'sleep 2' >"$
 is '' "$(ls "$D/outside")" 'nothing stays behind'
 (TDD_OUTSIDE_RUN=1 "$shell" "$T/gate" step test >/dev/null 2>&1); [ $? -ne 0 ] && ok || ko 'a command the settings do not name never runs outside'
 for a in test-writer test-reviewer implementer refactorer; do for c in tests 'wait tests'; do guard $a "\"$T/gate\" $c" >/dev/null; is 0 $? "$a runs gate $c"; done; done
+guard test-reviewer "\"$T/gate\" tests --kept" >/dev/null; is 0 $? 'the reviewer may take the kept result'
+guard test-writer "\"$T/gate\" tests --kept" >/dev/null; is 2 $? 'whoever changes files runs them'
 guard verifier "\"$T/gate\" tests" >/dev/null; is 2 $? 'not the verifier: it proves nothing'
 for a in test-writer implementer code-reviewer committer orchestrator; do guard $a "\"$T/gate\" full" >/dev/null; is 2 $? "not for $a"; done
 for bad in 'plan full' 'step lint' '' 'full now' 'targeted --base x'; do guard verifier "\"$T/gate\" $bad" >/dev/null; is 2 $? "the guard refuses gate $bad"; done

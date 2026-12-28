@@ -4,6 +4,8 @@
 #   gate targeted        the tests the change touches (test-select), lint, format check, complexity
 #   gate tests           only the tests the change touches, for the agents that write tests and code while they work: one
 #                        call that waits and says what failed. It proves nothing: its results are in gates/<branch>/tests
+#   gate tests --kept    for the test-reviewer: what the last gate tests said, failures too, when no file changed since;
+#                        else as gate tests
 #   gate full [--final]  lint, format check, complexity, all tests with coverage, the extra suites, diff coverage, then
 #                        mutation testing when all of that passed, then (--final) the final suites
 #   gate final           only the suites marked "final": true (UI tests), on a clean commit
@@ -36,16 +38,18 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: gate targeted | tests | full [--final] | final | mutation [FILE...] | wait [tests]" >&2; exit 2; }
+usage() { echo "usage: gate targeted | tests [--kept] | full [--final] | final | mutation [FILE...] | wait [tests]" >&2; exit 2; }
 die() { echo "gate: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/outside.sh
 . "$here/outside.sh"
-planning=0 key="" area="" given=()   # given: the files mutation testing was asked for by name
+planning=0 key="" area="" given=() kept=0   # given: the files mutation testing was asked for by name
 case "$*" in
   targeted|full|"full --final"|final|mutation|wait) mode=$1 ;;
   tests|"wait tests") mode=$1 area=/tests ;;
+  "tests --kept") mode=tests area=/tests kept=1 ;;
+  "plan tests --kept") planning=1 mode=tests area=/tests kept=1; shift ;;
   "plan targeted"|"plan tests"|"plan full"|"plan full --final"|"plan final"|"plan mutation") planning=1; shift; mode=$1 ;;
   "mutation "?*) mode=mutation; given=("${@:2}") ;;
   "plan mutation "?*) planning=1 mode=mutation; given=("${@:3}"); shift ;;
@@ -128,6 +132,14 @@ if [ "$mode" = step ]; then   # one command as the project spells it
   run_wait "$child" "$(run_limit "$key")" "$key"; exit
 fi
 
+if [ $kept = 1 ]; then   # the same files give the same reds: whoever judges them needs the reasons, not another run
+  last=$(jq -r 'select(.state == "passed" or .state == "failed") | .tree // empty' "$dir/result.json" 2>/dev/null)
+  if [ -n "$last" ] && [ "$last" = "$(work_tree "$root")" ]; then
+    [ $planning = 0 ] || exit 0
+    echo "KEPT: no file changed since this run"; cat "$dir/result.md"
+    if [ "$(jq -r .state "$dir/result.json")" = passed ]; then exit 0; else exit 3; fi
+  fi
+fi
 keys=(); [ "$mode" != targeted ] || keys=(lint format_check)
 full_test="test"; [ -z "$(command_of coverage)" ] || full_test=coverage
 case "$mode" in

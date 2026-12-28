@@ -984,12 +984,12 @@ case "${W[0]}" in
   gate)   # every check of a verify in one call. What it starts comes from paths.json, never from the call
     case "$role:${W[*]:1}" in
       verifier:tests|"verifier:wait tests") NO_STOP=1; deny "gate tests proves nothing: the verifier runs gate targeted or full" ;;
-      verifier:*|test-writer:tests|"test-writer:wait tests"|implementer:tests|"implementer:wait tests"|refactorer:tests|"refactorer:wait tests"|test-reviewer:tests|"test-reviewer:wait tests") ;;
+      verifier:*|test-writer:tests|"test-writer:wait tests"|implementer:tests|"implementer:wait tests"|refactorer:tests|"refactorer:wait tests"|test-reviewer:tests|"test-reviewer:tests --kept"|"test-reviewer:wait tests") ;;
       test-writer:*|implementer:*|refactorer:*|test-reviewer:*) NO_STOP=1; deny "$role runs only 'gate tests' and 'gate wait tests': the rest is the verifier's" ;;
       *) deny "only the verifier runs the gate" ;;
     esac
     case "${W[*]:1}" in
-      targeted|tests|full|"full --final"|final|mutation|wait|"wait tests") ;;
+      targeted|tests|"tests --kept"|full|"full --final"|final|mutation|wait|"wait tests") ;;
       "mutation "*)   # existing files, for mutation-review
         for f in "${W[@]:2}"; do
           { [[ $f =~ ^[A-Za-z0-9_./\ +@-]+$ && $f != -* && $f != /* && /$f/ != */../* ]] && matches "$f" src && ! matches "$f" test && inside "$f"; } \
