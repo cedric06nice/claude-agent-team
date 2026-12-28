@@ -41,12 +41,44 @@ out=$(map); is 0 $? 'a map'
 has '4 source files in 3 modules' "$out" 'tests do not count'
 has 'Packages/Core/Sources/Core: 1 file, 4 lines, used by 1' "$out" 'a package, through its single folders; a member of that name is another thing'
 has 'Lesson, unlock()' "$out" 'its types and functions'; hasnt Hidden "$out" 'not what is private to a file'
-has 'App/Cart: 1 file, 3 lines, used by 1; uses Packages/Core/Sources/Core' "$out" 'who uses whom'
+has 'App/Cart: 1 file, 3 lines, used by 1; uses Core' "$out" 'who uses whom, by the end of its path'
 has 'App/Home: 2 files, 3 lines, used by 0; uses Cart' "$out" 'a name in two files says nothing about which is meant'
 out=$(map App/Cart); has 'App/Cart/CartView.swift: 3 lines, used by 1 files' "$out" 'the files of a folder'; has '1 CartView: show' "$out" 'with what each declares and where'; hasnt Home "$out" 'only those'
 has 'extension of Lesson: title' "$(map ./Packages/)" 'extensions too'
 out=$(map Nowhere); is 1 $? 'no such folder'; has 'no source file under Nowhere' "$out" 'it says so'
 out=$(map a b); is 2 $? 'usage'
+# names that are not what they look like, and what a file adds to a type of the system
+project names <<<'{"stack":"swift","src":["App/*","tools/*"],"test":[],"modules":["App/*","tools"],"commands":{}}'
+file tools/types.ts <<<'export interface Palette { a: string }
+export interface Plain { a: string }'
+file App/Look/Glow.swift <<<'struct Style {}
+extension View { func glow() -> some View { self }
+  func move() -> some View { self }
+  private func own() {} }
+private extension View { func secret() {} }
+extension View { func body2() {} }'
+file App/Edit/Edit.swift <<<'struct Edit { struct Palette {}
+  let p: Palette; let q: Plain }'
+file App/Shop/Shop.swift <<<'struct Shop { struct Style {}
+  let s: Style; let t = x.own(); let u = x.secret() }'
+file App/Page/Page.swift <<<'struct Page { let v = Text(a).glow() }'
+file App/Slide/Slide.swift <<<'struct Slide { func f() { g(.move); switch a { case .move: break } } }'
+file App/Twice/A.swift <<<'extension View { func same() {} }
+struct Twice { func body2() {} }'
+file App/User/User.swift <<<'struct User { let v = x.body2() }'
+file App/Edit/More.swift <<<'extension Edit { func more() {} }'
+out=$(map); has 'tools: 1 file, 2 lines, used by 0' "$out" 'Swift does not mean a TypeScript type of that name'
+has 'App/Page: 1 file, 1 lines, used by 0; uses Look' "$out" 'a function added to a type of the system'
+has 'App/Look: 1 file, 6 lines, used by 1' "$out" 'nobody else: a nested type of that name, a private function, a value of the system, a name that others have too'
+out=$(map App/Edit); has 'More.swift: 1 lines
+' "$out" 'whether anyone uses an extension of an own type is not known'; has 'Edit.swift: 2 lines, used by 1 files' "$out" 'the type itself is counted'
+# two modules whose paths end alike
+project alike <<<'{"stack":"swift","src":["A/*","B/*","C/*"],"test":[],"modules":["A/*","B/*","C/*"],"commands":{}}'
+file A/Shop/a.swift <<<'struct InA {}'
+file B/Shop/b.swift <<<'struct InB {}'
+file C/User/c.swift <<<'struct User { let a: InA; let b: InB }'
+has 'C/User: 1 file, 1 lines, used by 0; uses A/Shop, B/Shop' "$(map)" 'named by as much of the path as it takes'
+cd "$tmp/swift" || exit 1
 # never behind the code
 git add -A; git commit -qm x; rm -r .git/tdd-team/map; map >/dev/null; is 1 "$(find .git/tdd-team/map -type f | wc -l | tr -d ' ')" 'kept'
 echo 'poisoned' >"$(find .git/tdd-team/map -type f)"; is poisoned "$(map)" 'and used again while nothing changes'

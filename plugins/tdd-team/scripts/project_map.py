@@ -24,6 +24,15 @@ HIDDEN = {"private", "fileprivate"}
 ENDS = ("", ".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js")
 
 
+def seen_outside(head):
+    return not HIDDEN & {t.text for t in head}
+
+
+def after_value(t):
+    """A member is asked of a value: `view.glow()`, but not `case .move`, where the name is one of the system's."""
+    return t.text in (")", "}", "]") or (t.kind in ("id", "name") and t.text not in cs.CONTROL | {"case", "in", "is", "as", "where"})
+
+
 class Map:
     def __init__(self, cfg):
         self.audit = Audit(cfg, "")
@@ -60,14 +69,23 @@ class Map:
         return list(dict.fromkeys(n for _, n in sorted(found)))
 
     def link(self):
-        twice = set()
+        twice, members = set(), {}   # by language: Swift never means a name that TypeScript declares
         for f, names in self.names.items():
+            lang = self.files[f].lang
             for n in names:
-                n = n.rstrip("()")
+                n = lang, n.rstrip("()")
                 twice.update([n] if self.home.get(n, f) != f else [])
                 self.home[n] = f
+        for f, sc in self.files.items():   # what a file adds to a type from elsewhere: .glassSurface() on View
+            for fn in sc.fns if sc.lang == "swift" else ():
+                if fn.owner is not None and re.match(r"^[^\W\d]\w*$", fn.name):
+                    ty = fn.owner
+                    added = ty.extends and ("swift", ty.name) not in self.home and seen_outside(fn.head) and seen_outside(ty.head)
+                    members.setdefault(fn.name, set()).add(f if added else "")
+        members = {n: next(iter(at)) for n, at in members.items() if len(at) == 1 and "" not in at}
         for f, sc in self.files.items():
             used = self.uses.setdefault(f, set())
+            own = {ty.name for ty in sc.types if not ty.extends}   # a nested type hides one of the same name elsewhere
             if sc.lang != "swift":
                 for _, to, inside in self.audit.imports(f, sc):
                     base = re.sub(r"\.(m?js|jsx)$", "", to)
@@ -76,7 +94,13 @@ class Map:
                         used.add(hit)
             # a name that two files declare says nothing about which of them is meant
             for k, t in enumerate(sc.toks):
-                home = self.home.get(t.text) if t.kind in ("id", "name") and t.text not in twice else None
+                if t.kind not in ("id", "name"):
+                    continue
+                if sc.lang == "swift" and k > 1 and sc.toks[k - 1].text == "." and members.get(t.text, f) != f \
+                        and after_value(sc.toks[k - 2]):
+                    used.add(members[t.text])
+                name = sc.lang, t.text
+                home = self.home.get(name) if name not in twice and t.text not in own else None
                 if not home or home == f or (k and sc.toks[k - 1].text == ".") or (sc.lang != "swift" and home not in used):
                     continue
                 used.add(home)
@@ -125,17 +149,17 @@ class Map:
         where = {f: m for m, files in groups.items() for f in files}
         uses = {m: sorted({where[t] for f in files for t in self.uses[f]} - {m}) for m, files in groups.items()}
         used_by = {m: sum(m in u for u in uses.values()) for m in groups}
-        rows = []
+        rows, called = [], self.short(groups)
         for m in sorted(groups):
             files = groups[m]
             head = "%s: %d file%s, %d lines, used by %d" % (m, len(files), "s"[len(files) == 1:], sum(self.lines[f] for f in files), used_by[m])
             if uses[m]:
-                head += "; uses " + ", ".join(self.short(u, m) for u in uses[m][:12]) + (" and %d more" % (len(uses[m]) - 12) if len(uses[m]) > 12 else "")
+                head += "; uses " + ", ".join(called[u] for u in uses[m][:20]) + (" and %d more" % (len(uses[m]) - 20) if len(uses[m]) > 20 else "")
             names = sorted({n: -len(self.wanted.get((f, n.rstrip("()")), ())) for f in files for n in self.names[f]}.items(), key=lambda x: (x[1], x[0]))
             # what no other file uses can wait for `project-map FOLDER`; a module nothing uses still shows a few names
             wanted = [n for n, users in names if users] or [n for n, _ in names[:3]]
             rows.append([head, wanted, 0, len(names)])
-        head = "%d source files in %d modules. Below each the names other files use most, and how many more it has." % (len(self.files), len(groups))
+        head = "%d source files in %d modules. A module it uses goes by the end of its path. Below each the names other files use most, and how many more it has." % (len(self.files), len(groups))
         left = LIMIT - len(head) - sum(len(r[0]) + 14 for r in rows)
         more = True
         while more and left > 0:   # one name each in turn, so that every module shows something
@@ -158,10 +182,14 @@ class Map:
             print(line)
 
     @staticmethod
-    def short(other, mine):
-        """Without the folders both are in, when the rest is still a path of its own."""
-        base = os.path.dirname(mine)
-        return other[len(base) + 1:] if base and other.startswith(base + "/") else other
+    def short(modules):
+        """{module: the shortest end of its path that no other module's path ends with}"""
+        ends = {}
+        for m in modules:
+            parts = m.split("/")
+            for i in range(len(parts)):
+                ends.setdefault("/".join(parts[i:]), []).append(m)
+        return {m: min((e for e, of in ends.items() if of == [m]), key=len, default=m) for m in modules}
 
     def folder(self, path):
         path = path[2:] if path.startswith("./") else path
@@ -172,7 +200,8 @@ class Map:
             return 1
         for f in inside:
             users = {u for (home, _), us in self.wanted.items() if home == f for u in us} | {u for u, to in self.uses.items() if f in to}
-            print("%s: %d lines, used by %d files" % (f, self.lines[f], len(users)))
+            # an extension of the project's own type declares no name to look for: say nothing, not "used by 0"
+            print("%s: %d lines" % (f, self.lines[f]) + (", used by %d files" % len(users) if users or self.names[f] else ""))
             for ty in self.files[f].types:
                 fns = [fn.name for fn in self.files[f].fns if fn.owner is ty and fn.name != "(closure)"]
                 print("  %d %s%s%s" % (ty.line, "extension of " if ty.extends else "", ty.name, ": " + ", ".join(dict.fromkeys(fns)) if fns else ""))
