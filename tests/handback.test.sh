@@ -124,6 +124,30 @@ $(report 'done')")")" 'as a last message: told to leave it out'; is '' "$(stops 
 new implementer; is '' "$(stops "nope.swift:1
 $(report 'done')")" 'who writes is not asked'
 
+# --- a plan too large for one unit ------------------------------------------------------------------------------------
+mkdir -p "$proj/.claude"; echo '{"src": ["src/*"], "test": ["test/*", "src/*Tests/*"], "unit_max_files": 3}' >"$proj/.claude/paths.json"
+wide() { printf 'STATUS: done\nFILES_TOUCHED: none\nREFERENCES:\n- src/core/Money.swift:1 Money\nCHANGES:\n%s\n%sNEXT_INPUT: x\nBLOCKERS: none' "$1" "${2:-}"; }
+four='- src/a.swift
+- NEW `src/b.swift`
+- '"$proj"'/src/c+d.swift (the view)
+- src/e.swift — new'
+new architect; out=$(ask "$(delivers "$(wide "$four")")"); has 'changes 4 production files, and one unit may change 3' "$out" 'sent back for a split'; has 'SPLIT:' "$out" 'with its form'
+is '' "$(delivers "$(wide "$four")")" 'once only'; is '' "$(starts test-writer)" 'it stops nothing by itself'; stops 'Bye.' >/dev/null; is 'done' "$(logged)" 'done'
+new architect; is '' "$(delivers "$(wide "$four" 'SPLIT:
+- 1: a (src/a.swift)
+- 2: b
+')")" 'a plan that has one'
+new architect; is '' "$(delivers "$(wide "$four" 'SPLIT: none, one type
+')")" 'or says why not'
+new architect; has 'SPLIT:' "$(ask "$(delivers "$(wide "$four" 'SPLIT: none
+')")")" 'a bare none is no answer'
+new architect; is '' "$(delivers "$(wide '[src/a.swift, src/b.swift, src/c.swift, test/x.swift, src/ATests/y.swift, docs/z.md, src/a.swift]')")" 'tests, docs and repeats do not count'
+new architect; is '' "$(delivers "$(plan "$good")")" 'no such block: nothing to count'
+new architect; out=$(ask "$(delivers "$(plan "$made
+CHANGES: src/1.swift, src/2.swift, src/3.swift, src/4.swift
+")")"); has 'do not hold' "$out" 'both at once'; has 'changes 4 production' "$out" 'in one go'
+echo '{"src": ["src/*"], "unit_max_files": 0}' >"$proj/.claude/paths.json"; new architect; is '' "$(delivers "$(wide "$four")")" 'no limit'
+
 out=$(echo 'not json' | "$shell" "$T/handback.sh" 2>&1); is '0 ' "$? $out" 'garbage: quiet'
 echo "handback tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

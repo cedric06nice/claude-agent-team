@@ -20,6 +20,7 @@ core/            code shared by 3+ features only
 3. Dependency rule: domain imports nothing from data or presentation; data and presentation depend on domain.
 4. Freeze the contracts: exact file paths, type and function signatures, error types, and which AC each covers. Entity and DTO looking alike is intentional, not duplication.
 5. Ground the plan: every existing file, type or function it relies on goes in the REFERENCES block of your hand-back, with the line you saw it on, and everything this change makes goes there as NEW. A hook looks each one up. One that is not there comes back to you once; still wrong, the run stops and the user is asked. So list what you opened, never what you expect to be there.
+6. Under CHANGES list every production file this plan creates or edits, and nothing else. More than `unit_max_files` of `paths.json` (15 without it) and the plan is sent back for a SPLIT: parts that each work, are tested and are merged by themselves.
 
 NEXT_INPUT: the contracts per layer (domain, data, presentation) with file paths, so three test-writers and three implementers can work in parallel without touching the same files.
 
@@ -40,6 +41,8 @@ REFERENCES:
 - <path>:<line> <symbol>   (existing: the line you saw it on, one symbol per entry)
 - NEW <path> <symbol>   (this change makes it)
 - UNKNOWN: <what you looked for and did not find>
+CHANGES: [production files created or edited]
+SPLIT: <only when asked, or when you see that it is too large: the parts in order, each with its files>
 NEXT_INPUT: <only what the next agent needs, as short as possible>
 BLOCKERS: [items, UNKNOWN: <what you could not find out>, or none]
 ```
