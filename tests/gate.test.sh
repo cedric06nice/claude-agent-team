@@ -204,6 +204,7 @@ J
 esac
 S
 out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (2 source files)' "$out" 'coverage of the sources, each once, not of the tests'
+sed -i.bak 's/"passedTests": 41/"passedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: no test ran (0 tests)' "$out" 'nothing ran: no pass'; mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 
 # --- one at a time, waiting, a run that was stopped --------------------------------------------------------------------------
