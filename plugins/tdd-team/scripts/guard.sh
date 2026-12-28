@@ -882,6 +882,10 @@ gate_logs() {   # gate_logs PATH : the folder where gate keeps this repository's
   local g; g=$(git_common "$root")/tdd-team/gates
   [[ /$1/ != */../* && $1/ == "$g/"* ]] && [ -d "$1" ] && [[ $(phys "$1")/ == "$(phys "$g")/"* ]]
 }
+side_notes() {   # the folder the app tells a session to look into for notes of the sessions beside it: only its list of files
+  case "$role" in unit-session|conductor) ;; *) return 1 ;; esac
+  [ -n "${HOME:-}" ] && [[ ${1%/} =~ ^"$HOME/Library/Application Support/Claude/side-session-notes"(/local_[0-9a-f-]+)?$ ]]
+}
 search_ls() {
   local i=1 a
   while [ "$i" -lt "${#W[@]}" ]; do
@@ -892,7 +896,7 @@ search_ls() {
           only_reads && slip "ls: without $a; -l -a -h -t -r -S -d -R -1 are fine"
           deny "ls: option not allowed: $a"
         fi ;;
-      *) readable "$a" || gate_logs "$a" || deny "ls stays inside the project: $a" ;;
+      *) readable "$a" || gate_logs "$a" || side_notes "$a" || deny "ls stays inside the project: $a" ;;
     esac
   done
   allow
