@@ -3,6 +3,17 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.16.0] - 2026-12-28
+
+### Added
+
+- **tdd-team:** Split plans that are too large
+- **tdd-team:** A project map for planners
+
+### Fixed
+
+- **tdd-team:** Refuse fewer harmless commands
+
 ## [3.15.2] - 2026-12-28
 
 ### Fixed
