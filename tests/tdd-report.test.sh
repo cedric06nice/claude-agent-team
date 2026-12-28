@@ -203,6 +203,17 @@ expect_same 'resume: whole summary' "# Resume: feat/11-resume
 | 7 | 5 | verifier | failed | 1111111 | $runs/r1/v1.handback |
 | 8 | 5 | implementer | unfinished | - | none |" "$(cat "$tmp/out")"
 
+# stubs are written in RED, so a run that stopped after them has not reached GREEN
+git -C "$proj" switch -q -c feat/13-stubs
+sb() { ev r3 "{\"v\":1,\"t\":$1,\"session\":\"r3\",\"event\":\"$2\",\"role\":\"$3\",\"agent_id\":\"$4\",\"branch\":\"feat/13-stubs\",\"base\":false,\"status\":\"done\",\"head\":\"$c1\"}"; }
+stubbed() { printf 'STATUS: done\nFILES_TOUCHED: [src/a.ts]\nNEXT_INPUT: STUBS:\nsrc/a.ts total → -1\n' >"$runs/r3/$1.handback"; }
+sb 10 start implementer s1; sb 20 start test-writer t1; sb 30 stop implementer s1; stubbed s1
+rep --resume; if grep -qF '| 1 | 2 | implementer | done |' "$tmp/out"; then ok; else ko "resume: stubs belong to RED ($(cat "$tmp/out"))"; fi
+sb 40 stop test-writer t1; sb 50 start test-reviewer v1; sb 60 stop test-reviewer v1; sb 70 start implementer s2; sb 80 stop implementer s2; stubbed s2
+sb 90 start implementer g1; sb 95 stop implementer g1; hb r3 g1
+rep --resume; if grep -qF '| 4 | 2 | implementer |' "$tmp/out" && grep -qF '| 5 | 4 | implementer |' "$tmp/out"; then ok; else ko "resume: a stub sent back is still RED, the code is GREEN ($(cat "$tmp/out"))"; fi
+git -C "$proj" switch -q feat/11-resume; rm -rf "$runs/r3"
+
 rep --resume --out "$tmp/resume.md"; expect_code 'resume --out: exit 0' 0 $?
 if grep -qF '# Resume: feat/11-resume' "$tmp/resume.md"; then ok; else ko 'resume --out: written to the file'; fi
 for role in code-reviewer architecture-guard security-reviewer comment-cleaner refactorer verifier doc-writer committer merge-guard version-manager git-publisher orchestrator; do

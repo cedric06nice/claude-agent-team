@@ -495,8 +495,8 @@ claude-agent-team/
 | # | Stage | Agents (‖ = parallel) |
 |---|---|---|
 | 1 | Plan + branch | requirements-analyst ‖ branch-preparer → architect |
-| 2 | RED | test-writer × 3 (domain ‖ data ‖ presentation) |
-| 2b | Test review | test-reviewer (gaps → test-writer) |
+| 2 | RED | test-writer × 3 (domain ‖ data ‖ presentation) ‖ implementer for the [stubs](plugins/tdd-team/README.md#red-every-new-test-fails-on-its-own-assertion), when the plan has a new type, function or file |
+| 2b | Test review | test-reviewer (gaps → test-writer, stubs → implementer) |
 | 3 | GREEN | implementer × 3 (domain ‖ data ‖ presentation) |
 | 4 | Verify | verifier (tests, lint, [function complexity](plugins/tdd-team/README.md#function-complexity), coverage, then mutation testing on the changed files; survivors → test-writer when `mutation_min` is set) |
 | 5 | Review | code-reviewer ‖ architecture-guard ‖ security-reviewer ‖ comment-cleaner |

@@ -71,6 +71,16 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 
 Off by default. With `"boy_scout": true` in `.claude/paths.json`, a run may also tidy a few older names, dead code and comments, only in files its branch already changed and that tests cover, at most 40 changed lines, without changing behaviour, in one commit of its own that you can revert alone. Everything else it notices stays a found item. What it does, what it never touches and what you will see in your pull request: [Small clean-ups in the repository README](../../README.md#small-clean-ups-the-boy-scout-rule).
 
+## RED: every new test fails on its own assertion
+
+A test proves something only once it has run and failed because the value was wrong. When a type is missing, a Swift or Dart test does not compile, and a TypeScript test cannot load its module: nothing runs, and a test that could never fail stays hidden until the code exists.
+
+So when the plan has a new type, function or file, one implementer writes empty stubs from the architect's contracts while the test-writers write the tests. A stub has the exact signature and returns a plainly wrong value; it never crashes or throws. The first test run then shows each new test failing on its assertion, and test-reviewer approves nothing that did not run. After that the implementers replace the stubs with the real code. A change that only touches existing code needs no stubs.
+
+`scripts/gate` prints `NOT BUILT` under a failed run when the compiler or the module loader stopped it, so a run without tests is not taken for a red one.
+
+The agents hold this rule, not a hook: the script reports that nothing was built, and test-reviewer judges the reason of each failure.
+
 ## Targeted tests
 
 Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touches; the full unit suite runs in the verifier's **Full verify** before you are asked to approve (and again if a merge or rebase changed the branch), and the UI tests once after that (see [Unit tests first](#unit-tests-first)).
