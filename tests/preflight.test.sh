@@ -76,6 +76,8 @@ echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPho
 sed -i.bak 's/"lint": /"mutation": "muter run --files-to-mutate", "lint": /' "$wt/.claude/paths.json"; rm "$wt/.claude/paths.json.bak"
 has 'muter.conf.yml' "$(pf)" 'mutation testing without its configuration'
 printf 'arguments:\n- platform=iOS Simulator,name=iPhone 5\n' >"$wt/muter.conf.yml"
+cp "$wt/.claude/paths.json" "$tmp/nomins.json"; jq '.coverage_mins = {"Pk/Gone": 90}' "$tmp/nomins.json" >"$wt/.claude/paths.json"
+has 'GAP coverage_mins: there is no folder Pk/Gone' "$(pf)" 'a minimum for a folder that is not there'; cp "$tmp/nomins.json" "$wt/.claude/paths.json"
 jq '.mutation_packages = ["Pk/Core"]' "$wt/.claude/paths.json" >"$tmp/p" && cp "$wt/.claude/paths.json" "$tmp/nopk.json" && cp "$tmp/p" "$wt/.claude/paths.json"
 has 'GAP mutation_packages: Pk/Core has no Package.swift' "$(pf)" 'a package that is not there'
 mkdir -p "$wt/Pk/Core"; echo p >"$wt/Pk/Core/Package.swift"; has 'Pk/Core has no muter.conf.yml' "$(pf)" 'one without its configuration'

@@ -122,7 +122,7 @@ cdir="$common/tdd-team/campaigns/$id"
 units="$cdir/units.json"
 if [ "$cmd" = new ]; then
   mkdir -p "${cdir%/*}" && mkdir "$cdir" 2>/dev/null || die "campaign $id already exists, or $cdir cannot be written"
-  echo '[]' >"$units" || die "cannot write $cdir"
+  echo '[]' >"$units" && date -u +%Y-%m-%dT%H:%M:%SZ >"$cdir/created" || die "cannot write $cdir"
 fi
 [ -f "$units" ] || die "no campaign $id"
 # several sessions share the record; every read-then-write holds the lock

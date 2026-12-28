@@ -81,6 +81,8 @@ is failed "$(ev .checks.lint.result)" 'a failure is recorded too'
 : >"$LOG"; echo 0 >"$OUT/linter.rc"; echo 0 >"$OUT/e2e.rc"; out=$(gate full); is 0 $? 'fixed outside the commit'
 is 'linter --strict|e2e run' "$(paste -sd '|' - <"$LOG")" 'only what failed runs again'
 fresh; echo 'Checked 0 files in 2ms.' >"$OUT/linter"; out=$(gate full); is 3 $? 'a check of no files'; has 'LINT: failed (checked no files' "$out" 'is a failure'; is empty "$(ev .checks.lint.result)" 'recorded as empty'; : >"$OUT/linter"
+settings '.coverage_mins = {"src": 40}'; lcov 0 1; out=$(gate full); has 'COVERAGE src: 50.00%, minimum 40 (1 source files)' "$out" 'a folder with a minimum of its own'
+lcov 1 2; : >"$LOG"; echo '// c' >>src/a.ts; gate full >/dev/null; : >"$LOG"; out=$(gate full); has 'COVERAGE src: 100.00%, minimum 40' "$out" 'kept with the run'; is '' "$(grep unit-tests "$LOG")" 'which is not repeated'; git checkout -q src/a.ts; settings .
 fresh; lcov 0 1; out=$(gate full); is 3 $? 'coverage'; has 'COVERAGE: 50.00%, below coverage_min 80' "$out" 'below the limit'
 has 'DIFF_COVERAGE: 50.00%' "$out" 'and on the changed lines'; has 'src/a.ts: not covered: 2' "$out" 'which ones'; is 'RESULT: failed (coverage, diff coverage)' "$(tail -1 <<<"$out")" 'both'
 fresh; printf 'File | %% Funcs | %% Lines | Uncovered\nAll files | 90.00 | 85.50 |\n' >"$OUT/unit-tests"; : >"$OUT/unit-tests.do"; touch -t 202001010000 coverage/lcov.info
@@ -204,6 +206,9 @@ J
 esac
 S
 out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (2 source files)' "$out" 'coverage of the sources, each once, not of the tests'
+fresh; settings_now=$(cat .claude/paths.json); jq 'del(.coverage_min) | .coverage_mins = {"src/": 90, "src/none": 90}' <<<"$settings_now" >.claude/paths.json; git commit -qam mins
+out=$(gate full); has 'COVERAGE src/none: unknown' "$out" 'a folder the report does not have'; has 'blocked: coverage of src/none' "$out" 'is no pass'; has 'COVERAGE src: 50.00%, below its minimum 90 (2 source files)' "$out" 'its own minimum'
+printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mins off'
 sed -i.bak 's/"passedTests": 41/"passedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: no test ran (0 tests)' "$out" 'nothing ran: no pass'; mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 
@@ -232,8 +237,11 @@ done
 # --- gate tests: for the agents at work, apart from the verifier's own result ---------------------------------------------------
 settings .; gate targeted >/dev/null; cp "$G/result.json" "$tmp/r"; fresh
 out=$(gate tests); is 0 $? "tests: $out"; is 'one test/a.test.ts|e2e run' "$(paste -sd '|' - <"$LOG")" 'the tests and their suite, no lint'
-has 'SELECTED: test/a.test.ts' "$out" 'names them'; cmp -s "$tmp/r" "$G/result.json" && ok || ko 'the result of the verify was touched'
-is "$out" "$(gate wait tests)" 'its own wait'
+has 'SELECTED: test/a.test.ts' "$out" 'names them'; : >"$LOG"; out2=$(gate targeted)
+is 'linter --strict|formatter --check' "$(paste -sd '|' - <"$LOG")" 'what passed on these files is not run again'; has 'TESTS: passed on these files already' "$out2" 'and it says so'
+cp "$tmp/r" "$G/result.json"; echo '//' >>src/a.ts; : >"$LOG"; gate targeted >/dev/null; has 'one test/a.test.ts' "$(cat "$LOG")" 'one more line, and it runs'; git checkout -q src/a.ts; cp "$tmp/r" "$G/result.json"; gate tests >/dev/null; cmp -s "$tmp/r" "$G/result.json" && ok || ko 'the result of the verify was touched'
+has 'TESTS: passed on these files already' "$(gate wait tests)" 'its own wait'
+fresh
 echo 1 >"$OUT/one.rc"; echo 'a.test.ts:3 error: expected 2 got 3' >"$OUT/one"; out=$(gate tests); is 3 $? 'a failure'; has 'expected 2 got 3' "$out" 'with its reason'; has 'SUITE e2e' "$out" 'the rest still runs'
 echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
 rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts

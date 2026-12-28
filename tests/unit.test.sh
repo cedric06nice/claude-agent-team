@@ -90,6 +90,19 @@ out=$(u answer c1 u1 q2 --words sure --source "app session 8f2c"); is 0 $? "a se
 for i in 3 4 5; do u answer c1 u1 q$i --words sure --source "$L" >/dev/null; done
 is running "$(st state)" 'running again once every question has an answer'
 
+# --- what the person settled with the plan reaches the unit's session when it starts ------------------------------
+out=$(CWD=$main u decide c1 u2 --question 'Should locked rows keep their badge?' --words 'keep it, but grey' --source "$L"); is 0 $? "decide: $out"
+CWD=$main u decide c1 u2 --question 'Remove both old functions?' --recommended 'yes, both' --words 'Start it' --source "$L" >/dev/null
+d2="$main/.git/tdd-team/campaigns/c1/u2"; [ ! -e "$d2/status.json" ] && ok || ko 'a unit that has not started has no status'
+has 'keep it, but grey' "$(CWD=$main u answered c1 u2 q1)" 'an answer like any other'
+out=$(u decide c1 u1 --question x --words y --source "$L"); is 1 $? "the unit is at work: $out"; has 'its session asks' "$out" 'and what to do instead'
+out=$(u decide c1 u2 --question x --words y); is 2 $? "the source is named: $out"
+git -C "$main" worktree add -q --detach "$main/.claude/worktrees/u2"
+out=$(CWD="$main/.claude/worktrees/u2" u start c1 u2); is 0 $? "u2 starts: $out"
+for l in 'settled by the person (q1): Should locked rows keep their badge?' 'their words: keep it, but grey' 'recommended to them: yes, both' 'their words: Start it'; do has "$l" "$out" 'the unit reads it as it starts'; done
+is running "$(jq -r .state "$d2/status.json")" 'and has nothing to wait for'
+git -C "$main" worktree remove --force "$main/.claude/worktrees/u2"
+
 # --- evidence: written by the gate, checked here ------------------------------------------------------------------
 SESSION=""
 pre() {   # pre ROLE COMMAND [CWD] : the guard's answer
@@ -210,6 +223,8 @@ plain Bash command "$U $A" me >/dev/null; is 0 $? 'and it does'
 jq -cn '{type: "user", timestamp: "2999-01-01T00:00:00Z", message: {content: "Summary: no, zero is the floor"}}' >"$tmp/transcript.jsonl"
 plain Bash command "$U $A" me >/dev/null; is 2 $? 'a summary of the conversation is not the person'
 rm "$tmp/transcript.jsonl"; plain Bash command "$U $A" me >/dev/null; is 2 $? 'no transcript, no answer'
+D="decide c1 u2 --question \"keep it?\" --recommended yes --words \"Start it\" --source \"$L\""
+person 'Start it'; plain Bash command "$U $D" me >/dev/null; is 2 $? "the plan's decisions are not the unit's to record"
 C="\"$T/campaign\""; hd=$(git -C "$wt" rev-parse HEAD)
 plain Bash command "$C ready c1 u1 --head $hd --found 0" me >/dev/null; is 0 $? 'the unit says it is finished'
 plain Bash command "$C set c1 u1 published --pr 4" me >/dev/null; is 0 $? 'and records its pull request'
@@ -243,6 +258,12 @@ lead Bash command "$C lead c1" >/dev/null; is 0 $? 'leading a campaign'
 for x in "$C next c1" "$C status c1" "$C unit c1 u9 --issue 1 --branch feat/x --files a" "$C set c1 u1 stopped" "$C clean c1 u1" "$C close c1" "\"$T/preflight\"" "$U status c1 u1" 'git log --oneline -3' 'git worktree list' 'gh pr view 5 --json state' 'gh pr list --state all' 'gh issue view 12 --json title' "\"$T/settings\" show"; do
   out=$(lead Bash command "$x"); is 0 $? "the conductor may: $x ($out)"
 done
+D="$U decide c1 u9 --question \"Keep the badge?\" --words \"Start it\" --source \"$L\""
+echo 2026-01-01T00:00:00Z >"$main/.git/tdd-team/campaigns/c1/created"
+person 'Start it' human 2025-12-31T00:00:00Z; lead Bash command "$D" >/dev/null; is 2 $? 'words from before the plan settle nothing'
+person 'Start it'; out=$(lead Bash command "$D"); is 0 $? "the conductor records what the person settled with the plan: $out"
+lead Bash command "${D/Start it/Drop it}" >/dev/null; is 2 $? 'only in their words'
+rm "$main/.git/tdd-team/campaigns/c1/created" "$tmp/transcript.jsonl"
 bw="$main/.claude/worktrees/boss"; git -C "$main" worktree add -q --detach "$bw"   # where the app has it
 jq '.worktree_copy = ["deps"]' "$main/.claude/paths.json" >"$bw/.claude/paths.json"
 plain Bash command "$C new c9" boss2 "$bw" >/dev/null; CWD=$bw c new c9 >/dev/null; plain Bash command "\"$T/preflight\"" boss2 "$bw" >/dev/null

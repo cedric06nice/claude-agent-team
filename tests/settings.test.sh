@@ -92,6 +92,11 @@ for v in '"App/Core"' '["/abs"]' '["a/../b"]' '["a/"]' '["-x"]' '["a;b"]' '[3]';
   echo "{\"stack\": \"swift\", \"mutation_mac\": $v}" | shared
   has 'mutation_mac must be' "$(run json)" "mutation_mac: $v"
 done
+for v in '[]' '{"A": "90"}' '{"A": 101}' '{"/A": 90}' '{"A/../B": 90}' '{"*": 90}'; do
+  echo "{\"stack\": \"swift\", \"coverage_mins\": $v}" | shared
+  has 'coverage_mins must' "$(run json)" "coverage_mins: $v"
+done
+echo '{"stack": "swift", "coverage_mins": {"Packages/Core/Sources/": 90, "App": 62.5}}' | shared; is 90 "$(get '.coverage_mins["Packages/Core/Sources/"]')" 'a minimum for each folder'
 echo '{"stack": "swift", "mutation_mac": ["App/Core", "App/Price.swift"]}' | shared
 is 'App/Price.swift' "$(get '.mutation_mac[1]')" 'folders and single files'
 

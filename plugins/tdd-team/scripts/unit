@@ -10,6 +10,7 @@
 #   unit ask C U --kind K --question TEXT --why TEXT --option KEY=LABEL --option KEY=LABEL... [--recommended KEY]
 #   unit answered C U QID                             print the answer; exit 4 while there is none
 #   unit answer C U QID --words TEXT --source WHERE [--choice KEY]   record the person's answer, once
+#   unit decide C U --question TEXT [--recommended TEXT] --words TEXT --source WHERE   settled with the plan, before the unit starts
 #   unit check C U --head SHA                         is that commit finished? sets ready, or blocked with why
 #   unit stopped-here --command X --rule Y --fix Z    for the guard: the unit of this worktree is blocked
 #   unit running-here | ended-here                    for the Stop hook: name the unit still running; it ended without a result
@@ -27,7 +28,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: unit start|status|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | check C U --head SHA" >&2; exit 2; }
+usage() { echo "usage: unit start|status|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | decide C U --question T [--recommended T] --words T --source WHERE | check C U --head SHA" >&2; exit 2; }
 die() { echo "unit: $*" >&2; exit 1; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
 text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
@@ -36,7 +37,7 @@ text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
 cmd=$1; shift
 id="" unit="" qid="" state=""
 case "$cmd" in
-  start|restack|clean|status|set|ask|answered|answer|check)
+  start|restack|clean|status|set|ask|answered|answer|decide|check)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2 ;;
   stopped-here|running-here|ended-here) ;;
   *) usage ;;
@@ -55,7 +56,8 @@ while [ $# -gt 0 ]; do
     ask:--question) question=$2 ;; ask:--why) why=$2 ;; ask:--recommended) recommended=$2 ;;
     ask:--option) [[ $2 =~ ^[a-z0-9][a-z0-9-]{0,30}=. ]] || usage; opts[${#opts[@]}]=$2 ;;
     answer:--words) words=$2 ;; answer:--choice) choice=$2 ;;
-    answer:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
+    decide:--question) question=$2 ;; decide:--recommended) recommended=$2 ;; decide:--words) words=$2 ;;
+    answer:--source|decide:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
     check:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2 ;;
     stopped-here:--command) command=$2 ;; stopped-here:--rule) rule=$2 ;; stopped-here:--fix) fix=$2 ;;
     *) usage ;;
@@ -70,6 +72,7 @@ case "$cmd" in
     [ -z "$(sort <<<"$keys" | uniq -d)" ] || usage
     [ -z "$recommended" ] || grep -qxF -- "$recommended" <<<"$keys" || usage ;;
   answer) [ -n "$words" ] && [ -n "$src" ] || usage ;;
+  decide) [ -n "$question" ] && [ -n "$words" ] && [ -n "$src" ] || usage ;;
   check) [ -n "$head" ] || usage ;;
   stopped-here) [ -n "$command" ] && [ -n "$rule" ] && [ -n "$fix" ] || usage ;;
 esac
@@ -114,6 +117,13 @@ open_questions() {
   for f in "$dir"/questions/q*.json; do [ -f "$f" ] && [ ! -f "$dir/answers/${f##*/}" ] && basename "$f" .json; done
   return 0
 }
+file_question() {   # file_question < JSON : under the next free number, which goes in n
+  local q; q=$(cat); n=1
+  until jq --arg i "q$n" '{schema: 1, id: $i} + .' <<<"$q" | put_new "$dir/questions/q$n.json"; do
+    [ -e "$dir/questions/q$n.json" ] || exit 1   # not taken: it could not be written, and said why
+    n=$((n + 1))
+  done
+}
 status() {   # status STATE STEP REASON [COMMAND RULE FIX]
   local c; c=$(git rev-parse -q --verify "refs/heads/$branch") || c=""
   jq -n --arg s "$1" --arg st "$2" --arg r "$3" --arg c "$c" --arg t "$(now)" --arg cm "${4:-}" --arg ru "${5:-}" --arg fx "${6:-}" \
@@ -147,6 +157,10 @@ case "$cmd" in
     echo "$unit: taken, on $branch${from:+, stacked on ${from:0:7}}"
     jq -r --arg u "$unit" '.[] | select(.unit == $u) | (if .advisory then "advisory \(.advisory), neutral words everywhere" else "issues: " + (.issues | map("#\(.)") | join(", ")) end),
       "files it is planned to change: " + (.files | join(", ")), (if .needs_device then "its tests need simulators" else empty end)' "$units"
+    for f in "$dir"/questions/q*.json; do   # settled with the plan: nothing the unit has to ask again
+      [ -f "$f" ] && [ -f "$dir/answers/${f##*/}" ] || continue
+      jq -r --slurpfile a "$dir/answers/${f##*/}" '"settled by the person (\(.id)): \(.question)" + (if .kind == "plan" and .recommended then "\n  recommended to them: \(.recommended)" else "" end) + "\n  their words: \($a[0].words)" + (if $a[0].choice then " (\($a[0].choice))" else "" end)' "$f"
+    done
     # the guard has copied what git ignores and the tests need, outside the sandbox; this names what is still missing
     lacks=$("$BASH" "$here/worktree-copy" 2>&1 >/dev/null </dev/null) || printf 'NOT READY, its tests may lack this (worktree_copy in paths.json):\n%s\n' "$lacks" ;;
 
@@ -189,16 +203,9 @@ case "$cmd" in
     status "$state" "${step:-$(last_step)}" "$reason"; echo "$unit: $state" ;;
 
   ask)
-    n=1
-    while :; do
-      [ -e "$dir/questions/q$n.json" ] || {
-        printf '%s\n' "${opts[@]}" | jq -R 'capture("^(?<key>[^=]+)=(?<label>.*)$")' | jq -s --arg i "q$n" --arg u "$unit" --arg t "$(now)" \
-          --arg c "$(git rev-parse -q --verify "refs/heads/$branch")" --arg k "$kind" --arg q "$question" --arg w "$why" --arg r "$recommended" \
-          '{schema: 1, id: $i, unit: $u, asked_at: $t, commit: $c, kind: $k, question: $q, why: $w, options: ., recommended: (if $r == "" then null else $r end)}' \
-          | put_new "$dir/questions/q$n.json" && break
-      }
-      n=$((n + 1))
-    done
+    file_question < <(printf '%s\n' "${opts[@]}" | jq -R 'capture("^(?<key>[^=]+)=(?<label>.*)$")' | jq -s --arg u "$unit" --arg t "$(now)" \
+      --arg c "$(git rev-parse -q --verify "refs/heads/$branch")" --arg k "$kind" --arg q "$question" --arg w "$why" --arg r "$recommended" \
+      '{unit: $u, asked_at: $t, commit: $c, kind: $k, question: $q, why: $w, options: ., recommended: (if $r == "" then null else $r end)}')
     status waiting "$(last_step)" "waits for an answer to q$n"
     echo "$unit asks q$n: $question" ;;
 
@@ -208,6 +215,15 @@ case "$cmd" in
     [ -f "$a" ] || { echo "$unit: $qid has no answer yet"; exit 4; }
     [ "$(jq -r .question_sha256 "$a")" = "$(sha "$q")" ] || die "$qid was changed after its answer: ask again"
     jq -r '"choice: \(.choice // "none of the options")\nwords: \(.words)\nThe words win where the two differ."' "$a" ;;
+
+  decide)
+    now=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")
+    [ "$now" = planned ] || die "$unit is $now already: its session asks, and unit answer records the reply"
+    file_question < <(jq -n --arg u "$unit" --arg t "$(now)" --arg q "$question" --arg r "$recommended" \
+      '{unit: $u, asked_at: $t, commit: "", kind: "plan", question: $q, why: "asked with the plan", options: [], recommended: (if $r == "" then null else $r end)}')
+    jq -n --arg q "q$n" --arg h "$(sha "$dir/questions/q$n.json")" --arg t "$(now)" --arg w "$words" --arg s "$src" \
+      '{schema: 1, question: $q, question_sha256: $h, answered_at: $t, choice: null, words: $w, source: $s}' | put_new "$dir/answers/q$n.json" || die "q$n already has an answer"
+    echo "$unit: q$n settled, its session reads it when it starts" ;;
 
   answer)
     q="$dir/questions/$qid.json"

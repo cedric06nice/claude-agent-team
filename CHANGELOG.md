@@ -3,6 +3,17 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.15.0] - 2026-12-28
+
+### Added
+
+- **tdd-team:** A coverage minimum per folder
+- **tdd-team:** Plan answers reach the unit
+
+### Fixed
+
+- **tdd-team:** No second run of passed tests
+
 ## [3.14.1] - 2026-12-28
 
 ### Fixed

@@ -45,7 +45,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `device-run` | agents that run tests, when `devices` is set; verifier, for mutation testing | runs `test`, `coverage`, `test_targeted`, a suite or `mutation` on the branch's simulators, within the computer's limit, one mutation job at a time (and one on `mutation_packages` or `mutation_mac`, which use no simulator) | none | a slot folder in `~/Library/Caches/tdd-team/device-slots` (macOS) or `$XDG_CACHE_HOME/tdd-team/device-slots` |
 | `preflight` | a campaign's conductor | tries what the units will need (trust, git, GitHub, sandbox, names in `CLAUDE.md`, tools, disk, simulators, tests, coverage) and lists every gap with its fix | git remote and GitHub API (`git fetch`, `gh auth status`), and what the project's own commands reach | a probe branch and file, removed again |
 | `campaign` | the conductor; a unit's session (`ready`, `may-push`, `approve`); planner reads (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals, and the clean-up after a merge; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`gh auth status`, `gh pr view`) | `<git common dir>/tdd-team/campaigns/<id>/`; `clean` deletes the merged unit's branch and simulators |
-| `unit` | a unit's session; the conductor (`answer`, `status`) | takes a unit in its worktree, its status, questions and answers, the check that its commit is finished, and the move onto the default branch of a stacked one | git remote (`start`, `restack`) | `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, the unit's own branch |
+| `unit` | a unit's session; the conductor (`decide`, `answer`, `status`) | takes a unit in its worktree, its status, questions and answers, the check that its commit is finished, and the move onto the default branch of a stacked one | git remote (`start`, `restack`) | `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, the unit's own branch |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
 
 ## Settings: shared, local and calculated
@@ -78,6 +78,8 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 - `commands.test_targeted` is the command with a placeholder: `{tests}` alone becomes one word per test (`bun test {tests}`), with text around it the word repeats (`-only-testing:{tests}`), and `{tests:|}` joins the tests with `|` (`swift test --filter '{tests:|}'`; quote it, or the shell reads a pipe). Without it, agents run `commands.test`. Test ids may hold letters, digits and `_ . / -` only; the guard checks each one.
 - An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it. `"final": true` makes it wait for the end.
 - Diff coverage: Full verify runs `scripts/diff-coverage --lcov <coverage_file>` (Flutter and Bun write `coverage/lcov.info`; Bun needs `--coverage-reporter=lcov`, as in the template) or `--xcresult <bundle>` (Swift). The changed lines must reach `coverage_changed_min` (the template sets 80; without it `coverage_min` applies). The overall `coverage_min` gate is unchanged.
+- A folder can have a minimum of its own: `"coverage_mins": { "Packages/Core/Sources": 90 }`. Full verify prints `COVERAGE Packages/Core/Sources: 93.10%, minimum 90 (12 source files)` and fails below it. The figure comes from the run of `commands.test` (or `coverage`) alone, so that run must include the folder's tests and measure coverage; when its report has no file of the folder, the check is blocked rather than passed.
+- What passed on exactly the same files is not run again, whoever started it: when `gate tests` of an agent passed, the verify after it says `TESTS: passed on these files already`. A failure always runs again.
 
 
 ### One gate
@@ -207,7 +209,7 @@ In `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, one JSON file each, alway
 | File | Written by | Holds |
 | --- | --- | --- |
 | `status.json` | the unit; the guard, when it stops an agent for a repeated refusal | `state` (`running`, `waiting` for an answer or another unit's merge, `blocked`, `ready`), `step`, `reason`, `commit`, `updated_at`; after a refusal also `command`, `rule`, `fix` |
-| `questions/q1.json` | the unit | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
+| `questions/q1.json` | the unit; the conductor, for what you settled with the plan | `question`, `why`, `options` (`key`, `label`), `recommended`, `commit`, `asked_at` |
 | `answers/q1.json` | the session you reply in | `words` (exactly yours, they win over `choice`), `choice`, `source` (a link), `question_sha256`; written once, never replaced |
 | `approval.json` | the session you reply in | `commit`, `found`, `words`, `source`, `approved_at`; void once the unit goes back to work |
 | `evidence/<commit>.json` | copied by `campaign ready` | each gate's result, command, time and figure; for mutation testing also the files covered, the mutants of each run and why a run failed |

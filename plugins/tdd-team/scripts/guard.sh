@@ -1114,6 +1114,11 @@ case "${W[0]}" in
         [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
         said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own words, exactly as they wrote them in this session after the question"
         allow ;;
+      conductor:decide)   # what they said to the plan's open decisions, so from the moment there was a plan
+        since=$(cat "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/created" 2>/dev/null)
+        [ -n "$since" ] || deny "there is no plan of ${W[2]:-that campaign} from this version of the plugin: tell the person which decision its session will ask again"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own words, exactly as they wrote them in this session after the plan was recorded"
+        allow ;;
     esac
     deny "$role may not run 'unit ${W[1]:-}': the session of a unit reports for it" ;;
   preflight)
