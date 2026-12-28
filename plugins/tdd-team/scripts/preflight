@@ -76,6 +76,8 @@ fi
 . "$here/root-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "$here/words-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/tests-lib.sh
+. "$here/tests-lib.sh"
 settings_load "$root" || { gap "the settings cannot be used: $cfg_err" "correct that value"; finish; }
 while IFS= read -r l; do [ -z "$l" ] || gap "a setting has no value here: ${l%%: *}" "${l#*: }"; done <<<"$cfg_gaps"
 sandbox_check() { cd "$main" && "$BASH" "$here/tdd-init" --check-sandbox </dev/null; }
@@ -176,6 +178,11 @@ if [ $quick = 0 ] && [ $sims = 1 ]; then
       if [ -z "$b" ]; then gap "the test run left no result bundle under build/, where agents may read coverage" "add -derivedDataPath build/DerivedData to the test command in paths.json"
       elif xcrun xccov view --report --only-targets "$b" >/dev/null 2>&1; then ok "coverage can be read"
       else gap "coverage cannot be read from $b" "add -enableCodeCoverage YES to the test command in paths.json"; fi
+      if [ -n "$b" ]; then
+        t=$(jq -r --arg k "$k" '.commands[$k]' <<<"$cfg_json")
+        [ "$(count /dev/null "$b")" != " (0 tests)" ] || gap "$k succeeds without running a test" "check the test names and the test plan in its command in paths.json"
+        while IFS=$'\t' read -r kind id; do [ "$kind" != missing ] || gap "$k names $id, but no test of it ran" "correct the name in paths.json (a Swift Testing function needs its \"()\")"; done < <(not_run "$t" "$b")
+      fi
     fi
   fi
   for k in lint format_check; do

@@ -209,7 +209,30 @@ out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" '
 fresh; settings_now=$(cat .claude/paths.json); jq 'del(.coverage_min) | .coverage_mins = {"src/": 90, "src/none": 90}' <<<"$settings_now" >.claude/paths.json; git commit -qam mins
 out=$(gate full); has 'COVERAGE src/none: unknown' "$out" 'a folder the report does not have'; has 'blocked: coverage of src/none' "$out" 'is no pass'; has 'COVERAGE src: 50.00%, below its minimum 90 (2 source files)' "$out" 'its own minimum'
 printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mins off'
-sed -i.bak 's/"passedTests": 41/"passedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: no test ran (0 tests)' "$out" 'nothing ran: no pass'; mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
+sed -i.bak 's/"passedTests": 41, "failedTests": 1/"passedTests": 0, "failedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: failed (no test ran' "$out" 'nothing ran: no pass'
+is failed "$(ev .checks.test.result)" 'and no proof'; hasnt 'TESTS: passed' "$(gate full)" 'so it is run again'
+sed -i 's/"failedTests": 0/"skippedTests": 3/' "$OUT/xcrun.do" 2>/dev/null || sed -i '' 's/"failedTests": 0/"skippedTests": 3/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: passed (0 passed: all were skipped)' "$out" 'skipped tests are there, and meant to be skipped'
+mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
+# what the command names has to be in the run: xcodebuild says nothing about a name it does not know
+mkdir -p t; printf '#if os(iOS)\nstruct PhoneTests {}\n#endif\n' >t/P.swift; echo 'struct GoneTests {}' >t/G.swift
+cp "$OUT/xcrun.do" "$tmp/xcrun.keep"; cat >"$OUT/xcrun.do" <<'S'
+case "$*" in *test-results\ tests*) printf '%s' '{"testNodes": [{"nodeType": "Test Plan", "name": "A", "children": [{"nodeType": "Unit test bundle", "name": "ATests", "children": [
+  {"nodeType": "Test Suite", "name": "The cart", "children": [{"nodeType": "Test Case", "name": "adds", "nodeIdentifier": "CartTests/adds()"}, {"nodeType": "Test Case", "name": "x", "nodeIdentifier": "OldTests/testX()"}]}]}]}]}' ;;
+*) . "$OUT/xcrun.real" ;; esac
+S
+cp "$tmp/xcrun.keep" "$OUT/xcrun.real"
+missing() { "$shell" -c 'W=(); . "$1/words-lib.sh"; . "$1/tests-lib.sh"; not_run "$2" build/r.xcresult' - "$T" "$1" | tr '\t\n' ' |'; }
+is '' "$(missing "xcodebuild test {destinations} -only-testing:ATests -only-testing:ATests/CartTests '-only-testing:ATests/CartTests/adds()' -only-testing ATests/OldTests/testX")" 'a target, a class, a function, an old test without its ()'
+is 'missing ATests/CartTests/removes|missing BTests|missing ATests/GoneTests|elsewhere ATests/PhoneTests|' "$(missing 'xcodebuild test -only-testing:ATests/CartTests/removes -only-testing:BTests -only-testing:ATests/GoneTests -only-testing:ATests/PhoneTests')" 'wrong names, and a class for another platform'
+is 'missing ATests/NoTests|' "$(missing '"/x y/device-run" test_targeted ATests/CartTests ATests/NoTests')" 'the ids device-run is given'
+counted() { printf '%b' "$1" >"$tmp/count"; "$shell" -c '. "$1/tests-lib.sh"; count "$2" ""' - "$T" "$tmp/count"; }
+is ' (12 tests)| (0 tests)| (0 tests)| (0 passed: all were skipped)||' "$(for l in "Executed 2 tests, with 0 failures\nExecuted 5 tests, with 0 failures (0 unexpected)\n✔ Test run with 7 tests in 2 suites passed after 0.1 seconds." "warning: No matching test cases were run\nExecuted 0 tests, with 0 failures" "✔ Test run with 0 tests in 0 suites passed" " 0 pass\n 3 skip" "all good"; do printf '%s|' "$(counted "$l")"; done)" 'swift test, and a run that skips all'
+settings_now=$(cat .claude/paths.json)
+jq '.commands.test = "xcodebuild test -scheme A -only-testing:ATests/CartTests -only-testing:ATests/NobodyTests -only-testing:ATests/PhoneTests"' <<<"$settings_now" >.claude/paths.json; git add -A; git commit -qm named
+out=$(gate full); has 'no test of them ran' "$out" 'is a failure'; has '
+  ATests/NobodyTests
+' "$out" 'that names it'; has 'not in this run, their files have a #if: ATests/PhoneTests' "$out" 'and only mentions the other platform'
+printf '%s\n' "$settings_now" >.claude/paths.json; rm -r t; git add -A; git commit -qm 'names off'; mv "$OUT/xcrun.real" "$OUT/xcrun.do"
 # a suite without -derivedDataPath: its bundle is in Xcode's own folder, beside those of other checkouts
 xd="$HOME/Library/Developer/Xcode/DerivedData"; settings_now=$(cat .claude/paths.json); jq '.commands.test_suites = {mac: "xcodebuild test -scheme A -destination platform=macOS"}' <<<"$settings_now" >.claude/paths.json; git commit -qam mac
 cat >"$OUT/xcodebuild.do" <<S

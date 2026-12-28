@@ -112,6 +112,20 @@ out=$(SIM_OUT=1 pf); has 'simulator service' "$out" 'the sandbox keeps the simul
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "devices": ["iPhone 17"], "commands": {"test": "xcodebuild test {destinations}", "lint": "true {files}"}}' >"$wt/.claude/paths.json"
 out=$(pf); grep -qE '^(ok|GAP|NOTE) +test ' <<<"$out" && ok || ko "says what became of the tests: $out"
 hasnt 'of disk is free' "$out" 'enough disk for simulators'; out=$(FREE_GB=13 pf); has 'only 13 GB of disk is free' "$out" 'they need more'
+# tests that succeed without a test, or without one the command names
+cp "$tmp/bin/xcodebuild" "$tmp/xcodebuild.keep"; cp "$tmp/bin/xcrun" "$tmp/xcrun.keep"; cp "$wt/.claude/paths.json" "$tmp/kept.json"
+printf '#!/bin/sh\nmkdir -p build/T.xcresult\n' >"$tmp/bin/xcodebuild"
+cat >"$tmp/bin/xcrun" <<EOS
+#!/bin/sh
+case "\$*" in *"test-results summary"*) echo "{\"totalTestCount\": \$TOTAL, \"passedTests\": \$TOTAL}" ;; *"test-results tests"*) echo '{"testNodes": [{"nodeType": "Unit test bundle", "name": "ATests", "children": [{"nodeType": "Test Case", "nodeIdentifier": "CartTests/adds()"}]}]}' ;; *xccov*) ;;
+*"simctl create"*|*"simctl clone"*) echo B0000000-0000-0000-0000-000000000000 ;; *"simctl list"*) "$tmp/xcrun.keep" "\$@" | sed 's/\[{/[{"name": "made", "udid": "B0000000-0000-0000-0000-000000000000", "isAvailable": true}, {/' ;; *simctl*) ;;
+*) exec "$tmp/xcrun.keep" "\$@" ;; esac
+EOS
+chmod +x "$tmp/xcrun.keep"; jq '.commands.test = "xcodebuild test {destinations} -only-testing:ATests/CartTests -only-testing:ATests/GoneTests"' "$tmp/kept.json" >"$wt/.claude/paths.json"
+git -C "$wt" switch -q -c lead   # a branch, as the app's worktrees have: the simulators are made for it
+out=$(TOTAL=0 pf); has 'GAP test succeeds without running a test' "$out" 'a run of nothing'
+out=$(TOTAL=1 pf); hasnt 'without running a test' "$out" 'one test ran'; has 'GAP test names ATests/GoneTests, but no test of it ran' "$out" 'but not the one that is named'; hasnt 'names ATests/CartTests' "$out" 'the other did'
+cp "$tmp/xcodebuild.keep" "$tmp/bin/xcodebuild"; cp "$tmp/xcrun.keep" "$tmp/bin/xcrun"; cp "$tmp/kept.json" "$wt/.claude/paths.json"; rm -rf "$wt/build"; git -C "$wt" switch -q --detach; git -C "$wt" branch -q -D lead; out=$(pf)
 grep -qE '^(ok|GAP|NOTE) +lint ' <<<"$out" && ok || ko "and of lint: $out"
 echo '{"stack": "swift", "src": ["src/*"], "test": ["test/*"], "commands": {"test": "xcodebuild test"}}' >"$wt/.claude/paths.json"
 out=$(pf); has 'test was not run' "$out" 'no device list: the tests are left out, and it says so'; hasnt 'test ran' "$out" 'and not that they ran'

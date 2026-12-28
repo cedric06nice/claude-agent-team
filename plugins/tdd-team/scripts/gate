@@ -72,6 +72,8 @@ root=$(cd "$root" && pwd -P); cd "$root" || die "cannot enter $root"
 . "$here/run-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "$here/words-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/tests-lib.sh
+. "$here/tests-lib.sh"
 settings_load "$root" || die "$cfg_err"
 common=$(git_common "$root"); [ -n "$common" ] || die "no git directory"
 branch=$(git symbolic-ref -q --short HEAD) || branch="detached"
@@ -257,7 +259,6 @@ timed() {   # timed GATE RESULT SECONDS
   jq -nc --argjson t "$(date +%s)" --arg b "$branch" --arg m "$name" --arg g "$1" --arg r "$2" --argjson s "$3" --arg c "$head" \
     '{t: $t, branch: $b, mode: $m, gate: $g, result: $r, seconds: $s, commit: $c}' >>"$common/tdd-team/gate-log.jsonl"
 }
-plain() { sed -E $'s/\033\\[[0-9;]*[A-Za-z]//g' "$1" | tr -d '\000-\010\013-\037'; }
 run() {   # run LOG GATE : W, its output in LOG; rc and took
   local t=$SECONDS
   : >"$dir/mark"
@@ -286,7 +287,6 @@ own_bundle() {   # a command without -derivedDataPath leaves it in Xcode's own f
   done
   printf '%s' "$last"
 }
-xctests() { xcrun xcresulttool get test-results summary --path "$1" --compact 2>/dev/null; }
 excerpt() {   # excerpt LOG BUNDLE : the shortest part that says what is wrong
   local x=""
   [ -z "$2" ] || x=$(xctests "$2" | jq -r '.testFailures[]? | "\(.targetName // "")/\(.testIdentifierString // .testName // "?"): \(.failureText // "" | gsub("\n"; " ") | .[0:300])"' 2>/dev/null | head -20)
@@ -295,12 +295,6 @@ excerpt() {   # excerpt LOG BUNDLE : the shortest part that says what is wrong
   [ -n "$x" ] || x=$(plain "$1" | grep -vE "recorded an expected failure|^Test [Cc]ase '.*' passed" | grep -E '(^|[^A-Za-z])(error|Error|ERROR|FAIL|FAILED|[Ff]ailed|warning|Expected|Received|Actual|expected|not found)([^A-Za-z]|$)|✗|✘|\(fail\)|^[^ ]+:[0-9]+:[0-9]+' | cut -c1-300 | awk '!seen[$0]++' | head -20)
   [ -n "$x" ] || x=$(plain "$1" | grep -v '^[[:space:]]*$' | tail -12 | cut -c1-300)
   [ -z "$x" ] || sed 's/^/  /' <<<"$x"
-}
-count() {   # count LOG BUNDLE : " (N tests)", when the run says how many
-  local n=""
-  [ -z "$2" ] || n=$(xctests "$2" | jq -r '.passedTests // empty' 2>/dev/null)
-  [ -n "$n" ] || n=$(plain "$1" | grep -oE '[0-9]+ (pass|passed|passing)([^A-Za-z]|$)|[+][0-9]+(: All tests passed)' | tail -1 | grep -oE '[0-9]+' | head -1)
-  [ -z "$n" ] || printf ' (%s tests)' "$n"
 }
 label() { case "$1" in lint) echo LINT ;; format_check) echo FORMAT ;; suite:*) echo "SUITE ${1#suite:}" ;; targeted-final:*) echo "FINAL_TESTS" ;; *) echo TESTS ;; esac; }
 below() { awk -v p="${1%\%}" -v m="$2" 'BEGIN { exit !(p + 0 < m + 0) }'; }
@@ -364,6 +358,7 @@ covered() {   # covered GATE : the COVERAGE line, held against coverage_min
 sum_of() { [ ! -f "$1" ] || cksum <"$1"; }
 usable() {   # usable KEY PROOF : diff coverage still to come needs the very report that run left
   local r
+  [ "$(jq -r '.note // ""' <<<"$2")" != " (0 tests)" ] || return 1   # noted by a version that let it pass
   [ "$1" = "$full_test" ] && [ "$mode" = full ] || return 0
   [ "$(cfg '.coverage_mins // {} | length')" = 0 ] || [ -n "$(jq -r '.parts // ""' <<<"$2")" ] || return 1   # noted by a version that did not look
   ! was diff_coverage "$(diff_command)" >/dev/null || return 0
@@ -377,7 +372,7 @@ diff_command() {   # what the changed lines are depends on where the branch left
 }
 log_name() { printf '%s.log' "$(tr -c 'a-z0-9_-' '-' <<<"$1" | sed 's/-*$//')"; }
 check() {   # check KEY : run one check, say how it went, keep the proof
-  local k=$1 gate=$1 cmd log had b="" res=passed what
+  local k=$1 gate=$1 cmd log had b="" res=passed what names=""
   cmd=$(command_of "$k")
   what=$(label "$k")
   if [ -z "$cmd" ]; then
@@ -402,14 +397,26 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then measure "$log" "$b"; fi
   if [ $rc != 0 ]; then res=failed; elif checked_nothing "$(plain "$log" | tail -n 200)"; then res=empty; fi
   note=$(count "$log" "$b")
+  case "$k" in lint|format_check) ;; *)
+    [ $res != passed ] || [ "$note" != " (0 tests)" ] || res=none
+    [ $res != passed ] || [ -z "$b" ] || names=$(not_run "$cmd" "$b")
+    ! grep -q '^missing' <<<"$names" || res=part
+    # a new test is red anyway, but one that is not even in the run looks the same as one that passed
+    [ $res != passed ] || [ -n "$note" ] || [[ $cmd != *xcodebuild* && $cmd != *device-run* ]] || note=" (the number of tests could not be read)" ;;
+  esac
   case "$res" in
-    passed) if [ "$note" = " (0 tests)" ]; then say "$what: no test ran (0 tests): nothing was checked"; else say "$what: passed$note"; fi ;;
+    passed) say "$what: passed$note" ;;
+    none) say "$what: failed (no test ran, although the command succeeded: check the test names and the test plan in it)"; fail "$k" ;;
+    part) say "$what: failed (these are named in the command, but no test of them ran: a wrong name, a Swift Testing function without \"()\", or a file that is in no test target)"
+      say "$(sed -n $'s/^missing\t/  /p' <<<"$names")"; fail "$k" ;;
     empty) say "$what: failed (checked no files: the project's configuration leaves this folder out)"; fail "$k" ;;
     *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"; [[ $b == "$HOME/Library/"* || -z $b ]] || say "  result bundle: $b"; fail "$k" ;;
   esac
+  ! grep -q '^elsewhere' <<<"$names" || say "  not in this run, their files have a #if: $(sed -n $'s/^elsewhere\t//p' <<<"$names" | paste -sd ' ' -)"
+  case "$res" in none|part) res=failed ;; esac
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
   timed "$gate" $res $took
-  case "$k$note" in targeted*" (0 tests)") ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg p "$parts" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
+  case "$k$res" in targeted*failed) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg p "$parts" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
     '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r, sum: $m, parts: $p} else {} end)')" ;; esac
 }
 complexity() {
