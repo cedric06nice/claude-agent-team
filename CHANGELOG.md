@@ -3,6 +3,13 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.15.2] - 2026-12-28
+
+### Fixed
+
+- **tdd-team:** Count sandboxed Mac test runs
+- **tdd-team:** A run without tests is no pass
+
 ## [3.15.1] - 2026-12-28
 
 ### Fixed

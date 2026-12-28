@@ -442,6 +442,7 @@ claude-agent-team/
 │   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, says other than the gate, or names code that is not there
 │   ├── scripts/wait-for-agents.sh       hook: the session waits for the agents it starts (the same file in reviewer-team)
 │   ├── scripts/refs-lib.sh              looks up the files, lines and symbols a report names
+│   ├── scripts/tests-lib.sh             reads how many tests a run really ran, and which named ones did not
 │   ├── scripts/status-lib.sh            how a report's status is read (shared by two hooks)
 │   ├── scripts/preflight                everything a campaign's units will need, tried before they start: one list of gaps
 │   ├── scripts/worktree-copy            brings the ignored folders a project lists (worktree_copy) into a new worktree

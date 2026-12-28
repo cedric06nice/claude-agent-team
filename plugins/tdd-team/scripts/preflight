@@ -76,6 +76,8 @@ fi
 . "$here/root-lib.sh"
 # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
 . "$here/words-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/tests-lib.sh
+. "$here/tests-lib.sh"
 settings_load "$root" || { gap "the settings cannot be used: $cfg_err" "correct that value"; finish; }
 while IFS= read -r l; do [ -z "$l" ] || gap "a setting has no value here: ${l%%: *}" "${l#*: }"; done <<<"$cfg_gaps"
 sandbox_check() { cd "$main" && "$BASH" "$here/tdd-init" --check-sandbox </dev/null; }
@@ -161,7 +163,7 @@ done
 if [ $quick = 0 ] && [ $sims = 1 ]; then
   k="test"; [ -z "$(jq -r '.commands.coverage // empty' <<<"$cfg_json")" ] || k=coverage
   if runs "$k"; then
-    ran=1
+    ran=1 began=$(mktemp)
     if [ $swift = 1 ] && [ "$specs" -gt 0 ]; then o=$("$BASH" "$here/device-run" "$k" 2>&1); rc=$?
     elif [ $swift = 1 ]; then rc=0 ran=0; note "$k was not run: xcodebuild leaves the sandbox only as a command of its own"
     elif [ $open = 1 ]; then rc=0 ran=0; note "$k was not run: its command has a place to fill"
@@ -172,10 +174,15 @@ if [ $quick = 0 ] && [ $sims = 1 ]; then
       if [ -r "$cov" ]; then ok "coverage can be read"; else gap "$k left no $cov" "correct \"coverage_file\" or the command in paths.json"; fi
     fi
     if [ $swift = 1 ] && [ "$specs" -gt 0 ] && [ $rc = 0 ]; then
-      b=$(find build -type d -name '*.xcresult' -prune 2>/dev/null | tail -n 1)
+      b=$(find build -type d -name '*.xcresult' -prune -newer "$began" 2>/dev/null | sort | tail -n 1); rm -f "$began"   # not one of an earlier run
       if [ -z "$b" ]; then gap "the test run left no result bundle under build/, where agents may read coverage" "add -derivedDataPath build/DerivedData to the test command in paths.json"
       elif xcrun xccov view --report --only-targets "$b" >/dev/null 2>&1; then ok "coverage can be read"
       else gap "coverage cannot be read from $b" "add -enableCodeCoverage YES to the test command in paths.json"; fi
+      if [ -n "$b" ]; then
+        t=$(jq -r --arg k "$k" '.commands[$k]' <<<"$cfg_json")
+        [ "$(count /dev/null "$b")" != " (0 tests)" ] || gap "$k succeeds without running a test" "check the test names and the test plan in its command in paths.json"
+        while IFS=$'\t' read -r kind id; do [ "$kind" != missing ] || gap "$k names $id, but no test of it ran" "correct the name in paths.json (a Swift Testing function needs its \"()\")"; done < <(not_run "$t" "$b")
+      fi
     fi
   fi
   for k in lint format_check; do

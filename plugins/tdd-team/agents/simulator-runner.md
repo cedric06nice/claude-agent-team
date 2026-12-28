@@ -21,6 +21,7 @@ What to run, in words or as a command, e.g. "`DuoPoseUITests/testLessonsInEveryP
    - `xcrun xcresulttool get test-results summary --path build/<name>.xcresult --compact`
    - `xcrun xcresulttool get test-results tests --path build/<name>.xcresult --compact` for the test ids,
    - `xcrun xcresulttool get test-results test-details --test-id '<id>' --path build/<name>.xcresult` for each failure (at most 10; say how many more).
+   `totalTestCount` 0, or a test you were asked for that is not in the list → it did not run, although xcodebuild says it succeeded: STATUS `failed`, name it, and never count it as passed. A single Swift Testing function needs its `()`: `-only-testing:Target/Class/name()`.
    No bundle → the build failed before testing: report the first compiler or linker errors from xcodebuild's output.
 5. **Screenshots.** For UI tests, or when asked for them: `xcrun xcresulttool export attachments --path build/<name>.xcresult --output-path build/<name>-attachments [--only-failures]` (only failures unless asked for all), read its `manifest.json`, open the images that belong to the failures with Read and say in one line each what they show. Never more than 10 images.
 
