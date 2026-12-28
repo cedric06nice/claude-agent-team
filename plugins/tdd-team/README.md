@@ -79,6 +79,7 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 - An extra suite can be selected by paths: `"test_suites": { "shell": { "command": "zsh -f tools/run.zsh", "paths": ["tools/*"] } }`. The plain string form still works: test-select never picks it, the agents run it when it covers what they change, and Full verify always runs it. `"final": true` makes it wait for the end.
 - Diff coverage: Full verify runs `scripts/diff-coverage --lcov <coverage_file>` (Flutter and Bun write `coverage/lcov.info`; Bun needs `--coverage-reporter=lcov`, as in the template) or `--xcresult <bundle>` (Swift). The changed lines must reach `coverage_changed_min` (the template sets 80; without it `coverage_min` applies). The overall `coverage_min` gate is unchanged.
 - A folder can have a minimum of its own: `"coverage_mins": { "Packages/Core/Sources": 90 }`. Full verify prints `COVERAGE Packages/Core/Sources: 93.10%, minimum 90 (12 source files)` and fails below it. The figure comes from the run of `commands.test` (or `coverage`) alone, so that run must include the folder's tests and measure coverage; when its report has no file of the folder, the check is blocked rather than passed.
+- What passed on exactly the same files is not run again, whoever started it: when `gate tests` of an agent passed, the verify after it says `TESTS: passed on these files already`. A failure always runs again.
 
 
 ### One gate

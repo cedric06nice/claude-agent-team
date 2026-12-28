@@ -384,7 +384,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   esac
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
   timed "$gate" $res $took
-  case "$k" in targeted*) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg p "$parts" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
+  case "$k$note" in targeted*" (0 tests)") ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg p "$parts" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
     '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r, sum: $m, parts: $p} else {} end)')" ;; esac
 }
 complexity() {

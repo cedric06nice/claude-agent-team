@@ -237,8 +237,11 @@ done
 # --- gate tests: for the agents at work, apart from the verifier's own result ---------------------------------------------------
 settings .; gate targeted >/dev/null; cp "$G/result.json" "$tmp/r"; fresh
 out=$(gate tests); is 0 $? "tests: $out"; is 'one test/a.test.ts|e2e run' "$(paste -sd '|' - <"$LOG")" 'the tests and their suite, no lint'
-has 'SELECTED: test/a.test.ts' "$out" 'names them'; cmp -s "$tmp/r" "$G/result.json" && ok || ko 'the result of the verify was touched'
-is "$out" "$(gate wait tests)" 'its own wait'
+has 'SELECTED: test/a.test.ts' "$out" 'names them'; : >"$LOG"; out2=$(gate targeted)
+is 'linter --strict|formatter --check' "$(paste -sd '|' - <"$LOG")" 'what passed on these files is not run again'; has 'TESTS: passed on these files already' "$out2" 'and it says so'
+cp "$tmp/r" "$G/result.json"; echo '//' >>src/a.ts; : >"$LOG"; gate targeted >/dev/null; has 'one test/a.test.ts' "$(cat "$LOG")" 'one more line, and it runs'; git checkout -q src/a.ts; cp "$tmp/r" "$G/result.json"; gate tests >/dev/null; cmp -s "$tmp/r" "$G/result.json" && ok || ko 'the result of the verify was touched'
+has 'TESTS: passed on these files already' "$(gate wait tests)" 'its own wait'
+fresh
 echo 1 >"$OUT/one.rc"; echo 'a.test.ts:3 error: expected 2 got 3' >"$OUT/one"; out=$(gate tests); is 3 $? 'a failure'; has 'expected 2 got 3' "$out" 'with its reason'; has 'SUITE e2e' "$out" 'the rest still runs'
 echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
 rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts
