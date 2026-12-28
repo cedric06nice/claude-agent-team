@@ -279,8 +279,9 @@ bundle() {   # bundle LOG : the Xcode result bundle the run just made
 own_bundle() {   # a command without -derivedDataPath leaves it in Xcode's own folder, among those of every other checkout
   local b of last=""
   for b in "${HOME:-/nonexistent}"/Library/Developer/Xcode/DerivedData/*/Logs/Test/*.xcresult; do
-    [ "$b" -nt "$dir/mark" ] || continue
+    [ -n "$(find "$b" -prune -newer "$dir/mark" 2>/dev/null)" ] || continue   # bash 3.2 compares whole seconds only
     of=$(sed -n '/<key>WorkspacePath</{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "${b%/Logs/Test/*}/info.plist" 2>/dev/null)
+    of=$(cd "${of%/*}" 2>/dev/null && pwd -P)/   # Xcode writes /tmp for /private/tmp
     case "$of" in "$root/.claude/worktrees/"*) ;; "$root/"*) last=$b ;; esac
   done
   printf '%s' "$last"
