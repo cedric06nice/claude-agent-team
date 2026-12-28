@@ -294,38 +294,53 @@ sources() {   # sources < COVERED TAB LINES TAB PATH : those of source files tha
     [ $hit = 0 ] || printf '%s\n' "$l"
   done
 }
-coverage="" report=""   # the figure, and the report or bundle it comes from
+coverage="" report="" parts=""   # the figure, the report or bundle it comes from, and that of each folder in coverage_mins
 measure() {   # measure LOG BUNDLE : the coverage of the run that just ended
-  local f each=""
+  local f each="" rows=""   # rows: COVERED TAB LINES TAB PATH, each source file once
   f=$(cfg '.coverage_file // empty')
   if [ -n "$f" ]; then
     if [ -f "$f" ] && [ ! "$f" -ot "$dir/mark" ]; then
       report=$f
       coverage=$(awk -F: '/^LF:/ { f += $2 } /^LH:/ { h += $2 } /^DA:/ { d++; split($2, a, ","); if (a[2] > 0) c++ }
         END { if (f == 0) { f = d; h = c } if (f > 0) printf "%.2f%%", h * 100 / f }' "$f")
+      rows=$(awk -F: -v r="$root/" '/^SF:/ { p = substr($0, 4); if (index(p, r) == 1) p = substr(p, length(r) + 1); sub(/^[.]\//, "", p); d = c = 0 } /^DA:/ { d++; split($2, a, ","); if (a[2] > 0) c++ }
+        /^end_of_record/ && d { print c "\t" d "\t" p }' "$f" | sources)
     fi
   elif [ -n "$2" ]; then
     report=$2
-    each=$(xcrun xccov view --report --json "$2" 2>/dev/null | jq -r --arg r "$root/" '[.targets[]?.files[]? | select((.executableLines // 0) > 0 and (.path | startswith($r)))]
-      | group_by(.path)[] | max_by(.coveredLines) | "\(.coveredLines)\t\(.executableLines)\t\(.path | ltrimstr($r))"' 2>/dev/null | sources \
-      | awk -F'\t' '{ c += $1; e += $2 } END { if (e > 0) printf "%.2f%%\t%d source files", c * 100 / e, NR }')
+    rows=$(xcrun xccov view --report --json "$2" 2>/dev/null | jq -r --arg r "$root/" '[.targets[]?.files[]? | select((.executableLines // 0) > 0 and (.path | startswith($r)))]
+      | group_by(.path)[] | max_by(.coveredLines) | "\(.coveredLines)\t\(.executableLines)\t\(.path | ltrimstr($r))"' 2>/dev/null | sources)
+    each=$(sum_rows <<<"$rows")
     coverage=${each%%$'\t'*} each=${each#*$'\t'}
   fi
   if [ -z "$coverage" ]; then   # the table a runner prints: its "% Lines" column, on the row for all files
     coverage=$(plain "$1" | awk -F'|' '/% Lines/ { for (i = 1; i <= NF; i++) if ($i ~ /% Lines/) n = i } /^ *All files/ && n { gsub(/ /, "", $n); print $n "%"; exit }')
   fi
   targets=$each
+  parts=$(while IFS= read -r f; do   # a folder's own minimum is held against this run alone: a suite's report has other tests in it
+    printf '%s\t%s\n' "$f" "$(while IFS= read -r each; do [[ ${each##*$'\t'} != "$f"/* ]] || printf '%s\n' "$each"; done <<<"$rows" | sum_rows)"
+  done < <(cfg '.coverage_mins // {} | keys[] | rtrimstr("/")'))
 }
+sum_rows() { awk -F'\t' 'NF > 2 { c += $1; e += $2; n++ } END { if (e > 0) printf "%.2f%%\t%d source files", c * 100 / e, n }'; }
 covered() {   # covered GATE : the COVERAGE line, held against coverage_min
   local min; min=$(cfg '.coverage_min // empty')
   if [ -z "$coverage" ]; then say "COVERAGE: unknown (no report this gate can read: set coverage_file in paths.json${min:+; hold the figure in $dir/$full_test.log against coverage_min $min})"
   elif [ -n "$min" ] && below "$coverage" "$min"; then say "COVERAGE: $coverage, below coverage_min $min${targets:+ ($targets)}"; fail "coverage"
   else say "COVERAGE: $coverage${targets:+ ($targets)}"; fi
+  local f got n
+  while IFS=$'\t' read -r f got n; do
+    [ -n "$f" ] || continue
+    min=$(cfg --arg f "$f" '.coverage_mins | with_entries(.key |= rtrimstr("/"))[$f]')
+    if [ -z "$got" ]; then say "COVERAGE $f: unknown (this run's report has no file of it)"; block "coverage of $f"
+    elif below "$got" "$min"; then say "COVERAGE $f: $got, below its minimum $min ($n)"; fail "coverage of $f"
+    else say "COVERAGE $f: $got, minimum $min ($n)"; fi
+  done <<<"$parts"
 }
 sum_of() { [ ! -f "$1" ] || cksum <"$1"; }
 usable() {   # usable KEY PROOF : diff coverage still to come needs the very report that run left
   local r
   [ "$1" = "$full_test" ] && [ "$mode" = full ] || return 0
+  [ "$(cfg '.coverage_mins // {} | length')" = 0 ] || [ -n "$(jq -r '.parts // ""' <<<"$2")" ] || return 1   # noted by a version that did not look
   ! was diff_coverage "$(diff_command)" >/dev/null || return 0
   r=$(jq -r '.report // ""' <<<"$2")
   [ -z "$r" ] || { [ -e "$r" ] && [ "$(sum_of "$r")" = "$(jq -r '.sum // ""' <<<"$2")" ]; }
@@ -348,7 +363,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   log="$dir/$(log_name "$k")"
   if had=$(was "$gate" "$cmd") && usable "$k" "$had"; then
     say "$what: passed on these files already$(jq -r '.note // ""' <<<"$had")"
-    if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then coverage=$(jq -r '.figure // ""' <<<"$had") targets=$(jq -r '.targets // ""' <<<"$had") report=$(jq -r '.report // ""' <<<"$had"); covered; fi
+    if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then coverage=$(jq -r '.figure // ""' <<<"$had") targets=$(jq -r '.targets // ""' <<<"$had") report=$(jq -r '.report // ""' <<<"$had") parts=$(jq -r '.parts // ""' <<<"$had"); covered; fi
     return 0
   fi
   echo "$k" >"$dir/at"
@@ -369,8 +384,8 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   esac
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
   timed "$gate" $res $took
-  case "$k" in targeted*) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
-    '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r, sum: $m} else {} end)')" ;; esac
+  case "$k" in targeted*) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg p "$parts" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
+    '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r, sum: $m, parts: $p} else {} end)')" ;; esac
 }
 complexity() {
   local out t=$SECONDS c

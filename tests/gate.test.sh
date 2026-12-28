@@ -81,6 +81,8 @@ is failed "$(ev .checks.lint.result)" 'a failure is recorded too'
 : >"$LOG"; echo 0 >"$OUT/linter.rc"; echo 0 >"$OUT/e2e.rc"; out=$(gate full); is 0 $? 'fixed outside the commit'
 is 'linter --strict|e2e run' "$(paste -sd '|' - <"$LOG")" 'only what failed runs again'
 fresh; echo 'Checked 0 files in 2ms.' >"$OUT/linter"; out=$(gate full); is 3 $? 'a check of no files'; has 'LINT: failed (checked no files' "$out" 'is a failure'; is empty "$(ev .checks.lint.result)" 'recorded as empty'; : >"$OUT/linter"
+settings '.coverage_mins = {"src": 40}'; lcov 0 1; out=$(gate full); has 'COVERAGE src: 50.00%, minimum 40 (1 source files)' "$out" 'a folder with a minimum of its own'
+lcov 1 2; : >"$LOG"; echo '// c' >>src/a.ts; gate full >/dev/null; : >"$LOG"; out=$(gate full); has 'COVERAGE src: 100.00%, minimum 40' "$out" 'kept with the run'; is '' "$(grep unit-tests "$LOG")" 'which is not repeated'; git checkout -q src/a.ts; settings .
 fresh; lcov 0 1; out=$(gate full); is 3 $? 'coverage'; has 'COVERAGE: 50.00%, below coverage_min 80' "$out" 'below the limit'
 has 'DIFF_COVERAGE: 50.00%' "$out" 'and on the changed lines'; has 'src/a.ts: not covered: 2' "$out" 'which ones'; is 'RESULT: failed (coverage, diff coverage)' "$(tail -1 <<<"$out")" 'both'
 fresh; printf 'File | %% Funcs | %% Lines | Uncovered\nAll files | 90.00 | 85.50 |\n' >"$OUT/unit-tests"; : >"$OUT/unit-tests.do"; touch -t 202001010000 coverage/lcov.info
@@ -204,6 +206,9 @@ J
 esac
 S
 out=$(gate full); is 3 $? "Xcode: $out"; has 'TESTS: passed (41 tests)' "$out" 'the count'; has 'COVERAGE: 50.00%, below coverage_min 80 (2 source files)' "$out" 'coverage of the sources, each once, not of the tests'
+fresh; settings_now=$(cat .claude/paths.json); jq 'del(.coverage_min) | .coverage_mins = {"src/": 90, "src/none": 90}' <<<"$settings_now" >.claude/paths.json; git commit -qam mins
+out=$(gate full); has 'COVERAGE src/none: unknown' "$out" 'a folder the report does not have'; has 'blocked: coverage of src/none' "$out" 'is no pass'; has 'COVERAGE src: 50.00%, below its minimum 90 (2 source files)' "$out" 'its own minimum'
+printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mins off'
 sed -i.bak 's/"passedTests": 41/"passedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: no test ran (0 tests)' "$out" 'nothing ran: no pass'; mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 

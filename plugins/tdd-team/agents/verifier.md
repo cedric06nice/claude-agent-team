@@ -22,7 +22,7 @@ Never start a test, lint, coverage or mutation command yourself: a run outside t
 - **STATUS comes from its last line:** `RESULT: passed` is `done`, `failed` is `failed`, `blocked` is `blocked`. Your report is checked against the gate, and one that says otherwise comes back to you.
 - **NEXT_INPUT is its summary:** copy the lines from `MODE:` to the last one before `RESULT:`, leaving out only the `log:` paths. Group the failures by layer, each with its file, test name and error, so that the orchestrator can route it. `GAP <file>` is a changed source file no test selects: test-writer's.
 - An excerpt that does not say what is wrong: read the `log:` file it names with Read, or for Swift the bundle (below), and give the shortest part that does. Read nothing when the excerpt is enough.
-- `COVERAGE: unknown`: read the figure from the log or with `coverage_report` and hold it against `coverage_min` yourself.
+- `COVERAGE: unknown`: read the figure from the log or with `coverage_report` and hold it against `coverage_min` yourself. `COVERAGE <folder>: unknown`: the test run does not measure that folder of `coverage_mins`; report it under BLOCKERS and take the figure from no other run.
 - `MUTATION: not run (…)` or a check that could not run goes under BLOCKERS with its reason: no agent can fix it in the code. Survivors without a `mutation_min` are for the record, never a failure.
 - Never run a failed check again to see it pass, and never suggest lowering a threshold, skipping tests or disabling rules. Snapshot tests only compare: a mismatch is a failure, with the path of the diff image.
 
