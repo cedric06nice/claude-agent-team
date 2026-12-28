@@ -53,6 +53,11 @@ On a yes: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" approve <id> <unit> --head <
 2. `tdd-team:git-publisher`, CAMPAIGN mode: branch, sha, base branch, PR title and body, and the links of the filed issues. With a pull request already open: CAMPAIGN UPDATE mode and its number.
 3. `tdd-team:review-replier`, after an addressed review: the PR number, and each item with its fixing commit or answer.
 Then `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> published --pr <n>`, and give the PR's link.
+When they ask for a change instead of saying yes, record it, reopen the unit, then tell its session, in this order:
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "What should change before the push?" --words "<their exact words>" --source "<link or this session>"`. It prints the number, `q<N>`.
+2. `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> running`.
+3. Message the unit's session: `Changes asked on <id>/<unit>: q<N>.`
+Never publish before the unit is ready again and the person said yes to its new commit.
 The yes holds for that commit only: the guard lets these agents touch nothing but that unit's branch and pull request. If the branch moved, ask again. If one of them is refused, by the guard or by the app, report what was refused and why, and stop: no other session or command tries it instead.
 A unit that fixes a security advisory is never pushed: show the person how to publish it from the advisory page, in neutral words everywhere public.
 

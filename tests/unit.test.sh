@@ -132,6 +132,15 @@ prove test_suites:e2e passed; echo 2 >"$wt/src/b.ts"; out=$(ready); is 1 $? 'unc
 out=$(ready); is 0 $? "everything passed on this commit: $out"
 is ready "$(st state)" 'ready'; is "$head" "$(st commit)" 'for this commit'
 is approval "$(jq -r '.[0].state' "$main/.git/tdd-team/campaigns/c1/units.json")" 'and waits for approval'
+# the person asks for a change instead of saying yes: their words are kept, and the unit works again
+cp "$main/.git/tdd-team/campaigns/c1/units.json" "$tmp/units.waiting"; cp "$d/status.json" "$tmp/status.waiting"
+out=$(CWD=$main u decide c1 u1 --question 'What should change before the push?' --words 'fix items 2 and 3 first' --source "$L"); is 0 $? "a change asked for: $out"
+has 'campaign set c1 u1 running' "$out" 'and what comes next'; cq=$(printf '%s' "$out" | sed -n 's/^u1: \(q[0-9]*\) recorded.*/\1/p')
+is change "$(jq -r .kind "$d/questions/$cq.json")" 'not mistaken for a plan answer'
+has 'fix items 2 and 3 first' "$(u answered c1 u1 "$cq")" 'the unit reads their words'
+out=$(CWD=$main c set c1 u1 running); is 0 $? "at work again: $out"
+out=$(CWD=$main u decide c1 u1 --question x --words y --source "$L"); is 1 $? "only while it waits: $out"
+cp "$tmp/units.waiting" "$main/.git/tdd-team/campaigns/c1/units.json"; cp "$tmp/status.waiting" "$d/status.json"; rm -f "$d/questions/$cq.json" "$d/answers/$cq.json"
 [ -f "$d/evidence/$head.json" ] && ok || ko 'the evidence is kept with the unit'
 # a function over the limit is measured by the check itself: no run has to be recorded for it
 jq '.src = ["src/*"]' "$wt/.claude/paths.json" >"$tmp/p"; cp "$tmp/p" "$wt/.claude/paths.json"
