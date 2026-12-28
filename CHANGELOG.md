@@ -12,6 +12,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-team:** Truer, shorter links on the project map
 - **tdd-team:** Refuse fewer harmless commands
 
 ## [3.15.2] - 2026-12-28
