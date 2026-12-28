@@ -72,6 +72,13 @@ deny implementer Write "$tmp/other/src/x.swift" "$tmp/other"   # another reposit
 git -C "$main" worktree add -q -b feat/2-y "$tmp/beside"
 allow implementer Write "$tmp/beside/src/x.swift" "$tmp/beside"
 deny implementer Write "$wt/src/x.swift" "$tmp/beside"         # one unit cannot write in another's
+# the gate's logs are in the main checkout's git folder. One can be too large to read whole, so searching it is fine
+gates="$main/.git/tdd-team/gates"; mkdir -p "$gates/feat-1-x/tests"; echo error: >"$gates/feat-1-x/tests/suite-core.log"
+ln -s /etc/passwd "$gates/feat-1-x/link.log"; ln -s /etc "$gates/out"
+allow test-writer Bash "grep -nE '✘|error:' $gates/feat-1-x/tests/suite-core.log"
+allow test-reviewer Bash "grep -rn -e error $gates/feat-1-x/tests"
+for f in feat-1-x/link.log out/passwd ../../config feat-1-x/../../../HEAD; do deny test-writer Bash "grep -n x $gates/$f"; done
+deny test-writer Bash "grep -n x $main/.git/config"
 # a session started above the repository
 PD="$tmp" allow campaign-planner Bash 'git log --oneline' "$main"
 PD="$tmp" deny campaign-planner Bash 'git log --oneline' "$tmp"

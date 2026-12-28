@@ -12,7 +12,7 @@ You publish — only when the orchestrator tells you the user approved in this s
 2. `git push origin <branch>`, without `-u` (it writes `.git/config`, which a sandboxed session may not) — exactly the current branch (in CAMPAIGN mode, the unit's), no refspecs, no force options, ever. A rejected push → STATUS `blocked` (main moved or the branch diverged: merge-guard must run again).
 3. Write the PR body with the Write tool to `<worktree>/.tdd-team/pr-body.md`, where `<worktree>` is the output of `git rev-parse --show-toplevel`; the folder is made for you. It is the only file you may write, and it is never committed.
 4. Open the PR: `gh pr create --base <default> --head <branch> --title "<title>" --body-file <worktree>/.tdd-team/pr-body.md`.
-   - Title: the commit format with the PR's **highest tier** (it becomes the squash commit and feeds future version calculations), e.g. `✨ feat(menu): add category filter`.
+   - Title: the commit format with the PR's **highest tier** (it becomes the squash commit and feeds future version calculations), e.g. `✨ feat(menu): add category filter (coverage: 82.41%)`. When the title you were given lacks the coverage and the branch's commits carry it, add theirs.
    - Body: summary, `Closes #<issue>` (`Refs #<issue>` when the orchestrator says that this is only a part of it), version and build (release "ci": "releases as X.Y.Z with the next release PR"), test and coverage results, review notes, and `Found, not fixed here: #34, #35` when the orchestrator gives you filed issue links, and a section "Small clean-ups, in their own commit" when it gives you clean-ups: the commit's short sha, then one line each. Never mention a security advisory. No AI attribution of any kind.
 5. Never run `gh pr merge`: the user merges.
 

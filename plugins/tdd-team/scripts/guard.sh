@@ -878,12 +878,12 @@ search_grep() {
     esac
     # the pattern, unless -e gave it, then the paths
     if [ "$pat" = 0 ]; then pat=1; continue; fi
-    readable "$a" || deny "grep stays inside the project: $a"
+    readable "$a" || gate_file "$a" || deny "grep stays inside the project: $a"
   done
   while [ "$i" -lt "$n" ]; do
     a=${W[$i]}; i=$((i + 1))
     if [ "$pat" = 0 ]; then pat=1; continue; fi
-    readable "$a" || deny "grep stays inside the project: $a"
+    readable "$a" || gate_file "$a" || deny "grep stays inside the project: $a"
   done
   [ "$pat" = 1 ] || deny "grep needs a pattern"
   allow
@@ -915,6 +915,7 @@ gate_logs() {   # gate_logs PATH : the folder where gate keeps this repository's
   local g; g=$(git_common "$root")/tdd-team/gates
   [[ /$1/ != */../* && $1/ == "$g/"* ]] && [ -d "$1" ] && [[ $(phys "$1")/ == "$(phys "$g")/"* ]]
 }
+gate_file() { gate_logs "$1" || { [ -f "$1" ] && [ ! -L "$1" ] && gate_logs "${1%/*}"; }; }   # a log there, or a folder of them
 side_notes() {   # the folder the app tells a session to look into for notes of the sessions beside it: only its list of files
   case "$role" in unit-session|conductor) ;; *) return 1 ;; esac
   [ -n "${HOME:-}" ] && [[ ${1%/} =~ ^"$HOME/Library/Application Support/Claude/side-session-notes"(/local_[0-9a-f-]+)?$ ]]
