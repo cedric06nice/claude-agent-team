@@ -3,6 +3,20 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.17.0] - 2026-12-28
+
+### Added
+
+- **tdd-team:** Fix small older problems at once
+- **tdd-team:** New tests fail on assertions
+
+### Fixed
+
+- **tdd-team:** Offer known small issues in plans
+- **tdd-team:** Stubs return objects, not nil
+- **tdd-team:** Name swift test ids with a dot
+- **tdd-team:** List the open campaigns
+
 ## [3.16.1] - 2026-12-28
 
 ### Fixed

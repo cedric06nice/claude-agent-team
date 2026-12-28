@@ -59,8 +59,10 @@ out=$(run check); is 0 $? "check: $out"; has 'gh: logged in' "$out" 'check names
 out=$(GH_OUT=1 run check); is 1 $? "gh logged out: $out"
 
 # --- the plan: what waits, what stacks ---------------------------------------------------------------------------
-out=$(run new c1); is 0 $? "new: $out"; run new c1 >/dev/null; is 1 $? 'new twice'
+is 'no campaign on record' "$(run list)" 'nothing to list'
+out=$(run new c1); is 0 $? "new: $out"; is 'c1: no unit yet' "$(run list)" 'a campaign without units'; run list c1 >/dev/null; is 2 $? 'list takes no id'; run new c1 >/dev/null; is 1 $? 'new twice'
 out=$(run unit c1 u1 --issue 12 --branch feat/12-cart --files src/cart/,test/cart/); is 0 $? "unit: $out"
+is 'c1/u1: planned, #12, feat/12-cart, files src/cart/, test/cart/' "$(run list)" 'its units with their files'
 out=$(run unit c1 u2 --issue 13 --branch fix/13-total --files src/total.ts --needs-device); is 0 $? "independent unit: $out"
 out=$(run unit c1 bad --issue 14 --branch feat/14-x --files src/cart/list.ts); is 1 $? "same files, no order: $out"; has 'u1' "$out" 'names the unit it collides with'
 out=$(run unit c1 bad --issue 14 --branch feat/14-x --files src/cart/list.ts --stack u1); is 1 $? "same files never stack: $out"; has 'wait' "$out" 'says to wait'

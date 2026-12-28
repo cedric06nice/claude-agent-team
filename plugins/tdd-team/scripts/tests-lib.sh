@@ -25,6 +25,10 @@ count() {   # count LOG BUNDLE : " (N tests)" when the run says how many passed,
   elif [ "$n" = 0 ] && [ "$all" != 0 ]; then printf ' (0 passed: all were skipped)'
   else printf ' (%s tests)' "$n"; fi
 }
+unbuilt() {   # unbuilt LOG : the compiler or the module loader stopped it, so tests in it never ran and no failure of theirs is shown
+  # a compile error of Swift has a line and a column before "error:"; so may a failed expectation, which did run
+  plain "$1" | grep -vE 'Expectation failed|Issue recorded|Caught error' | grep -qE '[*][*] BUILD FAILED|because the build failed|[.]swift:[0-9]+:[0-9]+: error: |Compilation failed|^(error: |Error: |SyntaxError: )*(Cannot find (module|package) |Export named .* not found in module|Failed to resolve import )|Test suite failed to run'
+}
 chosen() {   # chosen COMMAND : the tests it names, one per line: -only-testing words, or device-run test_targeted's
   local W=() i
   split "$(sed -E 's/[{][a-z0-9_:|]*[}]/-/g' <<<"$1")" 2>/dev/null || return 0   # {destinations} and the like are filled in later

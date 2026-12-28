@@ -291,6 +291,24 @@ $out" "$k" 'its summary, word for word'; is '' "$(gate plan tests --kept)" 'noth
 echo '// more' >>test/a.test.ts; : >"$LOG"; k=$(gate tests --kept); is 3 $? 'after a change'; hasnt KEPT "$k" 'it is run'; has 'one test/a.test.ts' "$(cat "$LOG")" 'as always'; git checkout -q test/a.test.ts
 gate targeted --kept >/dev/null; is 2 $? 'only for gate tests'
 echo 'Testing cancelled because the build failed.' >>"$OUT/one"; : >"$LOG"; out=$(gate tests); has 'the code does not build' "$out" 'code that does not build'; is 'one test/a.test.ts' "$(cat "$LOG")" 'is built once'
+hasnt 'NOT BUILT' "$k" 'a failed check did run'; has 'NOT BUILT: ' "$out" 'code that does not build is no failing test'; has 'NOT BUILT: ' "$(gate tests --kept)" 'and the reviewer is told too'
+built() { printf '%b' "$1" >"$tmp/built"; "$shell" -c '. "$1/tests-lib.sh"; if unbuilt "$2"; then echo no; else echo yes; fi' - "$T" "$tmp/built"; }
+while IFS='|' read -r want line; do is "$want" "$(built "$line")" "built? $line"; done <<'L'
+no|/p/PackTests.swift:9:13: error: cannot find 'PackIdentifier' in scope
+no|Testing failed:\n\tTesting cancelled because the build failed.
+no|** BUILD FAILED **
+no|Failed to load "test/cart_test.dart": Compilation failed for testPath=/p/test/cart_test.dart
+no|error: Cannot find module '../src/cart' from '/p/test/cart.test.ts'
+no|SyntaxError: Export named 'total' not found in module '/p/src/cart.ts'.
+no|Error: Failed to resolve import "../src/cart" from "test/cart.test.ts"
+yes|/p/PackTests.swift:9: error: -[AppTests.PackTests testId] : XCTAssertEqual failed: ("-1") is not equal to ("3")
+yes|Test id() recorded an issue at PackTests.swift:9:5: Expectation failed: (id -> -1) == 3
+yes|/p/PackTests.swift:9:5: error: Expectation failed: (id -> -1) == 3
+yes|** TEST FAILED **
+yes|  Expected: <3>\n  Actual: <-1>
+yes|error: expect(received).toBe(expected)
+yes|(fail) says "Cannot find module" when the file is gone
+L
 rm "$OUT/one" "$OUT/one.rc"; echo 'export const z = 1' >src/zz.ts; out=$(gate tests); is 0 $? 'a gap is no failure here'; has 'GAP src/zz.ts' "$out" 'but it is named'; rm src/zz.ts
 echo 'sleep 3' >"$OUT/one.do"; gate tests >/dev/null & sleep 1.5
 out=$(gate tests); is 4 $? 'two writers at once'; has 'wait tests, then run this again' "$out" 'the second one waits and runs after it'; wait; rm "$OUT/one.do"

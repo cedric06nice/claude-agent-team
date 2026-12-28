@@ -142,8 +142,8 @@ build_resume() {
   while IFS=$'\t' read -r session id; do
     f="$gitdir/tdd-team/runs/$session/$id.handback"
     # the hand-back path, and the FILES_TOUCHED it reported: the uncommitted files a resume should expect
-    [ -f "$f" ] && handbacks=$(jq -c --arg id "$id" --arg f "$f" --rawfile t "$f" '. + {($id): {f: $f, files:
-      ([$t | splits("\n") | capture("^\\s*FILES_TOUCHED:\\s*(?<v>.*)").v] | last // "" | gsub("^\\[|\\]\\s*$"; "")
+    [ -f "$f" ] && handbacks=$(jq -c --arg id "$id" --arg f "$f" --rawfile t "$f" '. + {($id): {f: $f,
+      stub: ($t | test("(^|\n)[*_ ]*(NEXT_INPUT[*_]*:)?[*_\\s]*STUBS:")), files: ([$t | splits("\n") | capture("^\\s*FILES_TOUCHED:\\s*(?<v>.*)").v] | last // "" | gsub("^\\[|\\]\\s*$"; "")
        | [splits(",") | gsub("^[\\s`]+|[\\s`]+$"; "") | select(. != "" and ascii_downcase != "none")])}}' <<<"$handbacks")
   done < <(jq -r '[.[] | select(.event == "stop")] | unique_by(.agent_id)[] | [.session, .agent_id] | @tsv' <<<"$events")
   jq -r --arg b "$branch" --argjson hb "$handbacks" '
@@ -159,7 +159,9 @@ build_resume() {
     | sort_by(.first)
     # a fix-loop role (test-writer … verifier) run after step 5 belongs to the step it fixes: 5, 7 or 10
     | reduce .[] as $r ({at: 0, out: []};
-        ($r.role | step) as $s
+        # stubs are written in RED: by its hand-back, or an implementer before any test review
+        (if $r.role == "implementer" and ($hb[$r.id].stub // (.at < 5 and .reviewed != true)) then 2 else $r.role | step end) as $s
+        | (if $r.role == "test-reviewer" then .reviewed = true else . end)
         | (if ($r.role | IN("test-writer", "test-reviewer", "implementer", "verifier")) and .at >= 5
            then ([$s, .at] | max) else $s end) as $n
         | .out += [$r + {step: $n}]

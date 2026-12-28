@@ -71,6 +71,16 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 
 Off by default. With `"boy_scout": true` in `.claude/paths.json`, a run may also tidy a few older names, dead code and comments, only in files its branch already changed and that tests cover, at most 40 changed lines, without changing behaviour, in one commit of its own that you can revert alone. Everything else it notices stays a found item. What it does, what it never touches and what you will see in your pull request: [Small clean-ups in the repository README](../../README.md#small-clean-ups-the-boy-scout-rule).
 
+## RED: every new test fails on its own assertion
+
+A test proves something only once it has run and failed because the value was wrong. When a type is missing, a Swift or Dart test does not compile, and a TypeScript test cannot load its module: nothing runs, and a test that could never fail stays hidden until the code exists.
+
+So when the plan has a new type, function or file, one implementer writes empty stubs from the architect's contracts while the test-writers write the tests. A stub has the exact signature and returns a plainly wrong value (a wrong object rather than `nil`, so that a test gets past its setup to its own check); it never crashes or throws. The first test run then shows each new test failing on its assertion, and test-reviewer approves nothing that did not run. After that the implementers replace the stubs with the real code. A change that only touches existing code needs no stubs.
+
+`scripts/gate` prints `NOT BUILT` under a failed run when the compiler or the module loader stopped it, so a run without tests is not taken for a red one.
+
+The agents hold this rule, not a hook: the script reports that nothing was built, and test-reviewer judges the reason of each failure.
+
 ## Targeted tests
 
 Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touches; the full unit suite runs in the verifier's **Full verify** before you are asked to approve (and again if a merge or rebase changed the branch), and the UI tests once after that (see [Unit tests first](#unit-tests-first)).
@@ -217,7 +227,7 @@ A campaign works several issues at once: one unit, one worktree, one branch, one
 5. **Approve.** A finished unit waits with its summary. You say yes in the campaign's conversation, and that same session then files the found items, pushes and opens the pull request, through issue-filer and git-publisher. The guard lets them touch only a unit whose approval is on record, at the exact commit you approved. A yes in one session never publishes from another: Claude Code's auto mode may refuse that, and a rule such as "never push without my approval in this session" forbids it. A stacked unit is approved only after the one under it is merged and its own commits have moved onto the default branch (`unit restack`) and passed again; it is never rewritten once pushed.
 6. **Clean up.** You merge. The unit's session removes the files it recorded and leaves its branch, and `campaign clean` then removes the unit's simulators and branch. Nothing goes when work is uncommitted, or when the branch has a commit GitHub did not merge; a squash merge counts. The worktree itself is the app's: after you archive the session, the app keeps the folder for a later session, build files included, and you can free it under Settings, Storage.
 
-`campaign status <id>` prints one row per unit with its issue, branch, state, order and PR, and each unit's own status below. `campaign doctor <id>` lists what needs attention.
+`campaign list` names every campaign on record with its units, their states and files. `campaign status <id>` prints one row per unit with its issue, branch, state, order and PR, and each unit's own status below. `campaign doctor <id>` lists what needs attention.
 
 **What stays manual:** the first folder-trust prompt, adding the folder in the app, macOS permission prompts, a permission prompt inside a session, the merges, and a computer that is awake with the app open.
 

@@ -23,7 +23,8 @@
 # command is the suite's own "test_targeted" when it has one (another runner, such as Playwright), else
 # commands.test_targeted. Swift always uses the latter, the only one device-run knows.
 #
-# Test ids: Flutter and TypeScript use the test file path; Swift uses Target/Class (the -only-testing form).
+# Test ids: Flutter and TypeScript use the test file path; Swift uses Target/Class (the -only-testing form;
+# a COMMAND that starts with swift test gets Target.Class, the form its --filter knows).
 # Mapping, per stack: a changed test file selects itself; a changed source file selects the test of the same
 # name (foo.dart → foo_test.dart, foo.ts → foo.test.ts / foo.spec.ts, type Foo → FooTests), and every test
 # that imports it (Dart, TypeScript) or names a type it declares (Swift).
@@ -311,6 +312,8 @@ fill() {   # fill TEMPLATE KEY IDS → the command that runs IDS, or none and wh
   # with a simulator pool ("devices" in paths.json) the run goes through device-run, which fills in the
   # destinations and holds a slot; the guard refuses xcodebuild run directly there
   if [ "$pool" != 0 ] && [ "$key" = commands.test_targeted ]; then echo "\"$here/device-run\" test_targeted $ids"; return; fi
+  # swift test names a test Target.Class, xcodebuild Target/Class: with the other sign it runs nothing
+  [[ $stack != swift || ! $tpl =~ ^[[:space:]]*(xcrun[[:space:]]+)?swift[[:space:]]+test[[:space:]] ]] || ids=${ids//\//.}
   right=${after%%[[:space:]]*}; after=${after#"$right"}
   if [ "$kind" = join ]; then echo "$before$left$(tr ' ' '|' <<<"$ids")$right$after"; return; fi
   for t in $ids; do mid="$mid $left$t$right"; done

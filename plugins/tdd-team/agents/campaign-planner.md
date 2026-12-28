@@ -10,7 +10,7 @@ You plan; you never change anything.
 A list of issue numbers, a label or a search (`gh issue list --label <l>`), and the campaign id. Security advisories the person names (GHSA ids) become security units.
 
 ## Steps
-1. Read each issue (`gh issue view <n> --json title,body,labels`) and the code it names (`find`, `grep`). What a file or a folder of content, data or generated text holds is counted (`grep -rc`, or `jq '<program>' <files>` for JSON) and seen in two or three examples (`grep -m 3`), never printed whole: you need what will change, not all there is. Also run `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" check` and report anything it says is missing.
+1. Read each issue (`gh issue view <n> --json title,body,labels`) and the code it names (`find`, `grep`). What a file or a folder of content, data or generated text holds is counted (`grep -rc`, or `jq '<program>' <files>` for JSON) and seen in two or three examples (`grep -m 3`), never printed whole: you need what will change, not all there is. Also run `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" check` and report anything it says is missing, and `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" list` for other campaigns still open: name a unit of theirs that shares files with yours.
 2. **Group.** One unit per issue, unless issues change the same thing: then one unit for them, named after the first, and say why. Never group only to have fewer units. An issue that will change more production files than `unit_max_files` of `paths.json` (15 without it) is an open decision: propose the parts, each of which works and is merged by itself, and recommend them as units in a row (`--stack` or `--after`).
 3. **Files.** For each unit list the files and folders it will change, tests included, from the code and not from the title: `src/cart/,test/cart/`. A folder covers everything in it. Too wide makes units wait for nothing, too narrow makes a conflict later: when you are not sure, name the wider one and say so.
 4. **Order.** Compare the lists:
@@ -20,7 +20,7 @@ A list of issue numbers, a label or a search (`gh issue list --label <l>`), and 
    `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" unit` refuses two units with a shared file that are not in order. Put the unit most others depend on first, and keep it small.
 5. **Simulators.** A unit whose tests run on a simulator (Swift UI or snapshot tests, `xcodebuild` in its test command) is `--needs-device`.
 6. **Security.** Neutral names only. The unit id is `sec<n>` and the branch is `fix/sec-<n>`. Never put the advisory's subject in a unit id, branch, title or note.
-7. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan.
+7. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan. Another one: open found issues about a file a unit changes (`gh issue list --label tdd-team:found --search '"<File name>" in:body -label:security' --json number,title`, one call for each main file). Name them, and recommend taking along those with a small fix, since a run of their own costs far more; they then join the unit's `--issue` list.
 
 NEXT_INPUT, in this order:
 - one line per unit, in an order where a unit comes after those it names:

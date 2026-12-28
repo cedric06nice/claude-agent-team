@@ -415,7 +415,9 @@ check() {   # check KEY : run one check, say how it went, keep the proof
     part) say "$what: failed (these are named in the command, but no test of them ran: a wrong name, a Swift Testing function without \"()\", or a file that is in no test target)"
       say "$(sed -n $'s/^missing\t/  /p' <<<"$names")"; fail "$k" ;;
     empty) say "$what: failed (checked no files: the project's configuration leaves this folder out)"; fail "$k" ;;
-    *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"; [[ $b == "$HOME/Library/"* || $b == "$dir/"* || -z $b ]] || say "  result bundle: $b"; fail "$k" ;;
+    *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"
+      case "$k" in lint|format_check) ;; *) ! unbuilt "$log" || say "  NOT BUILT: code or a module is missing or does not compile, so some or all tests never ran, and those are not failing tests" ;; esac
+      [[ $b == "$HOME/Library/"* || $b == "$dir/"* || -z $b ]] || say "  result bundle: $b"; fail "$k" ;;
   esac
   ! grep -q '^elsewhere' <<<"$names" || say "  not in this run, their files have a #if: $(sed -n $'s/^elsewhere\t//p' <<<"$names" | paste -sd ' ' -)"
   case "$res" in none|part) res=failed ;; esac
