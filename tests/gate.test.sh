@@ -210,6 +210,22 @@ fresh; settings_now=$(cat .claude/paths.json); jq 'del(.coverage_min) | .coverag
 out=$(gate full); has 'COVERAGE src/none: unknown' "$out" 'a folder the report does not have'; has 'blocked: coverage of src/none' "$out" 'is no pass'; has 'COVERAGE src: 50.00%, below its minimum 90 (2 source files)' "$out" 'its own minimum'
 printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mins off'
 sed -i.bak 's/"passedTests": 41/"passedTests": 0/' "$OUT/xcrun.do"; fresh; out=$(gate full); has 'TESTS: no test ran (0 tests)' "$out" 'nothing ran: no pass'; mv "$OUT/xcrun.do.bak" "$OUT/xcrun.do"
+# a suite without -derivedDataPath: its bundle is in Xcode's own folder, beside those of other checkouts
+xd="$HOME/Library/Developer/Xcode/DerivedData"; settings_now=$(cat .claude/paths.json); jq '.commands.test_suites = {mac: "xcodebuild test -scheme A -destination platform=macOS"}' <<<"$settings_now" >.claude/paths.json; git commit -qam mac
+cat >"$OUT/xcodebuild.do" <<S
+for i in "a $app/A.xcodeproj" "z $app/.claude/worktrees/w/A.xcodeproj" "y /else/A.xcodeproj"; do
+  mkdir -p "$xd/\${i%% *}/Logs/Test/T.xcresult"; printf '<key>WorkspacePath</key>\n\t<string>%s</string>\n' "\${i#* }" >"$xd/\${i%% *}/info.plist"
+done
+echo "Test case 'FixtureTests/x()' recorded an expected failure on 'My Mac - A (1)'"; echo "Test case 'StoreTests/failed()' passed on 'My Mac - A (1)' (0.1 seconds)"
+echo "Test case 'FlowTests/line(_:)' failed on 'My Mac - A (1)' (0.2 seconds)"; echo '** TEST FAILED **'
+S
+cp "$OUT/xcrun.do" "$tmp/xcrun.keep"; echo 'echo "$*" >>"$LOG.x"; . "$OUT/xcrun.real"' >"$OUT/xcrun.do"; cp "$tmp/xcrun.keep" "$OUT/xcrun.real"; echo 65 >"$OUT/xcodebuild.rc"
+out=$(gate full); has 'SUITE mac: failed' "$out" 'the suite fails'; has "DerivedData/a/Logs/Test/T.xcresult" "$(cat "$LOG.x")" 'this checkout has its bundle there'
+hasnt 'DerivedData/z' "$(cat "$LOG.x")" 'not the one of a worktree inside it'; hasnt 'DerivedData/y' "$(cat "$LOG.x")" 'nor of another project'; hasnt 'result bundle: ' "$out" 'no agent may open it, so it is not named'
+echo 'exit 1' >"$OUT/xcrun.real"; fresh; out=$(gate full); has "  Test case 'FlowTests/line(_:)' failed
+" "$out" 'without a bundle, the tests that failed'; hasnt 'StoreTests/failed()' "$out" 'not one that passed'; hasnt 'expected failure' "$out" 'nor one that was meant to fail'
+cp "$tmp/xcrun.keep" "$OUT/xcrun.do"; rm "$OUT/xcrun.real" "$OUT/xcodebuild.rc"; echo 'mkdir -p build/r.xcresult; echo "	$PWD/build/r.xcresult"' >"$OUT/xcodebuild.do"
+printf '%s\n' "$settings_now" >.claude/paths.json; git commit -qam 'mac off'
 fresh; echo 65 >"$OUT/xcodebuild.rc"; out=$(gate full); has '  ATests/CartTests/testAdd(): expected 2 got 3' "$out" 'the failure in one line'; echo 0 >"$OUT/xcodebuild.rc"
 
 # --- one at a time, waiting, a run that was stopped --------------------------------------------------------------------------

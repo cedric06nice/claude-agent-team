@@ -273,13 +273,25 @@ bundle() {   # bundle LOG : the Xcode result bundle the run just made
   local b
   b=$(plain "$1" | sed -n 's/^[[:space:]]*\(\/.*[.]xcresult\)[[:space:]]*$/\1/p' | tail -1)
   [ -n "$b" ] && [ -d "$b" ] || b=$(find build -name '*.xcresult' -prune -newer "$dir/mark" 2>/dev/null | sort | tail -1)
+  [ -n "$b" ] || [[ $cmd != *xcodebuild* ]] || b=$(own_bundle)
   printf '%s' "$b"
+}
+own_bundle() {   # a command without -derivedDataPath leaves it in Xcode's own folder, among those of every other checkout
+  local b of last=""
+  for b in "${HOME:-/nonexistent}"/Library/Developer/Xcode/DerivedData/*/Logs/Test/*.xcresult; do
+    [ "$b" -nt "$dir/mark" ] || continue
+    of=$(sed -n '/<key>WorkspacePath</{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "${b%/Logs/Test/*}/info.plist" 2>/dev/null)
+    case "$of" in "$root/.claude/worktrees/"*) ;; "$root/"*) last=$b ;; esac
+  done
+  printf '%s' "$last"
 }
 xctests() { xcrun xcresulttool get test-results summary --path "$1" --compact 2>/dev/null; }
 excerpt() {   # excerpt LOG BUNDLE : the shortest part that says what is wrong
   local x=""
   [ -z "$2" ] || x=$(xctests "$2" | jq -r '.testFailures[]? | "\(.targetName // "")/\(.testIdentifierString // .testName // "?"): \(.failureText // "" | gsub("\n"; " ") | .[0:300])"' 2>/dev/null | head -20)
-  [ -n "$x" ] || x=$(plain "$1" | grep -E '(^|[^A-Za-z])(error|Error|ERROR|FAIL|FAILED|[Ff]ailed|warning|Expected|Received|Actual|expected|not found)([^A-Za-z]|$)|✗|✘|\(fail\)|^[^ ]+:[0-9]+:[0-9]+' | cut -c1-300 | awk '!seen[$0]++' | head -20)
+  # Xcode names each test, so words such as "expected" and "failed" are in the names of tests that passed too
+  [ -n "$x" ] || x=$(plain "$1" | grep -E "^Test case '.*' failed( |\$)|: error: |[*][*] BUILD FAILED" | sed -E "s/ on '[^']*'( \([0-9.]+ seconds\))?.*$//" | cut -c1-300 | awk '!seen[$0]++' | head -20)
+  [ -n "$x" ] || x=$(plain "$1" | grep -vE "recorded an expected failure|^Test [Cc]ase '.*' passed" | grep -E '(^|[^A-Za-z])(error|Error|ERROR|FAIL|FAILED|[Ff]ailed|warning|Expected|Received|Actual|expected|not found)([^A-Za-z]|$)|✗|✘|\(fail\)|^[^ ]+:[0-9]+:[0-9]+' | cut -c1-300 | awk '!seen[$0]++' | head -20)
   [ -n "$x" ] || x=$(plain "$1" | grep -v '^[[:space:]]*$' | tail -12 | cut -c1-300)
   [ -z "$x" ] || sed 's/^/  /' <<<"$x"
 }
@@ -392,7 +404,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   case "$res" in
     passed) if [ "$note" = " (0 tests)" ]; then say "$what: no test ran (0 tests): nothing was checked"; else say "$what: passed$note"; fi ;;
     empty) say "$what: failed (checked no files: the project's configuration leaves this folder out)"; fail "$k" ;;
-    *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"; [ -z "$b" ] || say "  result bundle: $b"; fail "$k" ;;
+    *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"; [[ $b == "$HOME/Library/"* || -z $b ]] || say "  result bundle: $b"; fail "$k" ;;
   esac
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
   timed "$gate" $res $took
