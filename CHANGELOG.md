@@ -3,6 +3,14 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.14.1] - 2026-12-28
+
+### Fixed
+
+- **tdd-team:** Run no simulator for Mac-only tests
+- **tdd-team:** Allow more read-only commands
+- **tdd-team:** Compare settings inside the sandbox
+
 ## [3.14.0] - 2026-12-27
 
 ### Added
