@@ -7,6 +7,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-team:** Find the bundle of a quick run
 - **tdd-team:** Allow listing the app's note folder
 - **tdd-team:** Agents read less of logs and data
 - **tdd-team:** Name only the tests that failed
