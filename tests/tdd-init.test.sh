@@ -527,6 +527,9 @@ run; expect_lacks 'memory: left out, no longer named' "$(cat "$tmp/out")" 'memor
 sb 'memory: a rerun keeps it' ".claudeMdExcludes == [\"$up\"]"
 rm -f "$up"
 
+# inside the sandbox bash 3.2 cannot write the temporary file of a here-string: the comparison must not need one
+body=$(sed -n '/^sandbox_want() {/,/^}/p; /^if \[ "$check_sb" = 1 \]/,/^fi/p' "$repo/plugins/tdd-team/scripts/tdd-init" | grep -v '^ *#')
+case "$body" in *'<<'*|'') fail=$((fail + 1)); echo 'FAIL  check: a here-string in the sandbox comparison' ;; *) pass=$((pass + 1)) ;; esac
 # --check-sandbox: writes nothing, lists what this init would add that no settings file has (exit 4)
 fresh; mkdir -p "$proj/Shop.xcodeproj" "$proj/.claude"; echo '{"stack": "swift"}' >"$proj/.claude/paths.json"
 echo '{"sandbox": {"enabled": true}}' >"$proj/.claude/settings.local.json"

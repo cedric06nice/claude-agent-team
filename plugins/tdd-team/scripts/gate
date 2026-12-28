@@ -363,7 +363,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   if [ $rc != 0 ]; then res=failed; elif checked_nothing "$(plain "$log" | tail -n 200)"; then res=empty; fi
   note=$(count "$log" "$b")
   case "$res" in
-    passed) say "$what: passed$note" ;;
+    passed) if [ "$note" = " (0 tests)" ]; then say "$what: no test ran (0 tests): nothing was checked"; else say "$what: passed$note"; fi ;;
     empty) say "$what: failed (checked no files: the project's configuration leaves this folder out)"; fail "$k" ;;
     *) say "$what: failed (exit $rc), log: $log"; say "$(excerpt "$log" "$b")"; [ -z "$b" ] || say "  result bundle: $b"; fail "$k" ;;
   esac

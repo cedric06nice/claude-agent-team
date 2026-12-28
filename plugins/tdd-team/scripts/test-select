@@ -27,6 +27,8 @@
 # Mapping, per stack: a changed test file selects itself; a changed source file selects the test of the same
 # name (foo.dart → foo_test.dart, foo.ts → foo.test.ts / foo.spec.ts, type Foo → FooTests), and every test
 # that imports it (Dart, TypeScript) or names a type it declares (Swift).
+# A Swift test file that is Mac-only from top to end (#if os(macOS) … #endif) has nothing to run on a simulator: when a
+# suite with platform=macOS runs it (its paths hold the file) it is a SKIP, else a GAP.
 # Placeholders in commands.test_targeted: a word that is exactly {tests} becomes one word per test; a word
 # with text around {tests} (-only-testing:{tests}) is repeated once per test; {tests:|} becomes one word with
 # the tests joined by | (for regex filters such as swift test --filter).
@@ -115,6 +117,7 @@ add_test() {   # add_test ID FROM REASON
     emit "GAP $2 (test id \"$1\" has characters a command cannot take)"
   fi
 }
+mac_tests=""
 FINALS=""   # one "suite id" line per changed test of a final suite
 add_final() {   # add_final ID FROM SUITE
   grep -qxF -- "$3 $1" <<<"$FINALS" && return 0
@@ -168,6 +171,19 @@ swift_ids() {   # swift_ids TESTFILE → Target/Class for each class in it
   case "/$1" in */Tests/*/*) target=/$1; target=${target##*/Tests/}; target=${target%%/*} ;; esac   # a package: Tests/<target>/
   for c in $(swift_classes "$1"); do [ "$c" = - ] || echo "$target/$c"; done
 }
+# mac_only FILE : a Swift file that is one #if os(macOS) block, and commands.test_targeted does not run on the Mac
+[[ $(jq -r '.commands.test_targeted // empty | strings' <<<"$cfg_json") == *platform=macOS* ]] && targeted_on_mac=1 || targeted_on_mac=0
+mac_only() {
+  [ "$stack" = swift ] && [ "$targeted_on_mac" = 0 ] && awk '
+    /^[ \t]*(\/\/.*|import[ \t].*|@testable[ \t].*)?\r?$/ { next }
+    !depth && (seen || !/^[ \t]*#if[ \t]+os\(macOS\)[ \t]*(\/\/.*)?\r?$/) { bad = 1; exit }
+    { seen = 1 }
+    /^[ \t]*#if[ \t(!]/ { depth++ }
+    /^[ \t]*#else/ && depth == 1 { bad = 1; exit }
+    /^[ \t]*#endif/ { depth-- }
+    END { exit !(seen && !bad && !depth) }' "$1"
+}
+mac_suite() { [[ $(jq -r --arg n "$1" '.[$n] | if type == "object" then .command else . end | strings' <<<"$suites_json") == *platform=macOS* ]]; }
 test_ids() {   # test_ids TESTFILE → the ids to run for that file
   case "$stack" in
     swift) swift_ids "$1" ;;
@@ -204,6 +220,9 @@ map_source() {   # map_source FILE : selects tests for one changed source file; 
         [ -n "$ty" ] || continue
         while IFS= read -r t; do
           [ -n "$t" ] && [ "${t##*.}" = swift ] || continue
+          case "$mac_tests" in *"
+$t
+"*) continue ;; esac
           if grep -qx "${ty}Tests" < <(swift_classes "$t"); then
             while IFS= read -r id; do [ "${id##*/}" = "${ty}Tests" ] && { add_test "$id" "$f" "tests $ty"; found=0; }; done < <(swift_ids "$t")
           elif grep -qE "(^|[^A-Za-z0-9_])${ty}([^A-Za-z0-9_]|$)" "$t" 2>/dev/null; then
@@ -228,11 +247,15 @@ if [ $given = 1 ]; then
   exit 0
 fi
 
+# the simulator would find nothing in them (--files does not get here: mutation testing on the Mac runs them)
+[ "$stack" != swift ] || mac_tests="
+$(while IFS= read -r t; do [ -n "$t" ] && [ "${t##*.}" = swift ] && mac_only "$t" && echo "$t"; done <<<"$all_tests")
+"
 n=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   n=$((n + 1))
-  hit=0
+  hit=0 on_mac=""
   final=$(final_of "$f")
   for s in $(suite_list); do
     ! is_final "$s" || continue
@@ -240,11 +263,16 @@ while IFS= read -r f; do
       [ -n "$p" ] || continue
       p=${p//\*\*/*}
       # shellcheck disable=SC2053
-      if [[ $f == $p ]]; then add_suite "$s" "$f" "matches $p"; hit=1; break; fi
+      if [[ $f == $p ]]; then add_suite "$s" "$f" "matches $p"; hit=1; ! mac_suite "$s" || on_mac=$s; break; fi
     done < <(suite_paths "$s")
   done
   if matches "$f" test; then
     if [ -f "$f" ]; then
+      if [ -z "$final" ] && mac_only "$f"; then
+        if [ -n "$on_mac" ]; then emit "SKIP $f (Mac only: the suite $on_mac runs it)"
+        else emit "GAP $f (Mac only, and no suite with platform=macOS has it in its paths)"; fi
+        continue
+      fi
       ids=$(test_ids "$f") free=0
       [ "$stack" != swift ] || ! grep -qx -- - < <(swift_classes "$f") || free=1
       if [ -n "$ids" ]; then

@@ -78,10 +78,11 @@ fi
 . "$here/words-lib.sh"
 settings_load "$root" || { gap "the settings cannot be used: $cfg_err" "correct that value"; finish; }
 while IFS= read -r l; do [ -z "$l" ] || gap "a setting has no value here: ${l%%: *}" "${l#*: }"; done <<<"$cfg_gaps"
-missing=$(cd "$main" && "$BASH" "$here/tdd-init" --check-sandbox 2>/dev/null </dev/null); rc=$?
+sandbox_check() { cd "$main" && "$BASH" "$here/tdd-init" --check-sandbox </dev/null; }
+missing=$(sandbox_check 2>/dev/null); rc=$?
 if [ $rc = 4 ]; then gap "the sandbox settings lack: $(first "$missing")" "run /tdd-team:init in the main checkout, then start a new session"
 elif [ $rc = 0 ]; then ok "sandbox settings"
-else note "the sandbox settings could not be compared (tdd-init --check-sandbox: $rc)"; fi
+else note "the sandbox settings could not be compared (tdd-init --check-sandbox: $rc, $(sandbox_check 2>&1 | tail -n 1 | cut -c1-200)); this says nothing about the settings themselves"; fi
 
 # the units' agents take these names for true
 facts=$("$BASH" "$here/tdd-init" --check-facts 2>/dev/null </dev/null); rc=$?

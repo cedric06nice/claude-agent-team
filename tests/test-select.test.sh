@@ -133,6 +133,21 @@ has 'SUITES: shell' "$out" 'swift: suite only'
 has 'COMMAND: none' "$out" 'swift: no simulator run for a shell-only change'
 hasnt 'GAP tools' "$out" 'a suite path is not a gap'
 
+# a test file for the Mac alone: the Mac suite runs it, never the simulator
+jq '.commands.test_suites.mac = {"command": "xcodebuild test -scheme MyApp -destination platform=macOS", "paths": ["MyApp/*", "MyAppTests/*"]}' .claude/paths.json >p && mv p .claude/paths.json
+printf '// why\n#if os(macOS)\nimport XCTest\nfinal class MacCartTests: XCTestCase {\n  #if DEBUG\n  let c = Cart()\n  #else\n  #endif\n}\n#endif\n' >MyAppTests/MacCartTests.swift
+printf '#if os(macOS)\nimport XCTest\n#else\nimport XCTest\nfinal class BothTests: XCTestCase {}\n#endif\n' >MyAppTests/BothTests.swift
+printf 'import XCTest\n#if os(macOS)\nlet x = 1\n#endif\nfinal class AfterTests: XCTestCase {}\n' >MyAppTests/AfterTests.swift
+out=$(run)
+has 'SKIP MyAppTests/MacCartTests.swift (Mac only: the suite mac runs it)' "$out" 'swift: Mac only'
+has 'TEST MyAppTests/BothTests' "$out" 'with an #else it is not'; has 'TEST MyAppTests/AfterTests' "$out" 'nor with a test outside the block'
+rm MyAppTests/BothTests.swift MyAppTests/AfterTests.swift; out=$(run); [ "$(grep '^COMMAND:' <<<"$out")" = 'COMMAND: none' ] && ok || ko "Mac only: no simulator run: $out"
+printf 'struct Cart {\n  var n = 5\n}\n' >MyApp/Cart/Cart.swift; out=$(run); has 'TESTS: MyAppTests/CartTests' "$out" 'a source file selects its other tests'; hasnt 'TEST MyAppTests/MacCartTests' "$out" 'not that one'
+has MyAppTests/MacCartTests "$(run --files MyApp/Cart/Cart.swift)" 'mutation testing on the Mac does'
+cp .claude/paths.json "$tmp/keep.json"; jq '.commands.test_suites.mac.paths = ["Other/*"]' "$tmp/keep.json" >.claude/paths.json; has 'GAP MyAppTests/MacCartTests.swift (Mac only' "$(run)" 'no Mac suite for it'
+jq '.commands.test_targeted |= sub("platform=[^\u0027]*"; "platform=macOS")' "$tmp/keep.json" >.claude/paths.json; has 'TEST MyAppTests/MacCartTests' "$(run)" 'a project that tests on the Mac'
+git checkout -q -- .claude MyApp; rm MyAppTests/MacCartTests.swift
+
 # --- placeholders and configuration ---------------------------------------------------------------
 printf 'struct Cart {\n  var n = 2\n}\n' >MyApp/Cart/Cart.swift
 jq '.commands.test_targeted = "swift test --filter '"'"'{tests:|}'"'"'"' .claude/paths.json >p && mv p .claude/paths.json
