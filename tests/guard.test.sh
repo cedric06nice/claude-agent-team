@@ -1136,6 +1136,7 @@ mkdir -p "$proj/.git/tdd-team/gates/feat-1/tests"; ln -s / "$proj/.git/tdd-team/
 allow test-writer "ls -la $proj/.git/tdd-team/gates/feat-1/tests"; deny test-writer "ls $proj/.git/tdd-team/gates/out/etc"; deny test-writer "ls $proj/.git/tdd-team/gates/../.."; deny test-writer "ls $tmp"
 allow campaign-planner "$T/campaign status c1"
 allow campaign-planner "$T/campaign check"
+allow campaign-planner "$T/campaign list"; allow conductor "$T/campaign list"; deny campaign-planner "$T/campaign --help"; deny verifier "$T/campaign list"
 deny  campaign-planner "$T/campaign set c1 u1 running"
 deny  campaign-planner "$T/campaign approve c1 u1 --head 0123456789abcdef0123456789abcdef01234567 --found 0 --words yes --source https://x.y"
 deny  campaign-planner 'gh pr create --title x --body y'

@@ -1145,9 +1145,10 @@ case "${W[0]}" in
       unit-session:set)
         [ "${#W[@]}" -eq 7 ] && [ "${W[4]}" = published ] && [ "${W[5]}" = --pr ] && unit_here "${W[2]}" "${W[3]}" && allow
         deny "a unit's session only records its own pull request: campaign set <id> <unit> published --pr <n>" ;;
-      unit-session:check|unit-session:status|unit-session:doctor|campaign-planner:check|campaign-planner:status|campaign-planner:doctor)
+      unit-session:check|unit-session:list|unit-session:status|unit-session:doctor|campaign-planner:check|campaign-planner:list|campaign-planner:status|campaign-planner:doctor)
         [ "${#W[@]}" -le 3 ] && allow ;;
     esac
+    case "$sub" in --help|-h|help) slip "$role reads the record only: 'campaign list' and 'campaign status <id>'" ;; esac
     deny "$role may not run 'campaign $sub': the conductor keeps the campaign's record" ;;
   unit)
     case "$role:${W[1]:-}" in

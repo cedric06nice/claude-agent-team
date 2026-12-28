@@ -2,6 +2,7 @@
 # campaign — the record of a campaign: several issues worked at once, one unit, one app worktree and one session each.
 #
 #   campaign check                                   git 2.20+, gh logged in, jq
+#   campaign list                                    every campaign on record, its units, their states, files and issues
 #   campaign new ID | lead ID                        start a campaign, or take one over in a new session
 #   campaign unit ID UNIT (--issue N[,N] | --advisory GHSA-…) --branch B --files PATH[,PATH] [--after U[,U]] [--stack U]
 #                    [--needs-device] [--security]
@@ -29,7 +30,7 @@ set -u
 export LC_ALL=C
 
 usage() {
-  echo "usage: campaign check | may-push [ID UNIT] | new|lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
+  echo "usage: campaign check | list | may-push [ID UNIT] | new|lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
   echo "       | unit ID UNIT (--issue N[,N] | --advisory ID) --branch B --files P[,P] [--after U[,U]] [--stack U] [--needs-device] [--security]" >&2
   echo "       | set ID UNIT STATE [--note TEXT] [--pr N] | ready ID UNIT --head SHA --found N" >&2
   echo "       | approve ID UNIT --head SHA --found N --words TEXT --source WHERE" >&2
@@ -46,7 +47,7 @@ STATES="planned running approval published merged cleaned failed stopped"
 cmd=$1; shift
 id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app=""
 case "$cmd" in
-  check) [ $# -eq 0 ] || usage ;;
+  check|list) [ $# -eq 0 ] || usage ;;
   may-push) if [ $# -gt 0 ]; then [ $# -eq 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2; fi ;;
   new|lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
   unit|set|ready|approve|clean|take|restacked)
@@ -109,6 +110,16 @@ fi
 
 common=$(git rev-parse --git-common-dir 2>/dev/null) || die "not inside a git repository"
 common=$(cd "$common" && pwd -P)
+if [ "$cmd" = list ]; then
+  n=0
+  for f in "$common"/tdd-team/campaigns/*/units.json; do
+    [ -f "$f" ] || continue
+    n=$((n + 1)); d=${f%/units.json}
+    jq -r --arg c "${d##*/}" 'if length == 0 then "\($c): no unit yet" else .[] | "\($c)/\(.unit): \(.state), \(if .security then "security" else (.issues // [] | map("#\(.)") | join(", ")) end), \(.branch), files \(.files // [] | join(", "))" end' "$f"
+  done
+  [ $n -gt 0 ] || echo "no campaign on record"
+  exit 0
+fi
 if [ "$cmd" = may-push ] && [ -z "$id" ]; then   # which unit is this branch?
   branch=$(git symbolic-ref -q --short HEAD) || die "no branch is checked out"
   for f in "$common"/tdd-team/campaigns/*/units.json; do
