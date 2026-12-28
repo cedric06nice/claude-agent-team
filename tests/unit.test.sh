@@ -273,6 +273,21 @@ echo 2026-01-01T00:00:00Z >"$main/.git/tdd-team/campaigns/c1/created"
 person 'Start it' human 2025-12-31T00:00:00Z; lead Bash command "$D" >/dev/null; is 2 $? 'words from before the plan settle nothing'
 person 'Start it'; out=$(lead Bash command "$D"); is 0 $? "the conductor records what the person settled with the plan: $out"
 lead Bash command "${D/Start it/Drop it}" >/dev/null; is 2 $? 'only in their words'
+# the plan changed after they answered: the replaced record still takes the words of that message
+ld() { plain Bash command "$1" "$2" "$main"; }
+cp "$main/.git/tdd-team/conductor" "$tmp/conductor.boss"; camps="$main/.git/tdd-team/campaigns"
+ld "$C new r1" lead9 >/dev/null; CWD=$main c new r1 >/dev/null; echo 2026-01-01T00:00:00Z >"$camps/r1/created"
+person 'Start it, and add 14'
+ld "$C new r2 --replaces c1" lead9 >/dev/null; is 2 $? 'only the campaign it leads'
+ld "$C new r2 --replaces r1" other9 >/dev/null; is 2 $? 'and never another session'
+out=$(ld "$C new r2 --replaces r1" lead9); is 0 $? "its own: $out"
+ld "git commit -m x" lead9 >/dev/null; is 2 $? 'still the conductor when the script refuses'
+CWD=$main c new r2 --replaces r1 >/dev/null
+RD="$U decide r2 u1 --question \"Keep it?\" --words \"Start it, and add 14\" --source \"$L\""
+out=$(ld "$RD" lead9); is 0 $? "one answer is enough: $out"
+person 'Start it, and add 14' human 2025-12-31T00:00:00Z; ld "$RD" lead9 >/dev/null; is 2 $? 'but none from before the first plan'
+out=$(ld "$C new r3 --replaces r2" lead9); is 0 $? "a second change: $out"
+rm -rf "$camps/r2"; cp "$tmp/conductor.boss" "$main/.git/tdd-team/conductor"; person 'Start it'
 rm "$main/.git/tdd-team/campaigns/c1/created" "$tmp/transcript.jsonl"
 bw="$main/.claude/worktrees/boss"; git -C "$main" worktree add -q --detach "$bw"   # where the app has it
 jq '.worktree_copy = ["deps"]' "$main/.claude/paths.json" >"$bw/.claude/paths.json"

@@ -4,6 +4,8 @@
 #   campaign check                                   git 2.20+, gh logged in, jq
 #   campaign list                                    every campaign on record, its units, their states, files and issues
 #   campaign new ID | lead ID                        start a campaign, or take one over in a new session
+#   campaign new ID --replaces OLD                   the plan changed before any unit started: a new record instead of
+#                                                    OLD's, as old as OLD, so what the person said since still counts
 #   campaign unit ID UNIT (--issue N[,N] | --advisory GHSA-…) --branch B --files PATH[,PATH] [--after U[,U]] [--stack U]
 #                    [--needs-device] [--security]
 #   campaign next ID                                 what may start or move now, and what waits for what
@@ -30,7 +32,7 @@ set -u
 export LC_ALL=C
 
 usage() {
-  echo "usage: campaign check | list | may-push [ID UNIT] | new|lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
+  echo "usage: campaign check | list | may-push [ID UNIT] | new ID [--replaces OLD] | lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
   echo "       | unit ID UNIT (--issue N[,N] | --advisory ID) --branch B --files P[,P] [--after U[,U]] [--stack U] [--needs-device] [--security]" >&2
   echo "       | set ID UNIT STATE [--note TEXT] [--pr N] | ready ID UNIT --head SHA --found N" >&2
   echo "       | approve ID UNIT --head SHA --found N --words TEXT --source WHERE" >&2
@@ -45,11 +47,12 @@ STATES="planned running approval published merged cleaned failed stopped"
 
 [ $# -ge 1 ] || usage
 cmd=$1; shift
-id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app=""
+id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app="" replaces=""
 case "$cmd" in
   check|list) [ $# -eq 0 ] || usage ;;
   may-push) if [ $# -gt 0 ]; then [ $# -eq 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2; fi ;;
-  new|lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
+  new) [ $# -ge 1 ] && name_ok "$1" || usage; id=$1; shift ;;
+  lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
   unit|set|ready|approve|clean|take|restacked)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2
     if [ "$cmd" = set ]; then
@@ -65,6 +68,7 @@ while [ $# -gt 0 ]; do
   esac
   [ $# -ge 2 ] || usage
   case "$cmd:$1" in
+    new:--replaces) name_ok "$2" || usage; replaces=$2 ;;
     unit:--issue) [[ $2 =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || usage; issue=$2 ;;
     unit:--advisory) [[ $2 =~ $GHSA_RE ]] || usage; adv=$2 sec=true ;;
     unit:--branch) ref_ok "$2" || usage; branch=$2 ;;
@@ -132,8 +136,20 @@ fi
 cdir="$common/tdd-team/campaigns/$id"
 units="$cdir/units.json"
 if [ "$cmd" = new ]; then
+  born=$(date -u +%Y-%m-%dT%H:%M:%SZ) old=""
+  if [ -n "$replaces" ]; then
+    old="$common/tdd-team/campaigns/$replaces"
+    [ -f "$old/units.json" ] || die "no campaign $replaces"
+    [ "$id" != "$replaces" ] || die "the new record needs an id of its own"
+    lock_take "$old/.lock" 30 || die "another session is writing campaign $replaces: try again"
+    trap 'lock_drop "$old/.lock"' EXIT
+    begun=$(jq -r '[.[] | select(.state != "planned") | "\(.unit) (\(.state))"] | join(", ")' "$old/units.json") || die "cannot read $old"
+    [ -z "$begun" ] || die "$replaces is under way, so it is not replaced: $begun"
+    [ ! -s "$old/created" ] || born=$(cat "$old/created")
+  fi
   mkdir -p "${cdir%/*}" && mkdir "$cdir" 2>/dev/null || die "campaign $id already exists, or $cdir cannot be written"
-  echo '[]' >"$units" && date -u +%Y-%m-%dT%H:%M:%SZ >"$cdir/created" || die "cannot write $cdir"
+  echo '[]' >"$units" && printf '%s\n' "$born" >"$cdir/created" || die "cannot write $cdir"
+  if [ -n "$old" ]; then rm -rf "${common:?}/tdd-team/campaigns/${replaces:?}"; trap - EXIT; fi
 fi
 [ -f "$units" ] || die "no campaign $id"
 # several sessions share the record; every read-then-write holds the lock
@@ -202,7 +218,7 @@ waits_for() {   # waits_for UNIT : the units it cannot start without
 [ -z "$unit" ] || [ "$cmd" = unit ] || [ -n "$(field "$unit" unit)" ] || die "no unit $unit in campaign $id"
 
 case "$cmd" in
-  new) write_state; echo "campaign $id: $cdir" ;;
+  new) write_state; echo "campaign $id: $cdir${replaces:+, instead of $replaces: record its units and every decision again}" ;;
   lead|status) write_state; cat "$cdir/state.md" ;;
 
   unit)
