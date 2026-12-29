@@ -1440,7 +1440,7 @@ case "$role" in
     if [ "${W[0]}" = git ]; then
       case "${W[1]}" in
         switch)
-          FLAGS=(-q --quiet); VALS=(-c --create); need 2
+          FLAGS=(-q --quiet --no-track); VALS=(-c --create); need 2
           if has -c --create; then [ "$(npos)" -le 1 ] || deny "git switch -c <new-branch> [<start>] only"
           else [ "$(npos)" -eq 1 ] || deny "git switch <branch> only"; fi
           allow ;;
