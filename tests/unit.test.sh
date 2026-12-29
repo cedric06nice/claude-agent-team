@@ -239,7 +239,7 @@ person 'Start it'; plain Bash command "$U $D" me >/dev/null; is 2 $? "the plan's
 C="\"$T/campaign\""; hd=$(git -C "$wt" rev-parse HEAD)
 plain Bash command "$C ready c1 u1 --head $hd --found 0" me >/dev/null; is 0 $? 'the unit says it is finished'
 plain Bash command "$C set c1 u1 published --pr 4" me >/dev/null; is 0 $? 'and records its pull request'
-for x in 'git worktree list' 'gh pr view 5 --json state' "$U clean c1 u1" "ls -la \"$HOME/Library/Application Support/Claude/side-session-notes/local_803a0c6c-b24a\""; do out=$(plain Bash command "$x" me); is 0 $? "a unit's session may: $x ($out)"; done
+for x in 'git worktree list' 'gh pr view 5 --json state' "$U clean c1 u1" "$U catch-up c1 u1" "ls -la \"$HOME/Library/Application Support/Claude/side-session-notes/local_803a0c6c-b24a\""; do out=$(plain Bash command "$x" me); is 0 $? "a unit's session may: $x ($out)"; done
 for x in local_x/../../y local_803a/notes.md ../; do plain Bash command "ls \"$HOME/Library/Application Support/Claude/side-session-notes/$x\"" me >/dev/null; is 2 $? "and nothing around it: $x"; done
 for x in 'set c1 u1 merged' 'set c1 u2 published --pr 4' 'unit c1 u9 --issue 1 --branch feat/x --files a' 'take c1 u1 --worktree /x' 'clean c1 u1'; do
   plain Bash command "$C $x" me >/dev/null; is 2 $? "a unit may not: campaign $x"

@@ -1167,7 +1167,7 @@ case "${W[0]}" in
   unit)
     case "$role:${W[1]:-}" in
       unit-session:start) copy_ignored; allow ;;
-      unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:catch-up|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
       unit-session:answer|conductor:answer)
         since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
