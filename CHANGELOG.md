@@ -3,6 +3,15 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.17.2] - 2026-12-29
+
+### Fixed
+
+- **tdd-team:** Never mark a unit as the lead
+- **tdd-team:** Publish a campaign recorded again
+- **tdd-team:** Read the new Xcode project file
+- **tdd-team:** Keep parameters not used yet
+
 ## [3.17.1] - 2026-12-29
 
 ### Fixed
