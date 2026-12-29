@@ -5,6 +5,8 @@
 #   unit start C U                                    take the unit: this worktree goes on its branch
 #   unit status C U                                   status, open questions, answers
 #   unit restack C U                                  its base is merged: move its own commits onto the default branch
+#   unit catch-up C U                               before the full check, nothing committed yet: move onto the default
+#                                                   branch when it has other files only, so step 10 repeats nothing
 #   unit clean C U                                   it is merged: remove its files here and leave its branch
 #   unit set C U running|waiting|blocked [--step TEXT] [--reason TEXT]     the last two need a reason
 #   unit ask C U --kind K --question TEXT --why TEXT --option KEY=LABEL --option KEY=LABEL... [--recommended KEY]
@@ -29,7 +31,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: unit start|status|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | decide C U --question T [--recommended T] --words T --source WHERE | check C U --head SHA" >&2; exit 2; }
+usage() { echo "usage: unit start|status|catch-up|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | decide C U --question T [--recommended T] --words T --source WHERE | check C U --head SHA" >&2; exit 2; }
 die() { echo "unit: $*" >&2; exit 1; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
 text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
@@ -38,7 +40,7 @@ text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
 cmd=$1; shift
 id="" unit="" qid="" state=""
 case "$cmd" in
-  start|restack|clean|status|set|ask|answered|answer|decide|check)
+  start|catch-up|restack|clean|status|set|ask|answered|answer|decide|check)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2 ;;
   stopped-here|running-here|ended-here) ;;
   *) usage ;;
@@ -188,6 +190,32 @@ case "$cmd" in
     status running "$(last_step)" ""
     echo "$unit: moved onto $base, verify it again" ;;
 
+  catch-up)   # never a reason to stop: what it cannot do here, merge-guard does after the commit, and the check then runs again
+    [ "$here_branch" = "$branch" ] || die "catch up $unit in its own worktree, on $branch"
+    later="merge-guard does it after the commit"
+    [ -z "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .stacked_on // empty' "$units")" ] || { echo "$unit: not moved, it is stacked on another unit"; exit 0; }
+    git fetch -q origin 2>/dev/null || { echo "$unit: not moved, cannot fetch origin: $later"; exit 0; }
+    base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+    n=$(git rev-list --count "HEAD..$base") || die "cannot compare with $base"
+    [ "$n" != 0 ] || { echo "$unit: up to date with $base"; exit 0; }
+    git merge-base --is-ancestor HEAD "$base" || { echo "$unit: not moved, it has commits of its own: $later"; exit 0; }
+    cd "$(git rev-parse --show-toplevel)" || die "cannot enter the worktree"
+    was=$(git rev-parse HEAD)
+    both=$(comm -12 <({ git diff --name-only --no-renames HEAD; git ls-files --others --exclude-standard; } | sort -u) <(git diff --name-only --no-renames HEAD "$base" | sort -u))
+    while IFS= read -r -d '' f; do   # a file git ignores here and the default branch now has: git would write over it
+      if [ -e "$f" ] || [ -L "$f" ]; then both="$both $f"; fi
+    done < <(git diff -z --name-only --no-renames --diff-filter=A HEAD "$base")
+    [ -z "$both" ] || { echo "$unit: not moved, $base changed files that this unit has too: $later"; exit 0; }
+    if git merge -q --ff-only "$base" >/dev/null 2>&1; then echo "$unit: moved onto $base ($n new commits), with its changes as they were"; exit 0; fi
+    # Git writes file by file and stops at one it may not write, such as a settings file the sandbox protects. None of
+    # these files is this unit's (checked above), so what was written is taken back.
+    [ "$(git rev-parse HEAD)" = "$was" ] || die "$unit moved only in part onto $base"
+    while IFS= read -r -d '' f; do rm -f -- "$f"; done < <(git diff -z --name-only --no-renames --diff-filter=A "$was" "$base")
+    while IFS= read -r -d '' f; do
+      git diff --quiet "$was" -- "$f" || git checkout -q "$was" -- "$f" || die "a move onto $base stopped halfway, and $f could not be put back"
+    done < <(git diff -z --name-only --no-renames --diff-filter=a "$was" "$base")
+    echo "$unit: not moved, git could not write every file of $base here: $later" ;;
+
   status)
     [ -f "$dir/status.json" ] || { echo "$unit: nothing reported yet"; exit 0; }
     jq -r --arg u "$unit" '"\($u): \(.state)" + (if .step != "" then " at \(.step)" else "" end) + (if .reason != "" then ": \(.reason)" else "" end)
@@ -245,8 +273,12 @@ case "$cmd" in
     [ "$here_branch" = "$branch" ] && [ "$gitdir" != "$common" ] || die "$unit is cleaned by its own session, in the worktree on $branch"
     [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")" = merged ] || die "$unit is not merged: nothing removed"
     [ -z "$(git status --porcelain)" ] || die "this worktree has uncommitted work: nothing removed"
+    # what is deleted here may be deleted outside the sandbox (campaign clean): only what was recorded in this very worktree
+    tree=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
+    [ ! -s "$common/tdd-team/artifacts.json" ] || jq -e --arg b "$branch" --arg t "$tree" 'all(.[]; .branch != $b or .root == $t)' "$common/tdd-team/artifacts.json" >/dev/null \
+      || die "files of $branch are recorded in another folder than $tree: nothing removed"
     "$BASH" "$here/artifact" clean --branch "$branch" --yes || die "its recorded files are still there"
-    tree=$(git rev-parse --show-toplevel); [ -L "$tree/.tdd-team" ] || rm -rf "${tree:?}/.tdd-team"
+    [ -L "$tree/.tdd-team" ] || rm -rf "${tree:?}/.tdd-team"
     git switch -q --detach || die "cannot leave $branch"
     echo "$unit: cleaned here; this session can be archived" ;;
 

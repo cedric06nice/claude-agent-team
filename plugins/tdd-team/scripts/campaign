@@ -14,8 +14,8 @@
 #   campaign may-push [ID UNIT]                      exit 0 when the branch checked out here, or that unit's, may be pushed
 #   campaign set ID UNIT STATE [--note TEXT] [--pr N]
 #   campaign status|sync|doctor ID
-#   campaign clean ID UNIT                           after its merge: remove what the unit made; exit 3 while the app
-#                                                    still has its worktree
+#   campaign clean ID UNIT                           after its merge: remove what the unit made; exit 3 when only its
+#                                                    own session can (no guard started this outside the sandbox)
 #   campaign close ID                                forget a campaign whose units are all cleaned
 #   campaign take|restacked …                        for scripts/unit only
 #
@@ -98,6 +98,9 @@ self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$
 here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
 . "$here/lock-lib.sh"
+# shellcheck source=plugins/tdd-team/scripts/outside.sh
+. "$here/outside.sh"
+[ "$cmd" != clean ] || outside_join campaign clean "$id" "$unit"
 
 if [ "$cmd" = check ]; then
   bad=0
@@ -257,7 +260,7 @@ case "$cmd" in
       if [ "$s" = running ] && [ -n "$(field "$u" stacked_on)" ] && is_merged "$(field "$u" stack)"; then
         echo "RESTACK $u: $(field "$u" stack) is merged, so tell its session: Restack campaign unit $id/$u"
       fi
-      [ "$s" = merged ] && echo "CLEAN $u: its pull request is merged, so tell its session: Clean up campaign unit $id/$u"
+      [ "$s" = merged ] && echo "CLEAN $u: its pull request is merged, so clean it now (step 6)"
       [ "$s" = planned ] || continue
       w=$(waits_for "$u" | paste -sd ',' - | sed 's/,/, /g')
       if [ -n "$w" ]; then echo "WAIT $u: $w"
@@ -353,7 +356,15 @@ case "$cmd" in
     if jq -e --arg b "$branch" 'any(.[]; .unit == $b)' "$common/tdd-team/devices.json" >/dev/null 2>&1; then
       "$BASH" "$here/devices" delete --unit "$branch" || die "$unit's simulators are still there"
     fi
-    if [ $own = 1 ]; then   # the conductor's sandbox cannot delete in another worktree, and need not
+    # Outside the sandbox (guard, outside.sh) this can clean the unit's worktree itself, without waking its session. The
+    # record is a file that a sandboxed command can write, so only ever in a folder the app made for this repository.
+    if [ $own = 1 ] && [ -n "${TDD_OUTSIDE_RUN:-}" ]; then
+      real=$(cd "$tree" && pwd -P) || real=""
+      case "${real#"${common%/.git}"/.claude/worktrees/}" in ""|*/*) ;;
+        *) if why=$(cd "$real" && "$BASH" "$here/unit" clean "$id" "$unit" 2>&1); then own=0; else echo "$why" >&2; fi ;;
+      esac
+    fi
+    if [ $own = 1 ]; then   # the conductor's sandbox cannot delete in another worktree
       echo "$unit: tell its session: Clean up campaign unit $id/$unit (or archive the session), then run this again"; exit 3
     fi
     if jq -e --arg b "$branch" 'any(.[]; .branch == $b)' "$common/tdd-team/artifacts.json" >/dev/null 2>&1; then

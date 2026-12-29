@@ -1150,9 +1150,9 @@ case "${W[0]}" in
         case " ${W[*]} " in *" --replaces "*) [ "${#W[@]}" -eq 5 ] && [ "${W[3]}" = --replaces ] && [ "${W[4]}" = "${leads:-}" ] \
           || deny "only the session that leads a campaign replaces its record: campaign new <new id> --replaces <the id it leads>" ;; esac
         allow ;;
-      conductor:clean)   # it deletes the unit's simulators, once it has seen that the unit is merged
-        cb=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
-        [ -z "$cb" ] || ! jq -e --arg b "$cb" 'any(.[]; .unit == $b)' "$(git_common "$root")/tdd-team/devices.json" >/dev/null 2>&1 || start_outside devices delete --unit "$cb"
+      conductor:clean)   # outside the sandbox: once it has seen that the unit is merged, it deletes its simulators and what it recorded in its worktree
+        [ "${#W[@]}" -eq 4 ] || deny "only 'campaign clean <id> <unit>'"
+        outside_start "$(git_common "$root")" "$root" "${W[@]}"
         allow ;;
       conductor:*) allow ;;
       unit-session:ready|unit-session:may-push|git-publisher:may-push) allow ;;
@@ -1167,7 +1167,7 @@ case "${W[0]}" in
   unit)
     case "$role:${W[1]:-}" in
       unit-session:start) copy_ignored; allow ;;
-      unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:catch-up|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
       unit-session:answer|conductor:answer)
         since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"

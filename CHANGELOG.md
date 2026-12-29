@@ -3,6 +3,18 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.18.0] - 2026-12-29
+
+### Added
+
+- **tdd-team:** Skip tests with nothing to mutate
+- **tdd-team:** Clean a merged unit in one go
+- **tdd-team:** Catch up before the full check
+
+### Fixed
+
+- **tdd-team:** Undo a move that git cannot finish
+
 ## [3.17.2] - 2026-12-29
 
 ### Fixed

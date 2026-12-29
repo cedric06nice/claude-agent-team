@@ -154,6 +154,20 @@ echo wip >"$w1/src/wip.ts"; out=$(unit "$w1" clean c1 u1); is 1 $? "uncommitted 
 out=$(unit "$w1" clean c1 u1); is 0 $? "unit clean: $out"
 [ ! -e "$w1/build/run" ] && [ ! -e "$w1/.tdd-team" ] && ok || ko 'its recorded files are gone'
 is '' "$(git -C "$w1" branch --show-current)" 'and its branch is free'
+# from outside the sandbox the campaign does the same itself, only in the app's own folders of this repository
+git -C "$w1" switch -q feat/12-cart; mkdir -p "$w1/build/run"; echo x >"$w1/build/run/log"; (cd "$w1" && "$shell" "$S/artifact" add build/run >/dev/null)
+cp "$cdir/units.json" "$tmp/u.json"; jq --arg t "$tmp/far" 'map(if .unit == "u1" then .worktree = $t else . end)' "$tmp/u.json" >"$cdir/units.json"
+git clone -q "$proj" "$tmp/far" 2>/dev/null; git -C "$tmp/far" switch -q -c feat/12-cart 2>/dev/null; mkdir -p "$tmp/far/.tdd-team"; printf '.tdd-team/\n' >>"$tmp/far/.git/info/exclude"
+out=$(cd "$cw" && TDD_OUTSIDE_RUN=1 "$shell" "$S/campaign" clean c1 u1 2>&1); is 3 $? "a folder elsewhere: $out"; [ -d "$tmp/far/.tdd-team" ] && ok || ko 'is never touched'
+cp "$tmp/u.json" "$cdir/units.json"; af="$proj/.git/tdd-team/artifacts.json"; cp "$af" "$tmp/a.json"
+jq --arg r "$tmp/far" '. + [{path: ($r + "/.tdd-team"), root: $r, branch: "feat/12-cart", added: "x"}]' "$tmp/a.json" >"$af"
+out=$(cd "$cw" && TDD_OUTSIDE_RUN=1 "$shell" "$S/campaign" clean c1 u1 2>&1); is 3 $? "a record of files elsewhere: $out"; has 'another folder' "$out" 'says why'
+[ -d "$tmp/far/.tdd-team" ] && [ -f "$w1/build/run/log" ] && ok || ko 'removes nothing'
+cp "$tmp/a.json" "$af"; cp -R "$proj/.git/tdd-team" "$tmp/before"
+out=$(cd "$cw" && TDD_OUTSIDE_RUN=1 "$shell" "$S/campaign" clean c1 u1 2>&1); is 0 $? "outside, in one go: $out"
+[ ! -e "$w1/build/run" ] && ok || ko 'its recorded files are gone'; is '' "$(git -C "$w1" branch --show-current)" 'and it left its branch'
+is cleaned "$(f u1 state)" 'cleaned in one go'; rm -rf "$proj/.git/tdd-team"; mv "$tmp/before" "$proj/.git/tdd-team"; git -C "$proj" branch -q feat/12-cart "$(f u1 merged_head)"
+(cd "$w1" && rm -rf build .tdd-team); jq 'map(select(.branch != "feat/12-cart"))' "$af" >"$tmp/x" && cp "$tmp/x" "$af"
 # the app keeps the folder and gives it to its next session
 git -C "$w1" switch -q -c claude/next; mkdir -p "$w1/build/run"; echo theirs >"$w1/build/run/log"; echo theirs >"$w1/src/theirs.ts"
 jq --arg p "$(cd "$w1" && pwd -P)" '. + [{path: ($p + "/build/run"), root: $p, branch: "feat/12-cart", added: "x"}]' "$proj/.git/tdd-team/artifacts.json" >"$tmp/x" && cp "$tmp/x" "$proj/.git/tdd-team/artifacts.json"
@@ -194,6 +208,39 @@ for a in '' 'nope' 'new' 'new "a b"' 'new ../x' 'unit c1' 'unit c1 U9 --issue 1 
   out=$(run "$@"); is 2 $? "usage: '$a' ($out)"
 done
 run status nope >/dev/null; is 1 $? 'unknown campaign'
+
+# --- catch-up: before the full check, onto a default branch that moved, changes and all ---------------------------------
+run new cu >/dev/null; run unit cu a1 --issue 40 --branch feat/40-a --files src/a40.ts >/dev/null
+wa="$proj/.claude/worktrees/a40"; git -C "$proj" worktree add -q --detach "$wa" origin/main; unit "$wa" start cu a1 >/dev/null
+is feat/40-a "$(git -C "$wa" branch --show-current)" 'the unit is at work'
+git clone -q "$tmp/origin.git" "$tmp/other" 2>/dev/null
+move() { mkdir -p "$tmp/other/${1%/*}"; echo "$2" >>"$tmp/other/$1"; git -C "$tmp/other" add -A; git -C "$tmp/other" commit -qm "$1"; git -C "$tmp/other" push -q origin HEAD:main 2>/dev/null; }
+tip() { git -C "$tmp/other" rev-parse HEAD; }
+out=$(unit "$wa" catch-up cu a1); is 0 $? "nothing new: $out"; has 'up to date' "$out" 'says so'
+move src/b41.ts new; echo mine >"$wa/src/a40.ts"; echo edit >>"$wa/src/shared.ts"
+out=$(unit "$wa" catch-up cu a1); is 0 $? "the default branch moved: $out"; has 'moved onto' "$out" 'and the unit with it'
+is "$(tip)" "$(git -C "$wa" rev-parse HEAD)" 'on the new commit'; [ -f "$wa/src/b41.ts" ] && ok || ko 'with its files'
+is 'mine edit' "$(cat "$wa/src/a40.ts") $(tail -1 "$wa/src/shared.ts")" 'its own changes stay'
+at=$(tip); move src/shared.ts theirs; before=$(git -C "$wa" status --porcelain)
+out=$(unit "$wa" catch-up cu a1); is 0 $? "a file both changed: $out"; has 'after the commit' "$out" 'is left for later'
+is "$at $before" "$(git -C "$wa" rev-parse HEAD) $(git -C "$wa" status --porcelain)" 'nothing moved'; hasnt theirs "$(cat "$wa/src/shared.ts")" 'nor mixed'
+git -C "$wa" checkout -q -- src/shared.ts; move src/a40.ts theirs
+out=$(unit "$wa" catch-up cu a1); is 0 $? "a new file both made: $out"; is mine "$(cat "$wa/src/a40.ts")" 'ours stays as it was'
+# git stops halfway at a file it may not write: what it wrote is taken back, and the unit's own work is not touched
+printf '1\n' >"$tmp/other/gone.txt"; move src/b42.ts one; rm "$tmp/other/gone.txt"; rm "$wa/src/a40.ts"; unit "$wa" catch-up cu a1 >/dev/null
+git -C "$tmp/other" rm -q --cached src/a40.ts; rm "$tmp/other/src/a40.ts"; move src/b43.ts one; unit "$wa" catch-up cu a1 >/dev/null; is "$(tip)" "$(git -C "$wa" rev-parse HEAD)" 'level again'
+echo mine >"$wa/src/a40.ts"; echo edit >>"$wa/src/shared.ts"; echo staged >"$wa/src/st.ts"; git -C "$wa" add src/st.ts
+printf 'x\n' >"$tmp/other/top.txt"; move src/b42.ts two; before=$(git -C "$wa" status --porcelain; cat "$wa/src/shared.ts" "$wa/src/b42.ts"); at=$(git -C "$wa" rev-parse HEAD)
+real=$(command -v git); mkdir "$tmp/half"
+printf '#!/bin/sh\ncase "$1" in merge) for f in src/b42.ts top.txt; do %s show "origin/main:$f" >"$f"; done; exit 128 ;; esac\nexec %s "$@"\n' "$real" "$real" >"$tmp/half/git"; chmod +x "$tmp/half/git"
+out=$(PATH="$tmp/half:$PATH" unit "$wa" catch-up cu a1); is 0 $? "stopped halfway: $out"; has 'could not write every file' "$out" 'says so'
+is "$before" "$(git -C "$wa" status --porcelain; cat "$wa/src/shared.ts" "$wa/src/b42.ts")" 'as before'; is "$at" "$(git -C "$wa" rev-parse HEAD)" 'on the old commit'; [ ! -e "$wa/top.txt" ] && ok || ko 'nothing of the others is left'
+echo '*.log' >>"$proj/.git/info/exclude"; echo kept >"$wa/run.log"; echo theirs >"$tmp/other/run.log"; move src/b44.ts one; [ -n "$(git -C "$tmp/other" ls-files run.log)" ] && ok || ko 'the default branch has the file'
+out=$(unit "$wa" catch-up cu a1); is kept "$(cat "$wa/run.log")" "an ignored file is never written over: $out"; rm "$wa/run.log"
+git -C "$wa" add -A; git -C "$wa" commit -qm own; at=$(git -C "$wa" rev-parse HEAD)
+out=$(unit "$wa" catch-up cu a1); is 0 $? "commits of its own: $out"; has 'commits of its own' "$out" 'are for merge-guard'; is "$at" "$(git -C "$wa" rev-parse HEAD)" 'and stay'
+out=$(CWD=$proj; unit "$proj" catch-up cu a1); is 1 $? "only in its own worktree: $out"
+mv "$tmp/origin.git" "$tmp/gone.git"; out=$(unit "$wa" catch-up cu a1); is 0 $? "no network never stops a unit: $out"; mv "$tmp/gone.git" "$tmp/origin.git"
 
 echo "campaign tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]
