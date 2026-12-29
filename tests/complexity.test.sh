@@ -44,12 +44,16 @@ struct V: View {
   var lookup: Int { switch self { case .a: 1
     case .b, .c: 2
     default: 3 } }
+  var said: String { switch self { case .a: "a \(n)"
+    case .b: "\(n) b \(m)"
+    case .c: "\(n)"
+    default: "" } }
   var worked: Int { switch self { case .a: if x { return 1 }; return 2
     case .b: return 2
     default: return 3 } }
 }
 SRC
-is 'f=2 body=4 init=1 go=6 inner=2 lookup=2 worked=4' "$(scores "$tmp/a.swift")" 'Swift'
+is 'f=2 body=4 init=1 go=6 inner=2 lookup=2 said=2 worked=4' "$(scores "$tmp/a.swift")" 'Swift'
 cat >"$tmp/a.dart" <<'SRC'
 @immutable
 class Cart<T> extends Base with M {
@@ -83,9 +87,13 @@ class A<T> extends B {
   get v(): Promise<{ a: string }> { return this.y ? a : b }
   static async m<T>(a: T): Promise<void> { for (const x of a) { promise.catch(() => {}) } }
 }
+const said = (k: K) => { switch (k) { case 1: return `a ${n}`
+  case 2: return `${n} b ${m}`
+  case 3: return `${n}`
+  default: return '' } }
 app.get('/', async (req, res) => { if (req) { res.send(`a ${req ? "}" : '{'} b`) } })
 SRC
-is 'run=2 pick=3 App=3 handle=3 v=2 m=2 (closure)=3' "$(scores "$tmp/a.tsx")" 'TypeScript'
+is 'run=2 pick=3 App=3 handle=3 v=2 m=2 said=2 (closure)=3' "$(scores "$tmp/a.tsx")" 'TypeScript'
 
 # --- the branch's own functions ----------------------------------------------------------
 fn() { printf 'export function %s(a: number) {\n' "$1"; local i; for ((i = 1; i < $2; i++)); do printf '  if (a > %s) go()\n' "$i"; done; printf '}\n'; }

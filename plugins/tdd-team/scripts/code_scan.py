@@ -63,7 +63,7 @@ class Lexer:
 
     def run(self, closer=None):
         """To the end, or to the bracket that closes an interpolation."""
-        s, n, depth, gap, bol = self.s, len(self.s), 0, True, True
+        s, n, depth, gap, bol = self.s, len(self.s), 0, True, closer is None   # what an interpolation holds starts no line
         while self.i < n:
             c, i = s[self.i], self.i
             if c.isspace():
@@ -142,6 +142,9 @@ class Lexer:
                 self.skip_to(self.i + len(opener))
                 self.run(closer)
                 self.skip_to(self.i + 1)
+            elif lang == "dart" and escape and (m := re.compile(r"\$([A-Za-z_]\w*)").match(s, self.i)):
+                self.add("id", m.group(1), True, False)   # '$name' uses it as '${name}' does
+                self.skip_to(m.end())
             elif escape and s.startswith(escape, self.i):
                 self.skip_to(min(self.i + len(escape) + 1, len(s)))
             else:
@@ -191,7 +194,7 @@ def tokens(src, lang):
 class Fn:
     def __init__(self, name, line, start):
         self.name, self.line, self.start = name, line, start
-        self.end = line
+        self.end, self.stop = line, start  # its last line and token
         self.score, self.body = 1, ""
         self.head, self.free = [], False   # its declaration, and whether it is outside every type
         self.owner, self.place = None, ""  # the type it is in, and the kind of block
@@ -204,6 +207,7 @@ class Type:
         rest = [t for t in head[k + 1:] if t.kind in ("id", "name") and t.text not in ALL_TYPES and t.text != "type"]
         self.name = rest[0].text if rest else ""
         self.line, self.head, self.owner = head[k].line, list(head), owner
+        self.at = -1          # the token that opens it
         self.conforms = any(t.text in (":", "extends", "implements", "with", "on") for t in head[k:])
 
 
@@ -351,7 +355,8 @@ class Scanner:
         return fn
 
     def finish(self, fn, k):
-        fn.end = self.toks[min(k, len(self.toks) - 1)].line
+        fn.stop = min(k, len(self.toks) - 1)
+        fn.end = self.toks[fn.stop].line
         fn.body = hashlib.sha1(" ".join(t.text for t in self.toks[fn.start:k + 1]).encode("utf-8", "replace")).hexdigest()
 
     def end_arrow(self, frame, k):
@@ -376,6 +381,7 @@ class Scanner:
         fr.own, fr.type = own, top.type
         if kind == "type":
             fr.type = Type(top.head, top.type)
+            fr.type.at = k
             self.types.append(fr.type)
         if switch:
             fr.cases = 0
