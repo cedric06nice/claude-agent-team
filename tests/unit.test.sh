@@ -132,6 +132,15 @@ prove test_suites:e2e passed; echo 2 >"$wt/src/b.ts"; out=$(ready); is 1 $? 'unc
 out=$(ready); is 0 $? "everything passed on this commit: $out"
 is ready "$(st state)" 'ready'; is "$head" "$(st commit)" 'for this commit'
 is approval "$(jq -r '.[0].state' "$main/.git/tdd-team/campaigns/c1/units.json")" 'and waits for approval'
+# the person asks for a change instead of saying yes: their words are kept, and the unit works again
+cp "$main/.git/tdd-team/campaigns/c1/units.json" "$tmp/units.waiting"; cp "$d/status.json" "$tmp/status.waiting"
+out=$(CWD=$main u decide c1 u1 --question 'What should change before the push?' --words 'fix items 2 and 3 first' --source "$L"); is 0 $? "a change asked for: $out"
+has 'campaign set c1 u1 running' "$out" 'and what comes next'; cq=$(printf '%s' "$out" | sed -n 's/^u1: \(q[0-9]*\) recorded.*/\1/p')
+is change "$(jq -r .kind "$d/questions/$cq.json")" 'not mistaken for a plan answer'
+has 'fix items 2 and 3 first' "$(u answered c1 u1 "$cq")" 'the unit reads their words'
+out=$(CWD=$main c set c1 u1 running); is 0 $? "at work again: $out"
+out=$(CWD=$main u decide c1 u1 --question x --words y --source "$L"); is 1 $? "only while it waits: $out"
+cp "$tmp/units.waiting" "$main/.git/tdd-team/campaigns/c1/units.json"; cp "$tmp/status.waiting" "$d/status.json"; rm -f "$d/questions/$cq.json" "$d/answers/$cq.json"
 [ -f "$d/evidence/$head.json" ] && ok || ko 'the evidence is kept with the unit'
 # a function over the limit is measured by the check itself: no run has to be recorded for it
 jq '.src = ["src/*"]' "$wt/.claude/paths.json" >"$tmp/p"; cp "$tmp/p" "$wt/.claude/paths.json"
@@ -264,6 +273,21 @@ echo 2026-01-01T00:00:00Z >"$main/.git/tdd-team/campaigns/c1/created"
 person 'Start it' human 2025-12-31T00:00:00Z; lead Bash command "$D" >/dev/null; is 2 $? 'words from before the plan settle nothing'
 person 'Start it'; out=$(lead Bash command "$D"); is 0 $? "the conductor records what the person settled with the plan: $out"
 lead Bash command "${D/Start it/Drop it}" >/dev/null; is 2 $? 'only in their words'
+# the plan changed after they answered: the replaced record still takes the words of that message
+ld() { plain Bash command "$1" "$2" "$main"; }
+cp "$main/.git/tdd-team/conductor" "$tmp/conductor.boss"; camps="$main/.git/tdd-team/campaigns"
+ld "$C new r1" lead9 >/dev/null; CWD=$main c new r1 >/dev/null; echo 2026-01-01T00:00:00Z >"$camps/r1/created"
+person 'Start it, and add 14'
+ld "$C new r2 --replaces c1" lead9 >/dev/null; is 2 $? 'only the campaign it leads'
+ld "$C new r2 --replaces r1" other9 >/dev/null; is 2 $? 'and never another session'
+out=$(ld "$C new r2 --replaces r1" lead9); is 0 $? "its own: $out"
+ld "git commit -m x" lead9 >/dev/null; is 2 $? 'still the conductor when the script refuses'
+CWD=$main c new r2 --replaces r1 >/dev/null
+RD="$U decide r2 u1 --question \"Keep it?\" --words \"Start it, and add 14\" --source \"$L\""
+out=$(ld "$RD" lead9); is 0 $? "one answer is enough: $out"
+person 'Start it, and add 14' human 2025-12-31T00:00:00Z; ld "$RD" lead9 >/dev/null; is 2 $? 'but none from before the first plan'
+out=$(ld "$C new r3 --replaces r2" lead9); is 0 $? "a second change: $out"
+rm -rf "$camps/r2"; cp "$tmp/conductor.boss" "$main/.git/tdd-team/conductor"; person 'Start it'
 rm "$main/.git/tdd-team/campaigns/c1/created" "$tmp/transcript.jsonl"
 bw="$main/.claude/worktrees/boss"; git -C "$main" worktree add -q --detach "$bw"   # where the app has it
 jq '.worktree_copy = ["deps"]' "$main/.claude/paths.json" >"$bw/.claude/paths.json"

@@ -970,6 +970,7 @@ allow verifier "swift test --filter 'AppTests/CartTests|AppTests/PriceTests'"
 deny  verifier 'swift test --filter AppTests/CartTests|AppTests/PriceTests'   # a real pipe
 deny  verifier 'swift test --filter AppTests/CartTests AppTests/PriceTests'
 deny  verifier "swift test --filter 'AppTests/.*'"
+deny  verifier "swift test --filter 'AppTests/(a|b)'"
 deny  verifier "swift test --filter 'AppTests/CartTests|'"
 deny  verifier "swift test --filter '|AppTests/CartTests'"
 tt 'swift test'
@@ -1092,6 +1093,8 @@ deny  committer "$T/device-run test_targeted AppTests/CartTests"
 deny  verifier "$T/device-run test_targeted"
 deny  verifier "$T/device-run test_targeted -x"
 deny  verifier "$T/device-run test_targeted ../a"
+allow test-reviewer "$T/device-run test_targeted 'AppTests/CartTests/total()' 'AppTests/CartTests/adds(count:to:)'"   # as Xcode writes them
+for x in "'A/b(\$x)'" "'A/b()c'" "'A/b(x)'" "'A/b(()'" "'A/b();ls'" "'()'" 'A/b()'; do deny test-reviewer "$T/device-run test_targeted $x"; done
 deny  verifier "$T/device-run test extra"
 deny  verifier "$T/device-run lint"
 deny  verifier "$T/device-run suite:nope"

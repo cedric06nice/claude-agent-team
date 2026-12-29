@@ -180,6 +180,11 @@ Mutation Score of Test Suite: 50%
 S
 fresh; out=$(gate mutation); has 'MUTATION: 50.00% (changed lines)' "$out" 'a score of the changed lines'; is '["Pk/P.swift","Pk/Package.swift"] changed' "$(ev '.checks.mutation | "\(.files | tojson) \(.runs[0].lines)"')" 'recorded as such'
 : >"$LOG"; gate mutation >/dev/null; is '' "$(cat "$LOG")" 'not run again'
+cp "$OUT/muter" "$OUT/muter.was"; { echo 'device-run: mutant left out, it does not compile: Pk/P.swift:5 changed ... to ..<'; cat "$OUT/muter.was"; } >"$OUT/muter"
+fresh; out=$(gate mutation); has 'MUTATION: 50.00%' "$out" 'the others have their score'; has 'not tested, the mutant does not compile: Pk/P.swift:5 changed ... to ..<' "$out" 'and it is named'
+has 'not tested, the mutant does not compile' "$(gate mutation)" 'the next time too'
+printf 'Muter has encountered an error: x\nThe build failed, sorry: error\n/x/P.swift:38:89: error: cannot convert value\n' >"$OUT/muter"; echo 1 >"$OUT/muter.rc"; fresh; out=$(gate mutation)
+has 'not run (Pk/P.swift, Pk/Package.swift: a mutant does not compile, so none ran: P.swift:38:89: error: cannot convert value)' "$out" 'says which line'; rm "$OUT/muter.rc"
 echo 'Mutation Score of Test Suite: 0%' >"$OUT/muter"; echo 'P.swift:3   RelationalOperatorReplacement   mutant survived' >>"$OUT/muter"
 out=$(gate mutation Pk/P.swift); has 'MUTATION: 0.00%' "$out" 'the file by name: run whole'; hasnt 'changed lines' "$out" 'and said so'
 fresh; echo 'device-run: no mutants on the changed lines (muter found 9 in these files)' >"$OUT/muter"; out=$(gate mutation); is 0 $? 'none on the changed lines'

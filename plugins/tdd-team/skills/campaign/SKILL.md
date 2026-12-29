@@ -24,7 +24,7 @@ When the plan and the preflight are both there, and not before, show the person 
 - every preflight gap with its fix, never one at a time. With a gap, ask for the fixes instead of the yes, and run it again until it says `PREFLIGHT: passed`;
 - once, what cannot be automated: the first folder-trust prompt, adding the folder in the app, macOS permission prompts, keeping the computer awake with the app open, and the merges.
 
-Ask once: "Start campaign <id> with these N units?" Their yes covers starting every unit of the plan, now and later as others merge. It never covers a push, a merge or an answer. A change they ask for goes into the record first (`close` this campaign, record a new id).
+Ask once: "Start campaign <id> with these N units?" Their yes covers starting every unit of the plan, now and later as others merge. It never covers a push, a merge or an answer. A change they ask for, or issues they add, goes into the record first: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" new <new id> --replaces <id>`, then every unit again. Never `close` it for that: only a replaced record still accepts the answers they gave in the same message.
 
 Then record every open decision the plan had, before you start its unit: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "<the decision, as you asked it>" --recommended "<what you recommended>" --words "<their exact words>" --source "<link to their message, or this session>"`, one call for each decision and unit it touches. Their yes to a plan whose message says it accepts your recommendations is an answer: those words go in. The unit reads it as it starts, so it neither guesses nor asks again. An answer the guard cannot find in their own messages (a choice on a card, for example): ask them to write it, in one line.
 
@@ -53,6 +53,11 @@ On a yes: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" approve <id> <unit> --head <
 2. `tdd-team:git-publisher`, CAMPAIGN mode: branch, sha, base branch, PR title and body, and the links of the filed issues. With a pull request already open: CAMPAIGN UPDATE mode and its number.
 3. `tdd-team:review-replier`, after an addressed review: the PR number, and each item with its fixing commit or answer.
 Then `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> published --pr <n>`, and give the PR's link.
+When they ask for a change instead of saying yes, record it, reopen the unit, then tell its session, in this order:
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "What should change before the push?" --words "<their exact words>" --source "<link or this session>"`. It prints the number, `q<N>`.
+2. `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> running`.
+3. Message the unit's session: `Changes asked on <id>/<unit>: q<N>.`
+Never publish before the unit is ready again and the person said yes to its new commit.
 The yes holds for that commit only: the guard lets these agents touch nothing but that unit's branch and pull request. If the branch moved, ask again. If one of them is refused, by the guard or by the app, report what was refused and why, and stop: no other session or command tries it instead.
 A unit that fixes a security advisory is never pushed: show the person how to publish it from the advisory page, in neutral words everywhere public.
 

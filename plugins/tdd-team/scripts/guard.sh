@@ -37,6 +37,7 @@ if [ -z "$agent" ]; then
   [ -n "$session" ] || exit 0
   said=$(jq -r '.tool_input.command // empty' <<<"$input")
   start_re="/scripts/unit\"? start " lead_re="/scripts/campaign\"? (new|lead) ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
+  swap_re="/scripts/campaign\"? new ([a-z0-9][a-z0-9._-]*) --replaces ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
   # only a linked worktree can be a unit's
   if [ "$gd" != "$common" ] && [[ $said =~ $start_re ]]; then
     mkdir -p "$gd/tdd-team" && printf '%s\n' "$session" >"$gd/tdd-team/unit-session" || exit 2
@@ -44,7 +45,15 @@ if [ -z "$agent" ]; then
     mkdir -p "$gd/tdd-team" && printf '%s %s\n' "$session" "${BASH_REMATCH[2]}" >"$gd/tdd-team/conductor" || exit 2
     agent=conductor
   fi
-  read -r leader leads 2>/dev/null <"$gd/tdd-team/conductor" || leader=""
+  read -r leader leads swapped 2>/dev/null <"$gd/tdd-team/conductor" || leader=""
+  if [[ $said =~ $swap_re ]]; then   # a plan recorded again: the marker keeps both names, in case the new record is refused
+    agent=conductor
+    if [ "$leader" = "$session" ] && [ "$leads" = "${BASH_REMATCH[2]}" ]; then
+      swapped=$leads leads=${BASH_REMATCH[1]}
+      printf '%s %s %s\n' "$session" "$leads" "$swapped" >"$gd/tdd-team/conductor" || exit 2
+    else leads=""; fi
+  fi
+  if [ -n "${swapped:-}" ] && [ ! -f "$common/tdd-team/campaigns/$leads/units.json" ]; then leads=$swapped; fi
   if [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ]; then agent=unit-session
   elif [ "$leader" = "$session" ] && [ -f "$common/tdd-team/campaigns/$leads/units.json" ]; then agent=conductor; fi
   [ -n "$agent" ] || exit 0
@@ -588,8 +597,9 @@ is_suite() {
 # test ids (test-select prints the expanded command). A word that is exactly {tests} takes one or more ids;
 # a word with text around it (-only-testing:{tests}) repeats once per id; {tests:|} is one word of ids
 # joined by |. Every other word must match the template exactly. An id is a test file path or a
-# Target/Class name: letters, digits and _ . / - only, never an option, never a .. segment.
-TEST_ID_RE='^[A-Za-z0-9_./-]+$'
+# Target/Class name: letters, digits and _ . / - only, never an option, never a .. segment. A Swift Testing function
+# may end in its brackets, as Xcode writes it: Target/Suite/name() or name(label:).
+TEST_ID_RE='^[A-Za-z0-9_./-]+([(]([A-Za-z_][A-Za-z0-9_]*:)*[)])?$'
 test_id() { [[ $1 =~ $TEST_ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; }
 is_targeted() {   # commands.test_targeted, or the "test_targeted" of a final suite with a runner of its own
   local n t
@@ -1135,6 +1145,10 @@ case "${W[0]}" in
         since=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .ready_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} is not waiting for approval"
         said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own yes, exactly as they wrote it in this session after the unit was ready"
+        allow ;;
+      conductor:new)   # a replaced record passes its age on, so only the session that leads it may replace it
+        case " ${W[*]} " in *" --replaces "*) [ "${#W[@]}" -eq 5 ] && [ "${W[3]}" = --replaces ] && [ "${W[4]}" = "${leads:-}" ] \
+          || deny "only the session that leads a campaign replaces its record: campaign new <new id> --replaces <the id it leads>" ;; esac
         allow ;;
       conductor:clean)   # it deletes the unit's simulators, once it has seen that the unit is merged
         cb=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .branch' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)

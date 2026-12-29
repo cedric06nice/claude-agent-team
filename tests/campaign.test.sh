@@ -167,6 +167,18 @@ is cleaned "$(f u1 state)" 'cleaned'
 git -C "$proj" rev-parse -q --verify refs/heads/feat/12-cart >/dev/null && ko 'the branch stayed' || ok
 git -C "$proj" rev-parse -q --verify refs/heads/feat/15-badge >/dev/null && ok || ko 'another unit lost its branch'
 out=$(run close c1); is 1 $? "units still open: $out"
+# a plan that changed before any unit started: the new record is as old as the first, so the same message still answers it
+camps="$proj/.git/tdd-team/campaigns"
+run new p1 >/dev/null; run unit p1 u1 --issue 90 --branch feat/90-x --files src/p.ts >/dev/null; echo 2026-01-02T03:04:05Z >"$camps/p1/created"
+out=$(run new p1 --replaces p1); is 1 $? "an id of its own: $out"; [ -f "$camps/p1/units.json" ] && ok || ko 'and the record stays'
+out=$(run new c1 --replaces p1); is 1 $? "an id in use: $out"; [ -f "$camps/p1/units.json" ] && ok || ko 'nothing lost'; [ ! -e "$camps/p1/.lock" ] && ok || ko 'nor left locked'
+out=$(run new p2 --replaces gone); is 1 $? "no such campaign: $out"; [ ! -e "$camps/p2" ] && ok || ko 'nothing made'
+out=$(run new p2 --replaces p1); is 0 $? "replaced: $out"; has 'every decision again' "$out" 'says what to record'
+is 2026-01-02T03:04:05Z "$(cat "$camps/p2/created")" 'as old as the first'; [ ! -e "$camps/p1" ] && ok || ko 'the first is gone'
+is '[]' "$(cat "$camps/p2/units.json")" 'its units are recorded again'
+run unit p2 u1 --issue 90 --branch feat/90-x --files src/p.ts >/dev/null; jq '.[0].state = "running"' "$camps/p2/units.json" >"$tmp/x" && cp "$tmp/x" "$camps/p2/units.json"
+out=$(run new p3 --replaces p2); is 1 $? "a unit is at work: $out"; has 'u1 (running)' "$out" 'names it'; [ ! -e "$camps/p3" ] && [ -f "$camps/p2/units.json" ] && ok || ko 'both as they were'
+run new p4 --with p2 >/dev/null; is 2 $? 'no other option'; rm -rf "$camps/p2"
 jq 'map(.state = "cleaned")' "$cdir/units.json" >"$tmp/x" && cp "$tmp/x" "$cdir/units.json"
 out=$(run close c1); is 0 $? "close: $out"; [ ! -e "$cdir" ] && ok || ko 'the record is gone'
 
