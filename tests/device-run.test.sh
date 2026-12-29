@@ -323,7 +323,7 @@ if [ "$1" = mutate-without-running ]; then
   echo 'In total, Muter discovered 1 Swift files'; mkdir -p "$m/MyApp"; cp "$SWIFT_IN" "$m/$f"
   jq -n --arg p "$m" --arg f "$f" --slurpfile s "$SNAPS" '{mutatedProjectPath: $p, projectCoverage: 0, ignoredMutants: [], mappings: [{filePath: "\($p)/\($f)", mappings: ($s[0] | map(. + {filePath: "\($p)/\($f)", mutationOperatorId: "Op"}))}]}' >muter-mappings.json; exit
 fi
-n=$(grep -nE 'activeMutant == [0-9]+ [{][^}]*BAD' "$m/$f" | head -1 | cut -d: -f1)
+n=$(awk '/activeMutant == [0-9]+ [{][^}]*BAD/ || (own && /BAD/) { print NR; exit } { own = /activeMutant == [0-9]+ [{]$/ }' "$m/$f")
 if [ -n "$n" ]; then
   c=$(awk -v n="$n" 'NR == n { print index($0, "BAD") }' "$m/$f")
   printf 'error: SwiftCompile normal arm64 x failed with a nonzero exit code\n\033[31m%s:%s:%s: error: cannot convert value\033[0m\n %s |  code\nerror: Build failed\n' "$m/$f" "$n" "$c" "$n"; exit 1
@@ -344,6 +344,12 @@ snap '[[7, "BAD<", "..."], [8, "OK", "KO", "off"], [9, "BAD<", "...", "off"]]'; 
 printf '%s\n' 'y = { if __SwiftMutator.activeMutant == 7 {0 BAD 1} else {0 BAD 1}}' >"$SWIFT_IN"; snap '[[7, "BAD 1} else", "x"]]'
 out=$(lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "its change is not in its code: $out"; [ "$(grep -c '<run-without' "$MUTER_LOG")" = 1 ] && ok || ko 'stops as before'
 printf '%s\n' 'y = { if __SwiftMutator.activeMutant == 7 {0 BAD 1 BAD 2} else {0}}' >"$SWIFT_IN"; snap '[[7, "BAD", "x"], [8, "OK", "KO"]]'; lines MyApp/L.swift >/dev/null; [ $? -eq 1 ] && ok || ko 'twice in it: no guess'
+# muter's other form, for a whole statement: the code on a line of its own
+printf '%s\n' 'if __SwiftMutator.activeMutant == 6 {' 'x = a > b ? { 1 }() : f(0 ... m)' '} else if __SwiftMutator.activeMutant == 7 {' 'x = a >= b ? { 1 }() : f(0 BAD< m)' '} else {' 'x = a >= b ? { 1 }() : f(0 ... m)' '}' >"$SWIFT_IN"
+snap '[[6, ">", ">="], [7, "BAD<", "..."]]'; out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "a block of its own: $out"; has '[6]' "$out" 'the rest of it is tested'
+[ "$(cat "$SWIFT_OUT")" = "$(sed 's/BAD</.../' "$SWIFT_IN")" ] && ok || ko "only that line changed: $(cat "$SWIFT_OUT")"
+printf '%s\n' 'if __SwiftMutator.activeMutant == 7 {' 'x = 1' '} else {' 'x = 2' '}' 'y = 0 BAD< 1' >"$tmp/behind.swift"
+[ -z "$(eval "$(sed -n '/^in_block()/,/^}/p' "$dr")"; in_block "$tmp/behind.swift" 6)" ] && ok || ko 'a line behind the block is no mutant'
 mv "$tmp/bin/muter.lines" "$tmp/bin/muter"
 out=$(MUTER_FAIL=1 lines MyApp/L.swift); [ $? -eq 255 ] && ok || ko "the first step fails: $out"; hasnt '<run' "$(cat "$MUTER_LOG")" 'nothing after it'
 sed -i.bak 's/^exclude:$/exclude: [a,/' "$w/muter.conf.yml"; out=$(lines MyApp/L.swift); has 'cannot be rewritten' "$out" 'a list over several lines'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko "run whole: $(cat "$MUTER_LOG")"

@@ -403,15 +403,39 @@ in_branch() {
     }
     { print }' "$1"
 }
+# in_block FILE LINE [AFTER BEFORE] : the same for the other form, a whole statement: its code is on lines of its own
+# below "…activeMutant == 16 {"
+in_block() {
+  L=$2 AFTER=${3:-} BEFORE=${4:-} awk '
+    { line[NR] = $0 }
+    END {
+      L = ENVIRON["L"] + 0; a = ENVIRON["AFTER"]
+      for (h = L - 1; h > 0; h--) if (line[h] ~ /activeMutant == [0-9]+ [{][[:space:]]*$/) break
+      if (h < 1) exit 1
+      deep = 1
+      for (e = h + 1; e <= NR; e++) {
+        for (i = 1; i <= length(line[e]); i++) { ch = substr(line[e], i, 1); if (ch == "{") deep++; if (ch == "}" && --deep == 0) break }
+        if (deep == 0) break
+      }
+      if (deep || L >= e) exit 1   # the line is behind that block: no code of a mutant
+      if (a == "") { match(line[h], /== [0-9]+/); print substr(line[h], RSTART + 3, RLENGTH - 3); exit }
+      for (i = h + 1; i < e; i++) for (t = line[i]; (k = index(t, a)) > 0; t = substr(t, k + length(a))) { n++; at = i }
+      if (n != 1) exit 1
+      k = index(line[at], a); line[at] = substr(line[at], 1, k - 1) ENVIRON["BEFORE"] substr(line[at], k + length(a))
+      for (i = 1; i <= NR; i++) print line[i]
+    }' "$1"
+}
 drop_broken() {   # after a build that failed (step2.log): take the mutants it names out of the copy and of plan.json; 1 when there are none
-  local top f l c id one found=1 done=" "
+  local top f l c id one after before block found=1 done=" "
   top=$(jq -r '.mutatedProjectPath | rtrimstr("/") + "/"' plan.json)
   while IFS=$'\t' read -r f l c; do
     [[ $f == "$top"* ]] && [ -f "$f" ] && [ ! -L "$f" ] || continue
-    id=$(in_branch "$f" "$l" "$c"); [ -n "$id" ] || return 1
+    block=0 id=$(in_branch "$f" "$l" "$c"); [ -n "$id" ] || { block=1; id=$(in_block "$f" "$l"); }
+    [ -n "$id" ] || return 1
     [[ $done != *" $id "* ]] || continue
     one=$(jq -c --arg f "$f" --argjson i "$id" '[.mappings[].mappings[] | select(.id == $i and .filePath == $f)] | if length == 1 then .[0] else empty end' muter-mappings.json) && [ -n "$one" ] || return 1
-    in_branch "$f" "$l" "$c" "$id" "$(jq -r '.snapshot.after // ""' <<<"$one")" "$(jq -r '.snapshot.before // ""' <<<"$one")" >fixed.swift || return 1
+    after=$(jq -r '.snapshot.after // ""' <<<"$one") before=$(jq -r '.snapshot.before // ""' <<<"$one"); [ -n "$after" ] || return 1
+    if [ "$block" = 1 ]; then in_block "$f" "$l" "$after" "$before"; else in_branch "$f" "$l" "$c" "$id" "$after" "$before"; fi >fixed.swift || return 1
     cat fixed.swift >"$f" && rm fixed.swift || return 1
     done="$done$id " found=0
     # one off the changed lines was in the way too, but would not have been tested
