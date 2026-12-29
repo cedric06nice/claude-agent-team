@@ -202,7 +202,7 @@ class Fn:
 
 class Type:
     def __init__(self, head, owner):
-        k = next((i for i, t in enumerate(head) if t.kind == "id" and t.text in ALL_TYPES), 0)
+        k = next((i for i, t in enumerate(head) if t.kind == "id" and t.text in ALL_TYPES and not (i and head[i - 1].text == "import")), 0)   # not "import class Foundation.X"
         self.extends = head[k].text == "extension" and head[k + 1:k + 2] and head[k + 1].text != "type"
         rest = [t for t in head[k + 1:] if t.kind in ("id", "name") and t.text not in ALL_TYPES and t.text != "type"]
         self.name = rest[0].text if rest else ""

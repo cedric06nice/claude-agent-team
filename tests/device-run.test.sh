@@ -393,6 +393,7 @@ struct Card: View {
 }
 S
 cat >"$SWIFT_IN" <<'S'
+import class Foundation.ProcessInfo
 struct Card: View {
   var title: some View { // BADHERE
     VStack { if __SwiftMutator.activeMutant == 1 {
@@ -416,9 +417,10 @@ S
 cp "$w/MyApp/L.swift" "$tmp/L"; cp "$tmp/orig.swift" "$w/MyApp/L.swift"
 at=3; snap '[[1, ">=", ">"], [2, ">=", ">"], [3, "-", "+"]]'; jq '.[1].position.line = 99' "$SNAPS" >"$tmp/s" && mv "$tmp/s" "$SNAPS"
 sed -i.bak "s/(own \&\& \/BAD\/)/\/BADHERE\/ || (own \&\& \/BAD\/)/" "$tmp/bin/muter"; rm "$tmp/bin/muter.bak"
+# (muter puts an import at the top, which has the word class in it)
 out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "an error on the function: $out"; has '[3]' "$out" 'the mutant of the other function is tested'
 has '(with all of title: Swift does not say which part)' "$out" 'the function is named'; [ "$(grep -c 'left out' <<<"$out")" = 1 ] && ok || ko "the one off the changed lines is not: $out"
-sed -n '1,8p' "$SWIFT_OUT" | cmp -s - <(sed -n '1,7p' "$tmp/orig.swift"; echo '  func kept() -> Int {') && ok || ko "both functions have their own code: $(cat "$SWIFT_OUT")"
+sed -n '2,9p' "$SWIFT_OUT" | cmp -s - <(sed -n '1,7p' "$tmp/orig.swift"; echo '  func kept() -> Int {') && ok || ko "both functions have their own code: $(cat "$SWIFT_OUT")"
 has 'activeMutant == 3' "$(cat "$SWIFT_OUT")" 'the third keeps its mutant'; [ "$(grep -c '<run-without' "$MUTER_LOG")" = 2 ] && ok || ko 'one more build'
 sed -i.bak 's/ [/][/] BADHERE//; 1s/$/ \/\/ BADHERE/' "$SWIFT_IN"; out=$(lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "an error in no function: $out"; hasnt 'Mutation Score' "$out" 'gives no score'
 cp "$tmp/L" "$w/MyApp/L.swift"
