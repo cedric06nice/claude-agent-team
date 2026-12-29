@@ -370,8 +370,60 @@ only_these() {   # only_these FROM TO : the configuration FROM for the files in 
         { print }' "$1" >"$2" && { echo 'coverageThreshold: -1'; echo "exclude: $others"; } >>"$2" ;;
   esac
 }
+# A mutant that does not compile stops the build, and with it every other one: the code of all of them is in one copy.
+# in_branch FILE LINE COL                the number of the mutant whose code stands there, "if __SwiftMutator.activeMutant == 62 {…}"
+# in_branch FILE LINE COL ID AFTER BEFORE   the file with BEFORE instead of AFTER in the code of mutant ID, so that it builds
+#                                        again; 1 when that code is not on the one line, or AFTER is not in it exactly once
+in_branch() {
+  L=$2 C=$3 ID=${4:-} AFTER=${5:-} BEFORE=${6:-} awk '
+    function spot(s, id,   p, t, off) {   # where the text behind "activeMutant == ID" starts, 0 when it is not there
+      off = 0; t = s
+      while (match(t, /activeMutant == [0-9]+/)) {
+        p = substr(t, RSTART + 16, RLENGTH - 16) + 0; off += RSTART + RLENGTH - 1; t = substr(t, RSTART + RLENGTH)
+        n++; seen[n] = p; at[n] = off
+        if (id != "" && p == id) return off + 1
+      }
+      return 0
+    }
+    ENVIRON["ID"] == "" && NR == ENVIRON["L"] {
+      spot($0, ""); hit = n == 1 ? seen[1] : ""
+      for (i = 1; i <= n && n > 1; i++) if (at[i] < ENVIRON["C"]) hit = seen[i]
+      if (hit != "") print hit
+      exit
+    }
+    ENVIRON["ID"] == "" { next }
+    NR == ENVIRON["L"] {
+      from = spot($0, ENVIRON["ID"]); if (!from) exit 1
+      while (from <= length($0) && substr($0, from, 1) != "{") from++
+      for (to = from; to <= length($0); to++) { ch = substr($0, to, 1); if (ch == "{") deep++; if (ch == "}" && --deep == 0) break }
+      if (from > length($0) || to > length($0)) exit 1
+      code = substr($0, from, to - from + 1); a = ENVIRON["AFTER"]; k = index(code, a)
+      if (a == "" || !k || index(substr(code, k + length(a)), a)) exit 1
+      print substr($0, 1, from - 1) substr(code, 1, k - 1) ENVIRON["BEFORE"] substr(code, k + length(a)) substr($0, to + 1); next
+    }
+    { print }' "$1"
+}
+drop_broken() {   # after a build that failed (step2.log): take the mutants it names out of the copy and of plan.json; 1 when there are none
+  local top f l c id one found=1 done=" "
+  top=$(jq -r '.mutatedProjectPath | rtrimstr("/") + "/"' plan.json)
+  while IFS=$'\t' read -r f l c; do
+    [[ $f == "$top"* ]] && [ -f "$f" ] && [ ! -L "$f" ] || continue
+    id=$(in_branch "$f" "$l" "$c"); [ -n "$id" ] || return 1
+    [[ $done != *" $id "* ]] || continue
+    one=$(jq -c --arg f "$f" --argjson i "$id" '[.mappings[].mappings[] | select(.id == $i and .filePath == $f)] | if length == 1 then .[0] else empty end' muter-mappings.json) && [ -n "$one" ] || return 1
+    in_branch "$f" "$l" "$c" "$id" "$(jq -r '.snapshot.after // ""' <<<"$one")" "$(jq -r '.snapshot.before // ""' <<<"$one")" >fixed.swift || return 1
+    cat fixed.swift >"$f" && rm fixed.swift || return 1
+    done="$done$id " found=0
+    # one off the changed lines was in the way too, but would not have been tested
+    if jq -e --argjson i "$id" 'any(.mappings[].mappings[]; .id == $i)' plan.json >/dev/null; then
+      echo "device-run: mutant left out, it does not compile: ${f#"$top"}:$(jq -r '"\(.position.line) \(.snapshot.description // .mutationOperatorId // "")"' <<<"$one")"
+      jq --argjson i "$id" '.mappings |= (map(.mappings |= map(select(.id != $i))) | map(select(.mappings != [])))' plan.json >plan.new && mv plan.new plan.json || return 1
+    fi
+  done < <(sed $'s/\033\\[[0-9;]*m//g' step2.log | sed -nE $'s/^[[:space:]]*(\\/.*\\.swift):([0-9]+):([0-9]+): error: .*/\\1\t\\2\t\\3/p' | sort -u)
+  return "$found"
+}
 by_lines() {   # both steps of muter, and between them only the mutants that touch a changed line stay in its plan
-  local plan=muter-mappings.json n seen want
+  local plan=muter-mappings.json n seen want try
   trap - EXIT INT TERM
   "${W[0]}" mutate-without-running -c "$mconf" ${flags[@]+"${flags[@]}"} 2>&1 | tee step1.log; n=${PIPESTATUS[0]}
   # muter leaves some files out by their names (/Build/, /Spec/, …) unless they are on its command line
@@ -393,7 +445,12 @@ by_lines() {   # both steps of muter, and between them only the mutants that tou
     | .ignoredMutants = []' "$plan" >plan.json || { echo "muter's plan could not be read"; return 1; }
   if jq -e '.mappings == []' plan.json >/dev/null; then echo "$nothing (muter found $n in these files)"; return 0; fi
   echo "device-run: $(jq '[.mappings[].mappings | length] | add' plan.json) of $n mutants on the changed lines"
-  "${W[0]}" run-without-mutating -c "$mconf" ${flags[@]+"${flags[@]}"} plan.json
+  for try in 1 2 3 4 5 6; do   # the compiler may name one broken file per build
+    "${W[0]}" run-without-mutating -c "$mconf" ${flags[@]+"${flags[@]}"} plan.json 2>&1 | tee step2.log; n=${PIPESTATUS[0]}
+    [ "$n" != 0 ] && [ "$try" -lt 6 ] && ! mutation_ran <step2.log && drop_broken || return "$n"
+    jq -e '.mappings != []' plan.json >/dev/null || { echo "device-run: no score: none of the mutants on the changed lines compiles"; return 1; }
+    echo "device-run: building again without them"
+  done
 }
 
 case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac

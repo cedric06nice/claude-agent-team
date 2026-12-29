@@ -493,14 +493,16 @@ mutation() {
       case "$part" in *": no "*) one='{"killed": 0, "valid": 0, "survivors": []}' ;; esac
       [ -n "$one" ] || one=$(score "$log" "$files")
       [ -n "$one" ] || unread="$unread $log"
-      one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" --arg p "$part" '{files: $f} + (if $p != "" then {lines: "changed"} else {} end) + ($o // {unread: true})')
+      l=$(plain "$log" | sed -n 's/^device-run: mutant left out, it does not compile: //p' | jq -R . | jq -sc .)
+      one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" --arg p "$part" --argjson x "$l" '{files: $f} + (if $x != [] then {left_out: $x} else {} end) + (if $p != "" then {lines: "changed"} else {} end) + ($o // {unread: true})')
       got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); timed mutation passed $took
       l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
         | {files: (($m.files // []) + $f | unique), runs: (($m.runs // []) + [$o])}')
       record mutation ran "$(command_of "mutation:$n")" "$l" no
     else   # the tool's own words: its first line about an error, else its last one
       why=$(plain "$log" | grep -vE '^([[:space:]]*|device-run: .*|.*Muter has encountered an error.*)$' >"$dir/said"; grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" "$dir/said" || tail -n 1 "$dir/said")
-      ! plain "$log" | grep -q '^device-run: no score' || why="tests outside these files fail without any mutant, log: $log"
+      l=$(plain "$log" | grep -m 1 -oE '[^/[:space:]]+\.swift:[0-9]+:[0-9]+: error: .*'); [ -z "$l" ] || why="a mutant does not compile, so none ran: $l"
+      ! plain "$log" | grep -q '^device-run: no score: tests' || why="tests outside these files fail without any mutant, log: $log"
       [ -n "$why" ] && [ $rc != 124 ] || why=$(plain "$log" | tail -1)
       missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:200}"; timed mutation blocked $took
       l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
@@ -516,6 +518,7 @@ mutation() {
   pct=$(awk -v k="${total%%$'\t'*}" -v v="$t0" 'BEGIN { printf "%.2f", k * 100 / v }') min=$(cfg '.mutation_min // empty')
   if [ -n "$min" ] && below "$pct" "$min"; then say "MUTATION: $pct%$part, below mutation_min $min"; fail "mutation score"; else say "MUTATION: $pct%$part"; fi
   l=$(jq -r '.[].survivors[]' <<<"$got"); [ -z "$l" ] || say "$(sed 's/^/  survived: /' <<<"$l")"
+  l=$(jq -r '.[] | .left_out // [] | .[]' <<<"$got"); [ -z "$l" ] || say "$(sed 's/^/  not tested, the mutant does not compile: /' <<<"$l")"
 }
 
 # --- the order: what is quick first, what is slow only when the rest passed ----------------------------------------------

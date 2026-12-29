@@ -314,6 +314,37 @@ ln -s O.swift "$w/MyApp/Link.swift"; lines MyApp/L.swift >/dev/null; has '"./MyA
 git -C "$w" checkout -q -- MyApp/L.swift; { echo 'import Foundation'; echo '  // why'; echo; cat "$w/MyApp/L.swift"; } >"$w/MyApp/L2" && mv "$w/MyApp/L2" "$w/MyApp/L.swift"
 out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'only a comment, an import and an empty line'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'; echo x >>"$w/MyApp/L.swift"
 out=$(MUTER_FILE=MyApp/O.swift lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "a plan with other files: $out"; hasnt 'Mutation Score' "$out" 'gives no score'
+# a mutant that does not compile stops the build of all: it goes, and the rest run
+cp "$tmp/bin/muter" "$tmp/bin/muter.lines"
+cat >"$tmp/bin/muter" <<'X'
+#!/usr/bin/env bash
+echo "<$1>" >>"$MUTER_LOG"; m="${PWD}_mutated" f=MyApp/L.swift
+if [ "$1" = mutate-without-running ]; then
+  echo 'In total, Muter discovered 1 Swift files'; mkdir -p "$m/MyApp"; cp "$SWIFT_IN" "$m/$f"
+  jq -n --arg p "$m" --arg f "$f" --slurpfile s "$SNAPS" '{mutatedProjectPath: $p, projectCoverage: 0, ignoredMutants: [], mappings: [{filePath: "\($p)/\($f)", mappings: ($s[0] | map(. + {filePath: "\($p)/\($f)", mutationOperatorId: "Op"}))}]}' >muter-mappings.json; exit
+fi
+n=$(grep -nE 'activeMutant == [0-9]+ [{][^}]*BAD' "$m/$f" | head -1 | cut -d: -f1)
+if [ -n "$n" ]; then
+  c=$(awk -v n="$n" 'NR == n { print index($0, "BAD") }' "$m/$f")
+  printf 'error: SwiftCompile normal arm64 x failed with a nonzero exit code\n\033[31m%s:%s:%s: error: cannot convert value\033[0m\n %s |  code\nerror: Build failed\n' "$m/$f" "$n" "$c" "$n"; exit 1
+fi
+cat "$m/$f" >"$SWIFT_OUT"; jq -c '[.mappings[].mappings[].id]' "${!#}"; echo 'Mutation Score of Test Suite: 100%'
+X
+export SWIFT_IN="$tmp/in.swift" SWIFT_OUT="$tmp/out.swift" SNAPS="$tmp/snaps"
+at=$(wc -l <"$w/MyApp/L.swift" | tr -d ' ')   # the changed line
+snap() { jq -n --argjson n "$at" --argjson o "$1" '$o | map({id: .[0], position: {line: (if .[3] == "off" then 1 else $n end)}, snapshot: {after: .[1], before: .[2], description: "changed \(.[2]) to \(.[1])"}})' >"$SNAPS"; }
+printf '%s\n' 'let x = "é", y = { if __SwiftMutator.activeMutant == 7 { f("a", 0 BAD< m) } else if __SwiftMutator.activeMutant == 8 { f("a", 1 OK m) } else { f("a", 0 ... m) }}' 'z' 'v = { if __SwiftMutator.activeMutant == 9 { 0 BAD< 2 } else { 0 ... 2 }}' >"$SWIFT_IN"
+snap '[[7, "BAD<", "..."], [8, "OK", "KO"], [9, "BAD<", "...", "off"]]'
+out=$(lines MyApp/L.swift); is0=$?; [ $is0 -eq 0 ] && ok || ko "the rest is tested: $out"; has '[8]' "$out" 'without the broken one'
+has "device-run: mutant left out, it does not compile: MyApp/L.swift:$at changed ... to BAD<" "$out" 'which is named'
+[ "$(grep -c 'left out' <<<"$out")" = 1 ] && ok || ko "one off the changed lines is only made to build: $out"
+[ "$(cat "$SWIFT_OUT")" = "$(sed 's/BAD</.../' "$SWIFT_IN")" ] && ok || ko "only that code changed: $(cat "$SWIFT_OUT")"
+[ "$(grep -c '<run-without' "$MUTER_LOG")" = 3 ] && ok || ko "a build for each: $(cat "$MUTER_LOG")"
+snap '[[7, "BAD<", "..."], [8, "OK", "KO", "off"], [9, "BAD<", "...", "off"]]'; out=$(lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "none left: $out"; has 'none of the mutants on the changed lines compiles' "$out" 'is not a pass'; hasnt 'Mutation Score' "$out" 'and has no score'
+printf '%s\n' 'y = { if __SwiftMutator.activeMutant == 7 {0 BAD 1} else {0 BAD 1}}' >"$SWIFT_IN"; snap '[[7, "BAD 1} else", "x"]]'
+out=$(lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "its change is not in its code: $out"; [ "$(grep -c '<run-without' "$MUTER_LOG")" = 1 ] && ok || ko 'stops as before'
+printf '%s\n' 'y = { if __SwiftMutator.activeMutant == 7 {0 BAD 1 BAD 2} else {0}}' >"$SWIFT_IN"; snap '[[7, "BAD", "x"], [8, "OK", "KO"]]'; lines MyApp/L.swift >/dev/null; [ $? -eq 1 ] && ok || ko 'twice in it: no guess'
+mv "$tmp/bin/muter.lines" "$tmp/bin/muter"
 out=$(MUTER_FAIL=1 lines MyApp/L.swift); [ $? -eq 255 ] && ok || ko "the first step fails: $out"; hasnt '<run' "$(cat "$MUTER_LOG")" 'nothing after it'
 sed -i.bak 's/^exclude:$/exclude: [a,/' "$w/muter.conf.yml"; out=$(lines MyApp/L.swift); has 'cannot be rewritten' "$out" 'a list over several lines'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko "run whole: $(cat "$MUTER_LOG")"
 printf '{"executable": "x", "exclude": ["L.swift"]}' >"$w/muter.conf.json"; rm "$w/muter.conf.yml" "$w/muter.conf.yml.bak"; lines MyApp/L.swift >/dev/null; [ "$(jq -c '[.exclude, .coverageThreshold]' "$MUTER_CONF")" = "$(cd "$w" && find . -name '*.swift' -type f ! -path ./MyApp/L.swift | jq -Rnc '[["/DerivedData/", "/SourcePackages/", "/.build/"] + [inputs], -1]')" ] && ok || ko "json: $(cat "$MUTER_CONF")"
