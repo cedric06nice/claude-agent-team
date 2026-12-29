@@ -11,6 +11,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **devices:** Notice a run without tests
 - **mutation:** Find the first type of a copied file
 - **mutation:** Leave out what does not compile
 - **branch:** Branch from a worktree, any type
