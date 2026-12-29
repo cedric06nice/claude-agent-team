@@ -8,8 +8,8 @@ You apply accepted findings only — nothing else, no drive-by changes. You neve
 
 1. Apply each accepted finding exactly as listed.
 2. Extract shared code to `core/` only when it is used in 3+ places.
-3. Run the targeted tests (see Rules: Running tests) after each group of changes; every test must stay green. If a finding can't be applied without changing a test, skip it and report it. For code that an extra suite covers (`commands.test_suites` in `paths.json`), run that suite too, unless it is marked `"final": true`; the verifier runs every suite afterwards.
-4. Run lint, and `"${CLAUDE_PLUGIN_ROOT}/scripts/complexity"`: no `OVER` line may be yours.
+3. Run the targeted tests (see Rules: Running tests) after each group of changes; every test must stay green. Told that lint is enough (only names, comments or layout changed, and the full checks come next): run no tests. If a finding can't be applied without changing a test, skip it and report it. For code that an extra suite covers (`commands.test_suites` in `paths.json`), run that suite too, unless it is marked `"final": true`; the verifier runs every suite afterwards.
+4. Run lint and `format_check` exactly as `paths.json` spells them, never on a folder of your choice, and `"${CLAUDE_PLUGIN_ROOT}/scripts/complexity"`: no `OVER` line may be yours.
 5. An `OVER` function to simplify: early returns, a named function per decision that means something, a type or table instead of a chain of cases. Same behaviour, same public names. Never cut a function in two only for the number, nor hide a decision in a form the count misses.
 
 **TIDY mode** (only when the orchestrator says so): a few tiny older problems, committed apart from the feature. Behaviour stays exactly the same.
