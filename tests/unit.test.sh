@@ -219,6 +219,8 @@ plain Bash command "$U start c1 u1" me >/dev/null; is 0 $? 'taking a unit'
 out=$(u start c1 u1); is 0 $? "start: $out"
 out=$(plain Write file_path "$wt/src/z.ts" me); is 2 $? 'then it writes no code itself'; has 'agent' "$out" 'says who does'
 plain Bash command 'git commit -m x' me >/dev/null; is 2 $? 'nor commits'
+plain Bash command "\"$T/campaign\" lead c1" me >/dev/null; is 2 $? 'nor takes the lead of its campaign'
+[ ! -f "$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team/conductor" ] && ok || ko 'and is not marked as the lead after the refusal'
 plain Bash command "$U status c1 u1" me >/dev/null; is 0 $? 'it reports'
 out=$(plain Bash command 'git log --oneline -5' me); is 0 $? "and reads git: $out"
 plain Bash command "$U $A" me >/dev/null; is 2 $? 'an answer nobody gave'
@@ -287,6 +289,7 @@ RD="$U decide r2 u1 --question \"Keep it?\" --words \"Start it, and add 14\" --s
 out=$(ld "$RD" lead9); is 0 $? "one answer is enough: $out"
 person 'Start it, and add 14' human 2025-12-31T00:00:00Z; ld "$RD" lead9 >/dev/null; is 2 $? 'but none from before the first plan'
 out=$(ld "$C new r3 --replaces r2" lead9); is 0 $? "a second change: $out"
+cp "$main/.git/tdd-team/conductor" "$tmp/conductor.swapped"
 rm -rf "$camps/r2"; cp "$tmp/conductor.boss" "$main/.git/tdd-team/conductor"; person 'Start it'
 rm "$main/.git/tdd-team/campaigns/c1/created" "$tmp/transcript.jsonl"
 bw="$main/.claude/worktrees/boss"; git -C "$main" worktree add -q --detach "$bw"   # where the app has it
@@ -314,6 +317,13 @@ record '.approved = true'
 out=$(boss git-publisher 'git push origin feat/12-cart'); is 0 $? "approved: $out"
 out=$(boss git-publisher 'gh pr create --base main --head feat/12-cart --title x --body y'); is 0 $? "its pull request: $out"
 out=$(boss issue-filer "$I bug"); is 0 $? "its found item: $out"
+# the same from a campaign recorded again with --replaces, with the mark that the guard itself left for it
+cp "$main/.git/tdd-team/conductor" "$tmp/conductor.boss"; cp "$tmp/conductor.swapped" "$main/.git/tdd-team/conductor"; cp -R "$camps/c1" "$camps/r3"
+for x in 'git-publisher git push origin feat/12-cart' 'git-publisher gh pr create --base main --head feat/12-cart --title x --body y' "issue-filer $I bug"; do
+  out=$(SESSION=lead9 pre "${x%% *}" "${x#* }" "$main"); is 0 $? "recorded again: $x: $out"
+done
+SESSION=lead9 pre git-publisher 'git push origin feat/13-x' "$main" >/dev/null; is 2 $? 'recorded again: still only an approved unit'
+rm -rf "$camps/r3"; cp "$tmp/conductor.boss" "$main/.git/tdd-team/conductor"
 for x in 'git push origin main' 'git push origin feat/13-x' 'git push origin feat/99-none' 'git push --force origin feat/12-cart' 'git push origin feat/12-cart:main' 'gh pr create --base main --title x --body y' \
          'gh pr create --base main --head feat/13-x --title x --body y' 'gh pr create --base main --head=main --title x --body y' 'gh pr create --base main --head feat/12-cart --head feat/13-x --title x --body y' 'gh pr edit 4 --title x' 'gh pr edit --title x' 'gh pr merge 4'; do
   boss git-publisher "$x" >/dev/null; is 2 $? "never: $x"

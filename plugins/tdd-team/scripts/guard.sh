@@ -41,7 +41,7 @@ if [ -z "$agent" ]; then
   # only a linked worktree can be a unit's
   if [ "$gd" != "$common" ] && [[ $said =~ $start_re ]]; then
     mkdir -p "$gd/tdd-team" && printf '%s\n' "$session" >"$gd/tdd-team/unit-session" || exit 2
-  elif [[ $said =~ $lead_re ]]; then
+  elif [[ $said =~ $lead_re ]] && [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" != "$session" ]; then   # never a unit's
     mkdir -p "$gd/tdd-team" && printf '%s %s\n' "$session" "${BASH_REMATCH[2]}" >"$gd/tdd-team/conductor" || exit 2
     agent=conductor
   fi
@@ -1382,7 +1382,7 @@ fi
 # whose approval is on record, at the commit it was given for, and never for the branch this session is on.
 led=""
 case "$role" in git-publisher|review-replier|issue-filer)
-  read -r leader leads 2>/dev/null <"$gitdir/tdd-team/conductor" || leader=""
+  read -r leader leads _ 2>/dev/null <"$gitdir/tdd-team/conductor" || leader=""
   if [ -n "$leader" ] && [ "$leader" = "$(jq -r '.session_id // empty' <<<"$input")" ]; then
     led="$(git_common "$root")/tdd-team/campaigns/$leads/units.json"; [ -f "$led" ] || led=""
   fi ;;

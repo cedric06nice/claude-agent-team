@@ -36,6 +36,7 @@ cp "$proj/node_modules/.bin/biome" "$tmp/bin/dart"
 cat >"$tmp/swiftformat-bin/swiftformat" <<EOF
 #!/bin/sh
 for a in "\$@"; do f=\$a; done
+case " \$* " in *" --disable unusedArguments "*) ;; *) f="\$f, renaming unused parameters" ;; esac
 echo "swiftformat \$f" >>"$log"
 EOF
 chmod +x "$tmp/swiftformat-bin/swiftformat"

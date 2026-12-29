@@ -15,7 +15,7 @@ and how many places to sync; the table below is the fallback and the starting po
 
 | Ecosystem | Semantic version field | Build number field | File(s) |
 | --- | --- | --- | --- |
-| **Xcode** | `MARKETING_VERSION` | `CURRENT_PROJECT_VERSION` | `*.xcodeproj/project.pbxproj` |
+| **Xcode** | `MARKETING_VERSION` | `CURRENT_PROJECT_VERSION` | `*.xcodeproj/project.pbxproj`, or `project.xcproj` (JSON) in newer projects |
 | **Flutter / Dart** | the `x.y.z` of `version:` | the `+N` of `version:` | `pubspec.yaml` |
 | **Node** | `"version"` | — (none) | `package.json` (+ lockfile) |
 | **Android (Gradle)** | `versionName` | `versionCode` | `app/build.gradle[.kts]` |
@@ -29,6 +29,7 @@ and how many places to sync; the table below is the fallback and the starting po
 `project.pbxproj` (once per build configuration × target — e.g. 3 targets × Debug/Release = **6**).
 Update **every** occurrence of a field to the same value. After bumping, the in-app version display
 (e.g. a Settings footer reading `v{MARKETING_VERSION} ({CURRENT_PROJECT_VERSION})`) stays honest.
+A newer project has `project.xcproj` instead, with the same fields as JSON (`"MARKETING_VERSION": "1.2.0"`).
 Prefer editing the values directly; `agvtool` is an alternative but rewrites all entries at once.
 
 ### Flutter / Dart

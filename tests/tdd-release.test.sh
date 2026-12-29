@@ -188,6 +188,15 @@ expect_same 'swift: 3 marketing versions' 3 "$(grep -c 'MARKETING_VERSION = 2.0.
 expect_same 'swift: 3 build numbers' 3 "$(grep -c 'CURRENT_PROJECT_VERSION = 13;' "$proj/App.xcodeproj/project.pbxproj")"
 expect_same 'swift: other settings kept' 1 "$(grep -c 'PRODUCT_NAME = App;' "$proj/App.xcodeproj/project.pbxproj")"
 
+# the JSON form of newer projects
+fresh swift; tag v1.0.0; x="$proj/App.xcodeproj/project.xcproj"
+jq '.version = ["App.xcodeproj/project.xcproj"]' "$proj/.claude/paths.json" >"$tmp/pj" && cp "$tmp/pj" "$proj/.claude/paths.json"; rm "$proj/App.xcodeproj/project.pbxproj"
+printf '%s\n' '{"a": {' '  "CURRENT_PROJECT_VERSION": "4",' '  "MARKETING_VERSION" : "1.0",' '  "PRODUCT_NAME": "App"}, "b": {' '  "MARKETING_VERSION": "1.0", "CURRENT_PROJECT_VERSION": "7"' '}}' >"$x"
+git -C "$proj" add -A; commit 2026-01-02 '✨ feat: a (coverage: 50.00%)'
+rel; expect_code 'xcproj: runs' 0 $?
+expect_val 'xcproj: build = highest + 1' build 8
+expect_same 'xcproj: every occurrence, and nothing else' '["8","1.1.0","App","1.1.0","8"]' "$(jq -c '[.a.CURRENT_PROJECT_VERSION, .a.MARKETING_VERSION, .a.PRODUCT_NAME, .b.MARKETING_VERSION, .b.CURRENT_PROJECT_VERSION]' "$x")"
+
 fresh swift; tag v1.0.0
 printf '\t%s\n' 'CURRENT_PROJECT_VERSION = 1.2;' 'MARKETING_VERSION = 1.0.0;' >"$proj/App.xcodeproj/project.pbxproj"
 git -C "$proj" add -A; commit 2026-01-02 '✨ feat: a (coverage: 50.00%)'

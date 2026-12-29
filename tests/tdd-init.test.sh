@@ -148,6 +148,12 @@ fresh; touch "$proj/pubspec.yaml"; run; expect_same 'flutter without integration
 fresh; touch "$proj/pubspec.yaml"; mkdir "$proj/integration_test"; run; expect_same 'flutter with them' true "$(paths | jq .commands.test_suites.ui.final)"
 fresh; echo '{}' >"$proj/package.json"; mkdir "$proj/e2e"; run; expect_out 'typescript: browser tests are pointed out' 'holds e2e'
 
+fresh; mkdir -p "$proj/ColorSort.xcodeproj"; touch "$proj/ColorSort.xcodeproj/project.xcproj"
+run; expect_code 'swift: a project file in JSON' 0 $?
+expect_has 'swift: its name in paths.json' "$(paths)" '"version": ["ColorSort.xcodeproj/project.xcproj"]'
+expect_has 'swift: and in CLAUDE.md' "$(md)" '`ColorSort.xcodeproj/project.xcproj`'
+facts; expect_code 'swift: which is true' 0 $code
+
 fresh; mkdir -p "$proj/Tally.xcodeproj"; touch "$proj/Tally.xcodeproj/project.pbxproj"; git -C "$proj" tag v0.2.0
 facts; expect_code 'nothing set up yet: nothing to check' 0 $code
 run >/dev/null; facts; expect_code 'as init writes it: true' 0 $code; expect_same 'and silent' '' "$(cat "$tmp/out")"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # PreToolUse hook: stop hand-editing of Xcode project files.
-# One exception: the tdd-team version-manager may edit *.pbxproj, only to write
+# One exception: the tdd-team version-manager may edit project.pbxproj, or project.xcproj (its JSON form), only to write
 # MARKETING_VERSION / CURRENT_PROJECT_VERSION (application-versioning §4).
 # Exit code 2 blocks the tool call and sends stderr back to Claude.
 
@@ -14,13 +14,14 @@ block() {
 }
 
 case "$file_path" in
-  *.pbxproj)
+  *.pbxproj|*.xcproj)
     if [[ ${agent##*:} == version-manager ]]; then
       old=$(jq -r '.tool_input.old_string // empty' <<<"$input")
       new=$(jq -r '.tool_input.new_string // empty' <<<"$input")
       tool=$(jq -r '.tool_name // empty' <<<"$input")
-      if [[ $tool == Edit && $old =~ ^[[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\ =\ [^$'\n']*\;$ \
-            && $new =~ ^[[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\ =\ [^$'\n']*\;$ ]]; then
+      line="^[[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION) = [^"$'\n'"]*;\$"
+      [[ $file_path != *.xcproj ]] || line="^[[:space:]]*\"(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\"[[:space:]]*:[[:space:]]*\"[^\""$'\n'"]*\",?\$"
+      if [[ $tool == Edit && $old =~ $line && $new =~ $line ]]; then
         exit 0
       fi
       echo "Blocked: version-manager may only Edit single MARKETING_VERSION / CURRENT_PROJECT_VERSION lines in $file_path (use replace_all for all occurrences)." >&2
