@@ -99,6 +99,12 @@ git -C "$proj" switch -q feat/7-cart
 out=$(XC_SAY='Executed 0 tests, with 0 failures' run test_targeted AppTests/Nope); [ $? -eq 1 ] && ok || ko "no test ran: $out"; has 'device-run: failed: no test ran' "$out" 'says so'
 out=$(XC_SAY='Executed 0 tests, with 0 failures
 Test run with 3 tests in 1 suite passed' run test_targeted AppTests/CartTests); [ $? -eq 0 ] && ok || ko "Swift Testing only: $out"; has 'with 3 tests' "$out" 'the output is shown'
+for x in 'Testing started' "Testing started
+Testing passed on 'iPhone 16'" '** TEST SUCCEEDED **'; do
+  out=$(XC_SAY=$x run test_targeted AppTests/Nope); [ $? -eq 1 ] && ok || ko "no test in its output: $out"
+done
+out=$(XC_SAY="Testing started
+Test case 'CartTests/total()' passed on 'iPhone 16' (0.1 seconds)" run test_targeted AppTests/CartTests); [ $? -eq 0 ] && ok || ko "a test in its output: $out"
 out=$(XC_SAY='Executed 0 tests, with 0 failures' run test); [ $? -eq 0 ] && ok || ko "only for named tests: $out"
 for a in 'test_targeted' 'test_targeted -x' 'test_targeted ../a' 'test_targeted "a;b"' 'lint' 'suite:nope' 'suite:../x' 'test extra' '--timeout' '--timeout x test' '--timeout 999 test' ''; do
   eval "set -- $a"
@@ -417,6 +423,8 @@ S
 cp "$w/MyApp/L.swift" "$tmp/L"; cp "$tmp/orig.swift" "$w/MyApp/L.swift"
 at=3; snap '[[1, ">=", ">"], [2, ">=", ">"], [3, "-", "+"]]'; jq '.[1].position.line = 99' "$SNAPS" >"$tmp/s" && mv "$tmp/s" "$SNAPS"
 sed -i.bak "s/(own \&\& \/BAD\/)/\/BADHERE\/ || (own \&\& \/BAD\/)/" "$tmp/bin/muter"; rm "$tmp/bin/muter.bak"
+ln -s "$tmp" "$tmp.link"; sed -i.bak 's|"$m/$f" "$n" "$c" "$n"; exit 1|"${ERR_AT:-$m}/$f" "$n" "$c" "$n"; exit 1|' "$tmp/bin/muter"
+out=$(ERR_AT="$tmp.link/w9_muter_mutated" lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "the compiler writes the path through a link: $out"; rm "$tmp.link"
 # (muter puts an import at the top, which has the word class in it)
 out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "an error on the function: $out"; has '[3]' "$out" 'the mutant of the other function is tested'
 has '(with all of title: Swift does not say which part)' "$out" 'the function is named'; [ "$(grep -c 'left out' <<<"$out")" = 1 ] && ok || ko "the one off the changed lines is not: $out"
