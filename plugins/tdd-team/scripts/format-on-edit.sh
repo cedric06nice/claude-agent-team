@@ -28,7 +28,9 @@ case "$file_path" in
     # A .swiftformat means the project uses swiftformat's rules; swift-format would fight them,
     # so without swiftformat installed the file is left as written.
     if [[ -f "$root/.swiftformat" ]]; then
-      command -v swiftformat >/dev/null 2>&1 && swiftformat "$file_path" >/dev/null 2>&1
+      # Between two edits a new parameter has no use yet: renaming it to "_" would break the next edit. The project's
+      # own format check keeps the rule.
+      command -v swiftformat >/dev/null 2>&1 && swiftformat --disable unusedArguments "$file_path" >/dev/null 2>&1
     else
       xcrun swift-format format --in-place "$file_path" >/dev/null 2>&1
     fi ;;
