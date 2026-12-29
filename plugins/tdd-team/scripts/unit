@@ -199,9 +199,22 @@ case "$cmd" in
     n=$(git rev-list --count "HEAD..$base") || die "cannot compare with $base"
     [ "$n" != 0 ] || { echo "$unit: up to date with $base"; exit 0; }
     git merge-base --is-ancestor HEAD "$base" || { echo "$unit: not moved, it has commits of its own: $later"; exit 0; }
-    # git moves the branch and the files that differ, or, when one of them is changed here too, nothing at all
-    if git merge -q --ff-only "$base" >/dev/null 2>&1; then echo "$unit: moved onto $base ($n new commits), with its changes as they were"
-    else echo "$unit: not moved, $base changed files that this unit changes too: $later"; fi ;;
+    cd "$(git rev-parse --show-toplevel)" || die "cannot enter the worktree"
+    was=$(git rev-parse HEAD)
+    both=$(comm -12 <({ git diff --name-only --no-renames HEAD; git ls-files --others --exclude-standard; } | sort -u) <(git diff --name-only --no-renames HEAD "$base" | sort -u))
+    while IFS= read -r -d '' f; do   # a file git ignores here and the default branch now has: git would write over it
+      if [ -e "$f" ] || [ -L "$f" ]; then both="$both $f"; fi
+    done < <(git diff -z --name-only --no-renames --diff-filter=A HEAD "$base")
+    [ -z "$both" ] || { echo "$unit: not moved, $base changed files that this unit has too: $later"; exit 0; }
+    if git merge -q --ff-only "$base" >/dev/null 2>&1; then echo "$unit: moved onto $base ($n new commits), with its changes as they were"; exit 0; fi
+    # Git writes file by file and stops at one it may not write, such as a settings file the sandbox protects. None of
+    # these files is this unit's (checked above), so what was written is taken back.
+    [ "$(git rev-parse HEAD)" = "$was" ] || die "$unit moved only in part onto $base"
+    while IFS= read -r -d '' f; do rm -f -- "$f"; done < <(git diff -z --name-only --no-renames --diff-filter=A "$was" "$base")
+    while IFS= read -r -d '' f; do
+      git diff --quiet "$was" -- "$f" || git checkout -q "$was" -- "$f" || die "a move onto $base stopped halfway, and $f could not be put back"
+    done < <(git diff -z --name-only --no-renames --diff-filter=a "$was" "$base")
+    echo "$unit: not moved, git could not write every file of $base here: $later" ;;
 
   status)
     [ -f "$dir/status.json" ] || { echo "$unit: nothing reported yet"; exit 0; }

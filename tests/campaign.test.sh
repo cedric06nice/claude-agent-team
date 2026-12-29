@@ -226,6 +226,17 @@ out=$(unit "$wa" catch-up cu a1); is 0 $? "a file both changed: $out"; has 'afte
 is "$at $before" "$(git -C "$wa" rev-parse HEAD) $(git -C "$wa" status --porcelain)" 'nothing moved'; hasnt theirs "$(cat "$wa/src/shared.ts")" 'nor mixed'
 git -C "$wa" checkout -q -- src/shared.ts; move src/a40.ts theirs
 out=$(unit "$wa" catch-up cu a1); is 0 $? "a new file both made: $out"; is mine "$(cat "$wa/src/a40.ts")" 'ours stays as it was'
+# git stops halfway at a file it may not write: what it wrote is taken back, and the unit's own work is not touched
+printf '1\n' >"$tmp/other/gone.txt"; move src/b42.ts one; rm "$tmp/other/gone.txt"; rm "$wa/src/a40.ts"; unit "$wa" catch-up cu a1 >/dev/null
+git -C "$tmp/other" rm -q --cached src/a40.ts; rm "$tmp/other/src/a40.ts"; move src/b43.ts one; unit "$wa" catch-up cu a1 >/dev/null; is "$(tip)" "$(git -C "$wa" rev-parse HEAD)" 'level again'
+echo mine >"$wa/src/a40.ts"; echo edit >>"$wa/src/shared.ts"; echo staged >"$wa/src/st.ts"; git -C "$wa" add src/st.ts
+printf 'x\n' >"$tmp/other/top.txt"; move src/b42.ts two; before=$(git -C "$wa" status --porcelain; cat "$wa/src/shared.ts" "$wa/src/b42.ts"); at=$(git -C "$wa" rev-parse HEAD)
+real=$(command -v git); mkdir "$tmp/half"
+printf '#!/bin/sh\ncase "$1" in merge) for f in src/b42.ts top.txt; do %s show "origin/main:$f" >"$f"; done; exit 128 ;; esac\nexec %s "$@"\n' "$real" "$real" >"$tmp/half/git"; chmod +x "$tmp/half/git"
+out=$(PATH="$tmp/half:$PATH" unit "$wa" catch-up cu a1); is 0 $? "stopped halfway: $out"; has 'could not write every file' "$out" 'says so'
+is "$before" "$(git -C "$wa" status --porcelain; cat "$wa/src/shared.ts" "$wa/src/b42.ts")" 'as before'; is "$at" "$(git -C "$wa" rev-parse HEAD)" 'on the old commit'; [ ! -e "$wa/top.txt" ] && ok || ko 'nothing of the others is left'
+echo '*.log' >>"$proj/.git/info/exclude"; echo kept >"$wa/run.log"; echo theirs >"$tmp/other/run.log"; move src/b44.ts one; [ -n "$(git -C "$tmp/other" ls-files run.log)" ] && ok || ko 'the default branch has the file'
+out=$(unit "$wa" catch-up cu a1); is kept "$(cat "$wa/run.log")" "an ignored file is never written over: $out"; rm "$wa/run.log"
 git -C "$wa" add -A; git -C "$wa" commit -qm own; at=$(git -C "$wa" rev-parse HEAD)
 out=$(unit "$wa" catch-up cu a1); is 0 $? "commits of its own: $out"; has 'commits of its own' "$out" 'are for merge-guard'; is "$at" "$(git -C "$wa" rev-parse HEAD)" 'and stay'
 out=$(CWD=$proj; unit "$proj" catch-up cu a1); is 1 $? "only in its own worktree: $out"
