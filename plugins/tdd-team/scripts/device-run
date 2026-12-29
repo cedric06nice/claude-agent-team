@@ -40,6 +40,7 @@
 # tests only for a mutant those let through: mutation-tools/xcodebuild has how.
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); from then on the command may take as
 # long as run-lib.sh gives it (paths.json "check_limit"), or it is ended.
+# test_targeted: a run that says it ran 0 tests ends with 1.
 # Exit: the command's own, 124 when it was ended for its time, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016,SC2329  # jq programs use $names bound with --arg; release runs from a trap, take from wait_turn
@@ -454,25 +455,39 @@ in_block() {
       for (i = 1; i <= NR; i++) print line[i]
     }' "$1"
 }
+unplan() {   # unplan ID FILE [NAME] : out of plan.json, and named. One off the changed lines was in the way too, but would not have been tested
+  jq -e --argjson i "$1" 'any(.mappings[].mappings[]; .id == $i)' plan.json >/dev/null || return 0
+  echo "device-run: mutant left out, it does not compile: $2:$(jq -r --argjson i "$1" 'first(.mappings[].mappings[] | select(.id == $i)) | "\(.position.line) \(.snapshot.description // .mutationOperatorId // "")"' plan.json)${3:+ (with all of $3: Swift does not say which part)}"
+  jq --argjson i "$1" '.mappings |= (map(.mappings |= map(select(.id != $i))) | map(select(.mappings != [])))' plan.json >plan.new && mv plan.new plan.json
+}
+drop_mutant() {   # drop_mutant FILE LINE COL : the mutant whose code stands there; 1 when there is none, or it cannot be taken out
+  local f=$1 l=$2 c=$3 id one after before block=0
+  id=$(in_branch "$f" "$l" "$c"); [ -n "$id" ] || { block=1; id=$(in_block "$f" "$l"); }
+  [ -n "$id" ] || return 1
+  [[ $done != *" $id "* ]] || return 0
+  one=$(jq -c --arg f "$f" --argjson i "$id" '[.mappings[].mappings[] | select(.id == $i and .filePath == $f)] | if length == 1 then .[0] else empty end' muter-mappings.json) && [ -n "$one" ] || return 1
+  after=$(jq -r '.snapshot.after // ""' <<<"$one") before=$(jq -r '.snapshot.before // ""' <<<"$one"); [ -n "$after" ] || return 1
+  if [ "$block" = 1 ]; then in_block "$f" "$l" "$after" "$before"; else in_branch "$f" "$l" "$c" "$id" "$after" "$before"; fi >fixed.swift || return 1
+  cat fixed.swift >"$f" && rm fixed.swift || return 1
+  done="$done$id "; unplan "$id" "${f#"$top"}"
+}
 drop_broken() {   # after a build that failed (step2.log): take the mutants it names out of the copy and of plan.json; 1 when there are none
-  local top f l c id one after before block found=1 done=" "
+  local top f l c id name gone planned found=1 done=" " rest=""
   top=$(jq -r '.mutatedProjectPath | rtrimstr("/") + "/"' plan.json)
   while IFS=$'\t' read -r f l c; do
     [[ $f == "$top"* ]] && [ -f "$f" ] && [ ! -L "$f" ] || continue
-    block=0 id=$(in_branch "$f" "$l" "$c"); [ -n "$id" ] || { block=1; id=$(in_block "$f" "$l"); }
-    [ -n "$id" ] || return 1
-    [[ $done != *" $id "* ]] || continue
-    one=$(jq -c --arg f "$f" --argjson i "$id" '[.mappings[].mappings[] | select(.id == $i and .filePath == $f)] | if length == 1 then .[0] else empty end' muter-mappings.json) && [ -n "$one" ] || return 1
-    after=$(jq -r '.snapshot.after // ""' <<<"$one") before=$(jq -r '.snapshot.before // ""' <<<"$one"); [ -n "$after" ] || return 1
-    if [ "$block" = 1 ]; then in_block "$f" "$l" "$after" "$before"; else in_branch "$f" "$l" "$c" "$id" "$after" "$before"; fi >fixed.swift || return 1
-    cat fixed.swift >"$f" && rm fixed.swift || return 1
-    done="$done$id " found=0
-    # one off the changed lines was in the way too, but would not have been tested
-    if jq -e --argjson i "$id" 'any(.mappings[].mappings[]; .id == $i)' plan.json >/dev/null; then
-      echo "device-run: mutant left out, it does not compile: ${f#"$top"}:$(jq -r '"\(.position.line) \(.snapshot.description // .mutationOperatorId // "")"' <<<"$one")"
-      jq --argjson i "$id" '.mappings |= (map(.mappings |= map(select(.id != $i))) | map(select(.mappings != [])))' plan.json >plan.new && mv plan.new plan.json || return 1
-    fi
+    if drop_mutant "$f" "$l" "$c"; then found=0; else rest="$rest$f"$'\t'"$l"$'\n'; fi
   done < <(sed $'s/\033\\[[0-9;]*m//g' step2.log | sed -nE $'s/^[[:space:]]*(\\/.*\\.swift):([0-9]+):([0-9]+): error: .*/\\1\t\\2\t\\3/p' | sort -u)
+  # what is left may only follow from those; when there were none, the functions around the errors go back to their own code
+  [ "$found" = 1 ] && [ -n "$rest" ] && command -v python3 >/dev/null 2>&1 || return "$found"
+  while IFS= read -r f; do
+    [ -f "./${f#"$top"}" ] || continue
+    planned=$(jq -r '[.mappings[].mappings[].id] | join(",")' plan.json)
+    # shellcheck disable=SC2046  # one word per line number
+    gone=$(python3 "$here/mutation-tools/restore_functions.py" "$f" "./${f#"$top"}" "$planned" $(F=$f awk -F '\t' '$1 == ENVIRON["F"] { print $2 }' <<<"$rest")) || continue
+    found=0
+    while IFS=$'\t' read -r id name; do unplan "$id" "${f#"$top"}" "$name" || return 1; done <<<"$gone"
+  done < <(cut -f 1 <<<"$rest" | grep . | sort -u)
   return "$found"
 }
 by_lines() {   # both steps of muter, and between them only the mutants that touch a changed line stay in its plan
@@ -495,16 +510,26 @@ by_lines() {   # both steps of muter, and between them only the mutants that tou
     | .ignoredMutants = []' "$plan" >plan.json || { echo "muter's plan could not be read"; return 1; }
   if jq -e '.mappings == []' plan.json >/dev/null; then echo "$nothing (muter found $n in these files)"; return 0; fi
   echo "device-run: $(jq '[.mappings[].mappings | length] | add' plan.json) of $n mutants on the changed lines"
-  for try in 1 2 3 4 5 6; do   # the compiler may name one broken file per build
+  for try in 1 2 3 4 5 6 7 8; do   # the compiler may name one broken file per build
     "${W[0]}" run-without-mutating -c "$mconf" ${flags[@]+"${flags[@]}"} plan.json 2>&1 | tee step2.log; n=${PIPESTATUS[0]}
-    [ "$n" != 0 ] && [ "$try" -lt 6 ] && ! mutation_ran <step2.log && drop_broken || return "$n"
-    jq -e '.mappings != []' plan.json >/dev/null || { echo "device-run: no score: none of the mutants on the changed lines compiles"; return 1; }
+    [ "$n" != 0 ] && [ "$try" -lt 8 ] && ! mutation_ran <step2.log && drop_broken || return "$n"
+    jq -e '.mappings != []' plan.json >/dev/null || { echo "device-run: no score: none of the mutants on the changed lines compiles; put // muter:disable before that code and // muter:enable after it, with the reason, to go on without them"; return 1; }
     echo "device-run: building again without them"
   done
 }
 
 case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
 cd "$root" || die "cannot enter $root"
+if [ "$key" = test_targeted ]; then   # xcodebuild also succeeds when it finds none of the tests it was given
+  mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
+  "${W[@]}" > >(tee "$mutlog"; : >"$mutlog.end") 2>&1 & child=$!
+  run_wait "$child" "$(run_limit "$key")" "$key"; rc=$?; child=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e "$mutlog.end" ] || break; sleep 0.2; done; rm -f "$mutlog.end"
+  if [ "$rc" = 0 ] && grep -qE '(Executed|Test run with) 0 tests' "$mutlog" && ! grep -qE "(Executed|Test run with) [1-9][0-9]* test|^Test [Cc]ase '.*' (passed|failed|skipped)" "$mutlog"; then
+    echo 'device-run: failed: no test ran, although the command succeeded. A name is wrong, a Swift Testing function lacks its "()", or its file is in no test target'; rc=1
+  fi
+  exit "$rc"
+fi
 if [ "$key" != mutation ]; then "${W[@]}" & child=$!; run_wait "$child" "$(run_limit "$key")" "$key"; rc=$?; child=""; exit $rc; fi
 mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
 # what xcodebuild builds for the mutants goes with the copy (mutation-tools/xcodebuild). Only a configuration

@@ -33,7 +33,7 @@ case "$1 $2" in
   *) exit 9 ;;
 esac
 EOF
-printf '#!/bin/sh\nfor a in "$@"; do printf "<%%s>" "$a"; case "$a" in -sleep*) sleep "${a#-sleep}" ;; -exit7) exit 7 ;; esac; done\n' >"$tmp/bin/xcodebuild"
+printf '#!/bin/sh\nfor a in "$@"; do printf "<%%s>" "$a"; case "$a" in -sleep*) sleep "${a#-sleep}" ;; -exit7) exit 7 ;; esac; done; [ -z "$XC_SAY" ] || printf "%%s\\n" "" "$XC_SAY"\n' >"$tmp/bin/xcodebuild"
 # muter: prints its arguments and the config it was given; leaves the copies the real one leaves
 cat >"$tmp/bin/muter" <<'EOF'
 #!/usr/bin/env bash
@@ -95,6 +95,11 @@ has '<platform=iOS Simulator,name=iPhone 16>' "$out" 'no clones: base device by 
 git -C "$proj" switch -q feat/7-cart
 
 # --- refusals ----------------------------------------------------------------------------------------------
+# xcodebuild says "succeeded" too when it finds none of the tests it was given
+out=$(XC_SAY='Executed 0 tests, with 0 failures' run test_targeted AppTests/Nope); [ $? -eq 1 ] && ok || ko "no test ran: $out"; has 'device-run: failed: no test ran' "$out" 'says so'
+out=$(XC_SAY='Executed 0 tests, with 0 failures
+Test run with 3 tests in 1 suite passed' run test_targeted AppTests/CartTests); [ $? -eq 0 ] && ok || ko "Swift Testing only: $out"; has 'with 3 tests' "$out" 'the output is shown'
+out=$(XC_SAY='Executed 0 tests, with 0 failures' run test); [ $? -eq 0 ] && ok || ko "only for named tests: $out"
 for a in 'test_targeted' 'test_targeted -x' 'test_targeted ../a' 'test_targeted "a;b"' 'lint' 'suite:nope' 'suite:../x' 'test extra' '--timeout' '--timeout x test' '--timeout 999 test' ''; do
   eval "set -- $a"
   out=$(run "$@"); code=$?
@@ -373,6 +378,50 @@ snap '[[6, ">", ">="], [7, "BAD<", "..."]]'; out=$(lines MyApp/L.swift); [ $? -e
 [ "$(cat "$SWIFT_OUT")" = "$(sed 's/BAD</.../' "$SWIFT_IN")" ] && ok || ko "only that line changed: $(cat "$SWIFT_OUT")"
 printf '%s\n' 'if __SwiftMutator.activeMutant == 7 {' 'x = 1' '} else {' 'x = 2' '}' 'y = 0 BAD< 1' >"$tmp/behind.swift"
 [ -z "$(eval "$(sed -n '/^in_block()/,/^}/p' "$dr")"; in_block "$tmp/behind.swift" 6)" ] && ok || ko 'a line behind the block is no mutant'
+# an error on the function or the stack around the mutants: that function goes back to its own code, and those nobody tests
+cat >"$tmp/orig.swift" <<'S'
+struct Card: View {
+  var title: some View {
+    VStack { Text(a > b ? "x" : "y") }
+  }
+  func far() -> Bool {
+    return a > b
+  }
+  func kept() -> Int {
+    return a + b
+  }
+}
+S
+cat >"$SWIFT_IN" <<'S'
+struct Card: View {
+  var title: some View { // BADHERE
+    VStack { if __SwiftMutator.activeMutant == 1 {
+      Text(a >= b ? "x" : "y")
+    } else {
+      Text(a > b ? "x" : "y")
+    } }
+  }
+  func far() -> Bool {
+    if __SwiftMutator.activeMutant == 2 {
+      return a >= b
+    } else {
+      return a > b
+    }
+  }
+  func kept() -> Int {
+    return { if __SwiftMutator.activeMutant == 3 { a - b } else { a + b } }()
+  }
+}
+S
+cp "$w/MyApp/L.swift" "$tmp/L"; cp "$tmp/orig.swift" "$w/MyApp/L.swift"
+at=3; snap '[[1, ">=", ">"], [2, ">=", ">"], [3, "-", "+"]]'; jq '.[1].position.line = 99' "$SNAPS" >"$tmp/s" && mv "$tmp/s" "$SNAPS"
+sed -i.bak "s/(own \&\& \/BAD\/)/\/BADHERE\/ || (own \&\& \/BAD\/)/" "$tmp/bin/muter"; rm "$tmp/bin/muter.bak"
+out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "an error on the function: $out"; has '[3]' "$out" 'the mutant of the other function is tested'
+has '(with all of title: Swift does not say which part)' "$out" 'the function is named'; [ "$(grep -c 'left out' <<<"$out")" = 1 ] && ok || ko "the one off the changed lines is not: $out"
+sed -n '1,8p' "$SWIFT_OUT" | cmp -s - <(sed -n '1,7p' "$tmp/orig.swift"; echo '  func kept() -> Int {') && ok || ko "both functions have their own code: $(cat "$SWIFT_OUT")"
+has 'activeMutant == 3' "$(cat "$SWIFT_OUT")" 'the third keeps its mutant'; [ "$(grep -c '<run-without' "$MUTER_LOG")" = 2 ] && ok || ko 'one more build'
+sed -i.bak 's/ [/][/] BADHERE//; 1s/$/ \/\/ BADHERE/' "$SWIFT_IN"; out=$(lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "an error in no function: $out"; hasnt 'Mutation Score' "$out" 'gives no score'
+cp "$tmp/L" "$w/MyApp/L.swift"
 mv "$tmp/bin/muter.lines" "$tmp/bin/muter"
 out=$(MUTER_FAIL=1 lines MyApp/L.swift); [ $? -eq 255 ] && ok || ko "the first step fails: $out"; hasnt '<run' "$(cat "$MUTER_LOG")" 'nothing after it'
 sed -i.bak 's/^exclude:$/exclude: [a,/' "$w/muter.conf.yml"; out=$(lines MyApp/L.swift); has 'cannot be rewritten' "$out" 'a list over several lines'; [ "$(cat "$MUTER_LOG")" = '<run>' ] && ok || ko "run whole: $(cat "$MUTER_LOG")"
