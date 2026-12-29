@@ -14,7 +14,7 @@
 # Reads every <git dir>/tdd-team/runs/<session>/events.jsonl. A run may span sessions (a resume
 # after the session expired), so events are picked by branch; events on the base branch count for
 # the feature branch their session moved to next (the analyst and branch-preparer run before it
-# exists). The session that leads the agents counts too: each of its requests goes to the branch of the next
+# exists), and so do those on a branch where the session did nothing but prepare: a worktree often starts on one of its own. The session that leads the agents counts too: each of its requests goes to the branch of the next
 # event after it, or of its last one. Tokens come from each agent's transcript, read now rather than at stop time because
 # transcripts are written asynchronously. Transcript and hook formats are not a stable contract:
 # anything missing is reported as unknown, never an error.
@@ -76,9 +76,10 @@ all=$(cat "$gitdir"/tdd-team/runs/*/events.jsonl 2>/dev/null | jq -Rnc '
   [inputs | fromjson? | objects | select(.t | type == "number")]
   | group_by(.session)
   | map(sort_by(.t)
+      | ([.[] | select(.role | IN("requirements-analyst", "branch-preparer", "campaign-planner", "review-reader") | not) | .branch] | unique) as $worked
       # walk backwards: a base-branch event belongs to the feature branch that follows it, if one does
       | reduce reverse[] as $e ({next: null, out: []};
-          if $e.base == true then .out += [$e + {for: (.next // $e.branch)}]
+          if $e.base == true or (.next != null and ($worked | index([$e.branch])) == null) then .out += [$e + {for: (.next // $e.branch)}]
           else .next = $e.branch | .out += [$e + {for: $e.branch}] end)
       | .out | reverse)
   | add // [] | sort_by(.t)')
@@ -188,7 +189,7 @@ build_resume() {
 build_report() {
   local gates
   gates=$(jq -Rnc --arg b "$branch" '[inputs | fromjson? | objects | select(.branch == $b and (.seconds | type) == "number")]' "$common/tdd-team/gate-log.jsonl" 2>/dev/null)
-  jq -r --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" --argjson gates "${gates:-[]}" "$NUM"'
+  jq -r --arg b "$branch" --argjson usage "$usage" --argjson lead "$lead" --argjson gates "${gates:-[]}" --argjson saved "$([ "$mode" = save ] && echo true || echo false)" "$NUM"'
   def pad: tostring | if length < 2 then "0" + . else . end;
   def dur: if . < 60 then "\(.)s"
     elif . < 3600 then "\(. / 60 | floor)m \(. % 60 | pad)s"
@@ -245,6 +246,7 @@ build_report() {
               + ($refusals | group_by([.role, .reason]) | map({role: .[0].role, reason: .[0].reason, n: length})
                  | sort_by(-.n, .role) | map("| \(.role | cell) | \(.reason | cell) | \(.n) |"))
             end )
+        + ( if $saved then ["", "Written when the last agent stopped: what the main session did after it is not in here yet. Run `tdd-report` for the total up to now."] else [] end )
       | join("\n")
     end' <<<"$events" || die "cannot build the report"
 }
