@@ -25,7 +25,7 @@ Read `.claude/paths.json` → `stack` and `commands.build`.
 
 ## Rules
 - **TDD still applies.** Allowed without a test: compile and type errors, missing imports, renamed symbols, signature mismatches, analyzer fixes — anything that restores intended behaviour. If a fix would **change behaviour**, stop and say so: it needs a failing test first (or the tdd-team pipeline).
-- Never edit `.pbxproj`, schemes or entitlements (a hook blocks it anyway). If a file is missing from the target, tell me which file to add to which target.
+- Never edit `.pbxproj`, `.xcproj`, schemes or entitlements (a hook blocks it anyway). If a file is missing from the target, tell me which file to add to which target.
 - Never silence Swift concurrency errors with `@unchecked Sendable`, `nonisolated(unsafe)` or `@preconcurrency` unless you explain why it is safe.
 - Never delete code or tests, add `// ignore`, `@ts-ignore`, `as any`, or disable analyzer rules to make the build pass.
 - If the fixes touch more than 10 files, pause and report before continuing.

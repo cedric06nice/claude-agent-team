@@ -280,12 +280,16 @@ if [ "$release" = ci ]; then   # the template as init writes it for CI releases
   set_release "$wtmp" ci || die "the $stack template has no stack line"
   want=$(cat "$wtmp"); rm -f "$wtmp"
 fi
-projs=""
+projs="" json_proj=""
 if [ "$stack" = swift ]; then
   projs=$(xcodeprojs)
   case "$projs" in
     ""|*$'\n'*) projs="" ;;   # which one is the app's is not init's to guess: facts asks, at the end
-    *) want=${want//MyApp/$projs} ;;
+    *) want=${want//MyApp/$projs}
+      # newer projects have their file as JSON, under another name
+      if [ -f "$projs.xcodeproj/project.xcproj" ] && [ ! -f "$projs.xcodeproj/project.pbxproj" ]; then
+        json_proj=1 want=${want//project.pbxproj/project.xcproj}
+      fi ;;
   esac
 fi
 # a suite of UI tests the project does not have would fail every unit at its last step
@@ -528,7 +532,7 @@ tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
 
 # The template, made for this repo: its name, its stack's versioning line, its last release.
 render() {
-  awk -v name="$name" -v mine="- **$mine**" -v tag="$tag" -v app="${projs:-MyApp}" '
+  awk -v name="$name" -v mine="- **$mine**" -v tag="$tag" -v app="${projs:-MyApp}" -v json="$json_proj" '
     /^<!-- Copy to the repository root/ { skip_blank = 1; next }
     skip_blank && /^$/ { skip_blank = 0; next }
     { skip_blank = 0 }
@@ -536,6 +540,7 @@ render() {
     /^- \*\*(Flutter|Swift \/ Xcode|TypeScript \/ Bun)\*\*/ && index($0, mine) != 1 { next }
     /^# <Project name>$/ { print "# " name; next }
     { gsub(/MyApp/, app) }
+    json { gsub(/project\.pbxproj/, "project.xcproj") }
     tag != "" { gsub(/`v\?\.\?\.\?`/, "`" tag "`") }
     { print }
   ' "$tpl/CLAUDE.md"

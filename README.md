@@ -754,6 +754,7 @@ tests/review-loop.test.sh        # the scheduled pass against stub claude, gh an
 tests/review-report.test.sh      # the review run report
 tests/tdd-review.test.sh         # tdd-team's side of a review: read and reply
 tests/format-on-edit.test.sh     # the format-on-edit hook
+tests/protect-xcode-files.test.sh  # the hook that keeps Xcode project files from hand edits
 ```
 
 CI runs shellcheck, `claude plugin validate` and the suites on Linux (bash 5) and macOS (bash 3.2).

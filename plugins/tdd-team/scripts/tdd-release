@@ -168,9 +168,10 @@ case "$stack" in
     while IFS= read -r b; do
       [[ $b =~ ^[0-9]+$ ]] || die "CURRENT_PROJECT_VERSION is not a whole number in $vfile: $b"
       if [ -z "$build" ] || [ "$b" -gt "$build" ]; then build=$b; fi
-    done < <(sed -n 's/.*CURRENT_PROJECT_VERSION = \([^;]*\);.*/\1/p' "$vfile")
+    done < <(sed -n -e 's/.*CURRENT_PROJECT_VERSION = \([^;]*\);.*/\1/p' \
+      -e 's/.*"CURRENT_PROJECT_VERSION"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$vfile")   # project.xcproj is JSON
     [ -n "$build" ] || die "no CURRENT_PROJECT_VERSION in $vfile"
-    grep -q 'MARKETING_VERSION = ' "$vfile" || die "no MARKETING_VERSION in $vfile"
+    grep -qE 'MARKETING_VERSION = |"MARKETING_VERSION"[[:space:]]*:[[:space:]]*"' "$vfile" || die "no MARKETING_VERSION in $vfile"
     build=$((build + 1)) ;;
   flutter)
     line=$(grep -m 1 '^version:' "$vfile") || die "no version: line in $vfile"
@@ -199,7 +200,9 @@ restore() { cat "$orig" >"$vfile"; die "$*"; }
 case "$stack" in
   swift)
     sed -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $version;/g" \
-        -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $build;/g" "$vfile" >"$tmp" ;;
+        -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $build;/g" \
+        -e "s/\(\"MARKETING_VERSION\"[[:space:]]*:[[:space:]]*\"\)[^\"]*\"/\\1$version\"/g" \
+        -e "s/\(\"CURRENT_PROJECT_VERSION\"[[:space:]]*:[[:space:]]*\"\)[^\"]*\"/\\1$build\"/g" "$vfile" >"$tmp" ;;
   flutter)
     awk -v v="$version${build:++$build}" '!done && /^version:/ { print "version: " v; done = 1; next } { print }' "$vfile" >"$tmp" ;;
   typescript)
