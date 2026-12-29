@@ -79,5 +79,18 @@ for _ in 1 2 3 4 5 6 7 8; do [ "$(jobs_left)" = 0 ] && break; sleep 1; done
 is 0 "$(jobs_left)" 'a stopped call ends its run'; is 0 "$(find "$tmp/slots" -name 'slot-*' | wc -l | tr -d ' ')" 'and gives its turn back'
 (cd "$wt" && PATH="$tmp/out:$PATH" "$shell" "$T/outside.sh" run "$tmp/x" 1 "$wt" guard.sh 2>/dev/null); [ $? -ne 0 ] && ok || ko 'only the simulator scripts'
 
+# the campaign cleans a merged unit's worktree itself: no sandboxed session can write in another one's
+printf '#!/bin/sh\necho MERGED\n' >"$tmp/out/gh"; chmod +x "$tmp/out/gh"
+TIP=$(git -C "$wt" rev-parse HEAD); rec="$main/.git/tdd-team/campaigns/c1"; mkdir -p "$rec" "$wt/.tdd-team"; printf '.tdd-team/\n.claude/worktrees/\n' >>"$main/.git/info/exclude"
+jq -n --arg t "$wt" --arg h "$TIP" '[{unit: "u1", issues: [1], branch: "feat/1-a", files: ["App/a"], after: [], state: "merged", worktree: $t, merged_head: $h, pr: 3}]' >"$rec/units.json"
+unit_wt=$wt; wt=$main
+lead() { jq -cn --arg c "$1" --arg d "$main" '{session_id: "boss", tool_use_id: "t", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | (cd "$main" && PATH="$tmp/out:$PATH" CLAUDE_PROJECT_DIR="$main" "$shell" "$T/guard.sh" 2>&1); }
+lead "\"$T/campaign\" lead c1" >/dev/null
+out=$(cd "$main" && "$shell" "$T/campaign" clean c1 u1 2>&1); [ $? -ne 0 ] && ok || ko "not without the guard: $out"
+out=$(lead "\"$T/campaign\" clean c1 u1"); is 0 $? "allowed: $out"
+out=$(cd "$main" && "$shell" "$T/campaign" clean c1 u1 2>&1); is 0 $? "in one go: $out"; has 'u1: cleaned' "$out" 'and its word comes back'
+[ ! -e "$unit_wt/.tdd-team" ] && ok || ko 'its files are gone'; is '' "$(git -C "$unit_wt" branch --show-current)" 'its branch is free'
+is cleaned "$(jq -r '.[0].state' "$rec/units.json")" 'and it is on record'; is 0 "$(jobs_left)" 'nothing left running'
+
 echo "outside tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

@@ -9,8 +9,9 @@
 #   outside.sh run DIR ID ROOT SCRIPT ARGS…  the run, detached from the hook
 #
 # What may run is fixed: device-run, which on a Swift project runs only xcodebuild test, xcodebuild build and muter
-# run as paths.json has them, devices, which makes, lists and deletes the campaign's own simulators, and gate step, which
-# runs one command of paths.json that the person's own settings already let out (sandbox.excludedCommands). The words come
+# run as paths.json has them, devices, which makes, lists and deletes the campaign's own simulators, gate step, which
+# runs one command of paths.json that the person's own settings already let out (sandbox.excludedCommands), and campaign
+# clean, which after a merge removes what the unit recorded in its own worktree. The words come
 # from the guard, never from a file a sandboxed command could write. Nothing runs until the allowed call itself does,
 # each allowed call is one run, and a call that is stopped takes its run with it.
 # DIR is <git common dir>/tdd-team/outside/<checksum of the checkout and the words>. Only macOS has simulators.
@@ -61,7 +62,7 @@ outside_join() {
 set -u
 [ $# -ge 5 ] && [ "$1" = run ] || exit 2
 dir=$2 id=$3 root=$4 script=$5; shift 5
-case "$script ${1:-}" in "device-run "*|"devices "*|"gate step") ;; *) exit 2 ;; esac
+case "$script ${1:-}" in "device-run "*|"devices "*|"gate step"|"campaign clean") ;; *) exit 2 ;; esac
 here=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/lock-lib.sh
 . "$here/lock-lib.sh"

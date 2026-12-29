@@ -63,7 +63,7 @@ A unit that fixes a security advisory is never pushed: show the person how to pu
 
 ## 6. After each merge
 The person merges. Then:
-1. `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" clean <id> <unit>`. Exit 3: message the unit's session `Clean up campaign unit <id>/<unit>`, and run it again when that is done. A session that is gone or archived needs no message. It refuses when anything is uncommitted or was not merged: show what it says.
+1. `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" clean <id> <unit>`. It cleans the unit's worktree itself: do not wake its session. Only on exit 3 message that session `Clean up campaign unit <id>/<unit>`, and run it again when that is done. A session that is gone or archived needs no message. It refuses when anything is uncommitted or was not merged: show what it says.
 2. `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" next <id>`, and start or restack what was waiting.
 3. The default branch moved for every other open unit. One in approval or published whose version or merge no longer fits (`"release": "branch"` always, otherwise when GitHub shows a conflict): `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> running`, which voids its approval, then message its session: `The default branch moved: integrate <id>/<unit> again.`
 4. Nothing is tagged between units, and that needs no decision: a merged version without a tag stays the next one, and the units after it join it with a higher build number. Name the tag to push once, in the last table.
