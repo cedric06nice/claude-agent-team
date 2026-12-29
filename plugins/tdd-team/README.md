@@ -38,7 +38,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `project-map` | analyst, campaign planner, test-reviewer, `unit`, `campaign`, you | the project's modules, or the files of one folder with what they declare; needs python3 (read-only) | none | the last maps, under the git directory |
 | `code-audit` | `/tdd-team:*-review`, `project-review`, you | one quick scan: `mutation`, `architecture`, `concurrency` or `dead-code`; needs python3 (read-only) | none | nothing |
 | `project-review` | `/tdd-team:project-review`, you | runs the settings, complexity, test and code scans in one go and names the review command each needs (read-only) | none | nothing |
-| `code_scan.py`, `code_audit.py` | `complexity`, `test-audit`, `code-audit` | read the Swift, Dart and TypeScript source for them | none | nothing |
+| `code_scan.py`, `code_audit.py`, `code_props.py` | `complexity`, `test-audit`, `code-audit` | read the Swift, Dart and TypeScript source for them | none | nothing |
 | `mutation-files` | `gate`, verifier, `unit` | lists the changed source files mutation testing covers, or with `--runs` the commands that cover them (on Swift only the mutants on changed lines), or the files named after it, whole (read-only) | none | nothing |
 | `wait-result` | verifier, simulator-runner | waits for a test run that moved to the background to finish writing its bundle or output | none | nothing |
 | `artifact` | verifier, simulator-runner (`add`), you (`clean`) | records the reports and bundles a run leaves, and removes only those once the branch's PR is merged | GitHub API (`gh pr view`, `clean` only) | `<git common dir>/tdd-team/artifacts.json`; `clean --yes` deletes the recorded files |
@@ -148,7 +148,7 @@ Commands you type in a plain `claude` session, for code written before the team 
 | `/tdd-team:mutation-review [folder]` | mutates files no run has covered, at most 5 at a time, and adds tests for the mutants that survive |
 | `/tdd-team:architecture-review [folder]` | moves code that breaks the layers back where it belongs |
 | `/tdd-team:concurrency-review [folder]` | finds data races and unsafe shared state, removes switched-off checks, and moves Swift targets to Swift 6 |
-| `/tdd-team:dead-code-review [folder]` | removes functions and types nothing uses, with their tests |
+| `/tdd-team:dead-code-review [folder]` | removes functions, types and stored properties nothing uses, with their tests |
 | `/tdd-team:fix-build [scheme]` | builds, and fixes the errors until it passes |
 
 The layers are `domain`, `data`, `presentation` and `core`, found by folder name. A project with its own layout describes it in `.claude/paths.json`; each layer may use only itself and the layers it names, and `without` lists modules it may not import:

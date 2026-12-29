@@ -439,7 +439,7 @@ claude-agent-team/
 │   ├── scripts/code-audit               quick scans for mutation testing, layers, concurrency and dead code
 │   ├── scripts/project-map, project_map.py  the modules of the project, their types and what uses what
 │   ├── scripts/map-for-agent.sh         hook: hands that map to the agents that plan
-│   ├── scripts/code_scan.py, code_audit.py  read Swift, Dart and TypeScript source for those
+│   ├── scripts/code_scan.py, code_audit.py, code_props.py  read Swift, Dart and TypeScript source for those
 │   ├── scripts/gate                     every check of a verify in one call, with its summary, times and proof per commit
 │   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, says other than the gate, or names code that is not there
 │   ├── scripts/wait-for-agents.sh       hook: the session waits for the agents it starts (the same file in reviewer-team)
