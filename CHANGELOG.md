@@ -11,6 +11,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **mutation:** Find the first type of a copied file
 - **mutation:** Leave out what does not compile
 - **branch:** Branch from a worktree, any type
 - **report:** Count work before the branch exists
