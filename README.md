@@ -439,7 +439,7 @@ claude-agent-team/
 │   ├── scripts/code-audit               quick scans for mutation testing, layers, concurrency and dead code
 │   ├── scripts/project-map, project_map.py  the modules of the project, their types and what uses what
 │   ├── scripts/map-for-agent.sh         hook: hands that map to the agents that plan
-│   ├── scripts/code_scan.py, code_audit.py  read Swift, Dart and TypeScript source for those
+│   ├── scripts/code_scan.py, code_audit.py, code_props.py  read Swift, Dart and TypeScript source for those
 │   ├── scripts/gate                     every check of a verify in one call, with its summary, times and proof per commit
 │   ├── scripts/handback.sh              hook: sends an agent back whose report has no status, says other than the gate, or names code that is not there
 │   ├── scripts/wait-for-agents.sh       hook: the session waits for the agents it starts (the same file in reviewer-team)
@@ -615,7 +615,7 @@ mutationTestWorkers: 4
 - `mutationTestWorkers` runs several mutants at once, which Muter only does with `swift`. `mutationTestTimeout` (seconds) must leave room for a mutant that makes the tests slow.
 - Files of a package and files of the app are mutated in separate runs, and the score counts all their mutants together. Package runs use no simulator slot, and one goes at a time on the computer.
 - What you give up: only the package's own tests count. A mutant that only an app test would catch survives, and code inside `#if os(iOS)` is not compiled on the Mac, so it is not mutated. Leave a package out of the list when that matters more than the time.
-- One mutant that does not compile stops the whole Muter run, which happens with SwiftUI code. The error names the file and line: put `// muter:disable` and `// muter:enable` around that code. `exclude` does not help here, because Muter ignores it for files named on the command line, as these are.
+- One mutant that does not compile stops a Muter run, which happens with SwiftUI code. A run on changed lines leaves such mutants out by itself, or all of the function around them when Swift does not say which one it is, and lists them as not tested. When it cannot, or in a run on whole files, put `// muter:disable` and `// muter:enable` around that code. `exclude` does not help here, because Muter ignores it for files named on the command line, as these are.
 - The setting belongs in `paths.json`, not in `paths.local.json`, so everyone measures the same score. Preflight reports a package whose folder or configuration is missing. reviewer-team follows the setting too, and needs tdd-team installed for it.
 
 **App files on the Mac.** When the app also runs on macOS, its logic files can be mutated there with the app's own tests, which often takes seconds per mutant instead of minutes. List the folders or files:

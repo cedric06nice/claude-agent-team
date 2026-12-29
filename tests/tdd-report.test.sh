@@ -312,5 +312,17 @@ rep; if grep -qF '# Run report: main' "$tmp/out" && ! grep -qF 'No events' "$tmp
 lead sess-n 100 issue-filer n1 main start true; lead sess-n 160 issue-filer n1 main stop true
 rep; if grep -qF '| issue-filer | 1 |' "$tmp/out"; then ok; else ko "on main: work that stayed there is reported ($(cat "$tmp/out"))"; fi
 
+# a worktree that starts on a branch of its own: what was prepared there belongs to the branch the session worked on
+git -C "$proj" switch -q -c refactor/15-shelf
+lead sess-w 5000 branch-preparer w1 wt/quiet-name start; lead sess-w 5050 branch-preparer w1 refactor/15-shelf stop
+lead sess-w 5100 refactorer w2 refactor/15-shelf start; lead sess-w 5200 refactorer w2 refactor/15-shelf stop
+lead sess-x 6000 campaign-planner w3 wt/planning start; lead sess-x 6050 campaign-planner w3 wt/planning stop
+{ msg w1 claude-opus-5-6 1000000 0 0 0 | at 4900; msg w2 claude-opus-5-6 1000000 0 0 0 | at 5150; msg w3 claude-opus-5-6 1000000 0 0 0 | at 5900; } >"$tx/sess-w.main.jsonl"
+{ msg x1 claude-opus-5-6 1000000 0 0 0 | at 5900; } >"$tx/sess-x.main.jsonl"
+rep --json; expect_same 'a worktree branch: the requests before the work branch count, and the later ones' '{"n":3,"agents":2}' "$(jq -c '{n: .main.requests, agents: .agents.n}' "$tmp/out")"
+if ! rep || grep -qF 'Written when the last agent stopped' "$tmp/out"; then ko 'a report made by hand is up to now'; else ok; fi
+rep --save; if grep -qF 'Written when the last agent stopped' "$proj/.git/tdd-team/report.md"; then ok; else ko '--save: says what it cannot count yet'; fi
+rep --branch wt/planning --json; expect_same 'a session that only planned: its own branch' '1' "$(jq -c '.main.requests' "$tmp/out")"
+
 echo "tdd-report: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

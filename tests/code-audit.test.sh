@@ -124,5 +124,83 @@ out=$(a architecture); has 'domain imports flutter' "$out" 'Dart: a framework'; 
 out=$(a concurrency); has 'SHARED lib/features/cart/domain/cart.dart:3 count' "$out" 'Dart: a static variable'; is 1 "$(grep -c '^SHARED' <<<"$out")" 'Dart: not constants, not methods'; has 'FOREACH lib/features/cart/data/row.dart:2' "$out" 'Dart: async forEach'
 out=$(a dead-code); has 'DEAD lib/features/cart/domain/cart.dart:3 unusedHere' "$out" 'Dart: dead'; hasnt toText "$out" 'Dart: an override'
 
+# --- dead code: words in texts, and stored properties ---------------------------------------------------
+project words <<<'{"stack":"swift","src":["App/*"],"test":["Tests/*"]}'
+file App/Shop.swift <<<'import SwiftUI
+struct Shelf: Sendable {
+  let fragile: Bool
+  let label: String
+  private var spare = 3
+  static let grid = [1, 2]
+  var summary: String { "x" }
+  var watched = 1 { didSet { print(label) } }
+  init(fragile: Bool, label: String) {
+    self.fragile = fragile
+    self.label = label
+    if fragile { print("a") }
+  }
+  func rewind(by steps: Int) { }
+}
+final class Till {
+  func named() { }
+  private(set) var newest: String?
+  var seen: String?
+  var visits = 0
+  var total = 0
+  func go(_ other: Shelf) {
+    let newest = compute()
+    self.newest = newest
+    print(newest)
+    if let seen { print(seen) }
+    visits += 1
+    total += 1
+    [1].forEach { spare in print(spare) }
+    print("total: \(total)", other.label, other.summary)
+  }
+}
+struct Row: Codable { let width: Int }
+struct Plain: Equatable { let height: Int; let depth: Int }
+protocol Priced { var price: Int { get } }
+func start(p: Priced) { let t = Till(); t.go(Shelf(fragile: true, label: "l")); _ = Row(width: 1); _ = Plain(height: 1, depth: 2).depth; print(p.price); var s = Shelf(fragile: true, label: "l"); s.watched = 2 }
+struct Screen: View { @State private var on = false; @State private var off = false
+  var body: some View { Toggle(isOn: $on) { Text("rewind when the shelf is full") } } }
+@main struct TheApp: App { let s = Screen(); func x() { start(p: s) } }'
+file Tests/ShopTests.swift <<<'@Test("spare and grid") func shelf() { #expect(Shelf.grid == [1, 2]); Shelf(fragile: false, label: "").rewind(by: 1) }'
+file App/hints.json <<<'{"hint": "named after the shelf"}'
+git add -A; out=$(a dead-code)
+has 'SETONLY App/Shop.swift:3 fragile' "$out" 'set in init, and only the parameter of that name is read'
+has 'SETONLY App/Shop.swift:18 newest' "$out" 'a local of the same name is read, not the property'
+has 'SETONLY App/Shop.swift:20 visits' "$out" 'adding to it does not read it'
+has 'DEAD App/Shop.swift:5 spare' "$out" 'a closure parameter of the same name is not a use, nor is a text in a test'
+has 'DEAD App/Shop.swift:37 off' "$out" 'a second property on the line'
+has 'TESTONLY App/Shop.swift:6 grid' "$out" 'a stored property only tests read'
+has 'TESTONLY App/Shop.swift:14 rewind, in a text: App/Shop.swift:38' "$out" 'a sentence does not make it used'
+has 'NAMED App/Shop.swift:17 named, in a text: App/hints.json:1' "$out" 'a word in a file: said, with its place'
+has 'MAYBE App/Shop.swift:33 width' "$out" 'generated code reads a Codable type'; has 'MAYBE App/Shop.swift:34 height' "$out" 'and compares an Equatable one'
+for x in label summary watched seen total depth price on body; do hasnt " $x" "$(grep -E '^(DEAD|MAYBE|NAMED|SETONLY|TESTONLY) ' <<<"$out" | sed 's/,.*//')" "in use: $x"; done
+has 'NOTCHECKED enum cases, parameters, local variables' "$out" 'what it cannot see is said'
+file App/Shop.swift <<<'@main struct TheApp { func go() { } }'; rm Tests/ShopTests.swift App/hints.json; git add -A
+out=$(a dead-code Tests 2>&1; a dead-code App/Shop.swift); has NOTCHECKED "$out" 'also when little is left'
+project props <<<'{"stack":"typescript","src":["src/*"],"test":["test/*"]}'
+file src/till.ts <<<"class Till {
+  private spare = 1
+  private last = 0
+  readonly kept = 2
+  constructor(private readonly clock: number, private lost: number) { this.last = clock }
+  tick() { this.last = 3; return this.kept + this.clock }
+}
+new Till(1, 2).tick()"
+git add -A; out=$(a dead-code); has 'src/till.ts:2 spare' "$out" 'TypeScript: a field'; has 'SETONLY src/till.ts:3 last' "$out" 'TypeScript: set only'; hasnt ' kept' "$out" 'TypeScript: read through this'
+project dprops <<<'{"stack":"flutter","src":["lib/*"],"test":["test/*"]}'
+file lib/till.dart <<<"class Till {
+  Till({required this.label, required this.lost});
+  final String label;
+  final int lost;
+  int spare = 0;
+  String show() => 'till \$label';
+}
+void main() { print(Till(label: 'a', lost: 1).show()); }"
+git add -A; out=$(a dead-code); has 'SETONLY lib/till.dart:4 lost' "$out" 'Dart: only its constructor sets it'; has 'DEAD lib/till.dart:5 spare' "$out" 'Dart: never used'; hasnt ' label' "$out" 'Dart: read inside a string'
+
 echo "code-audit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

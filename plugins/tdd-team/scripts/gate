@@ -501,11 +501,14 @@ mutation() {
       record mutation ran "$(command_of "mutation:$n")" "$l" no
     else   # the tool's own words: its first line about an error, else its last one
       why=$(plain "$log" | grep -vE '^([[:space:]]*|device-run: .*|.*Muter has encountered an error.*)$' >"$dir/said"; grep -iE -m 1 "error|not found|cannot|could not|couldn't|unable|n't able|failed|no such|call again" "$dir/said" || tail -n 1 "$dir/said")
-      l=$(plain "$log" | grep -m 1 -oE '[^/[:space:]]+\.swift:[0-9]+:[0-9]+: error: .*'); [ -z "$l" ] || why="a mutant does not compile, so none ran: $l"
+      l=$(plain "$log" | grep -m 1 -oE '[^/[:space:]]+\.swift:[0-9]+:[0-9]+: error: .*')
+      # muter builds a copy it has rewritten: that line number leads nowhere in the project's own file
+      [ -z "$l" ] || why="a mutant does not compile, so none ran: ${l%%:*}: ${l#*: error: } (line $(cut -d : -f 2 <<<"$l") of the tool's temporary copy, not of your file)"
+      ! plain "$log" | grep -q '^device-run: no score: none of the mutants' || why="a mutant does not compile, nor does any other on the changed lines, so none ran: $(jq -r 'join(", ")' <<<"$files" | cut -c1-60)"
       ! plain "$log" | grep -q '^device-run: no score: tests' || why="tests outside these files fail without any mutant, log: $log"
       [ -n "$why" ] && [ $rc != 124 ] || why=$(plain "$log" | tail -1)
-      missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:200}"; timed mutation blocked $took
-      l=$(jq -c --arg w "${why:0:200}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
+      missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:300}"; timed mutation blocked $took
+      l=$(jq -c --arg w "${why:0:300}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
       record mutation failed "$(command_of "mutation:$n")" "$l" no
     fi
   done < <(runs)

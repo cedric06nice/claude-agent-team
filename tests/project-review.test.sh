@@ -32,7 +32,7 @@ r x >/dev/null; is 2 $? 'usage'
 
 "$shell" "$T/tdd-init" >/dev/null 2>&1
 mkdir -p src/core test
-echo 'export function add(a: number, b: number) { return a + b }' >src/core/add.ts
+echo 'export function add(a: number, b: number) { return a + b }; add(1, 2)' >src/core/add.ts
 echo "test('adds two numbers', () => { expect(add(1, 2)).toBe(3) })" >test/add.test.ts
 git add -A; git commit -qm code; before=$(git status --porcelain; git rev-parse HEAD)
 "$shell" "$T/tdd-init" --check-facts >"$tmp/facts" 2>&1

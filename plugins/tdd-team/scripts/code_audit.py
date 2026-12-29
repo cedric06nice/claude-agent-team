@@ -10,7 +10,10 @@ concurrency   MODE    a Swift version below 6, so the compiler does not check fo
               SHARED  a variable every task can change             QUEUE     a dispatch queue, group or semaphore
               DETACHED  a detached task                           FOREACH   async work nothing waits for
 dead-code     DEAD    nothing refers to it                        TESTONLY  only tests do
+              SETONLY a stored property that gets a value nothing reads
+              NAMED   no code refers to it, but a text holds the word: a setting, a selector, or just prose
               MAYBE   nothing refers to it, but a framework, a protocol or a macro might
+              NOTCHECKED  what this scan does not look at
 UNREAD: a file it could not follow, in every area.
 """
 import json
@@ -20,6 +23,7 @@ import sys
 from collections import Counter
 
 sys.dont_write_bytecode = True   # nothing is written into the installed plugin
+import code_props  # noqa: E402
 import code_scan as cs  # noqa: E402
 
 LAYERS = {
@@ -34,7 +38,7 @@ LAYERS = {
 class Audit:
     def __init__(self, cfg, only):
         self.cfg, self.only = cfg, only
-        self.found, self.files, self.test_files = {}, {}, set()
+        self.found, self.files, self.test_files, self.unused = {}, {}, set(), []
 
     def say(self, word, text):
         self.found.setdefault(word, []).append(text)
@@ -269,41 +273,96 @@ class Audit:
     ROOTS = {"init", "deinit", "subscript", "constructor", "main", "body", "(closure)", "createState", "toString", "render"}
     TEXTS = (".json", ".yml", ".yaml", ".plist", ".storyboard", ".xib", ".html", ".xml", ".md", ".entitlements", ".intentdefinition", ".graphql", ".sh")
 
+    # what these ask of a type reads none of its stored properties; any other protocol or superclass might
+    QUIET = {"View", "ViewModifier", "App", "Scene", "Widget", "Sendable", "ObservableObject", "AnyObject", "CaseIterable", "Error"}
+    PLAIN = {"@State", "@Binding", "@Environment", "@ObservedObject", "@StateObject", "@Bindable", "@FocusState", "@GestureState", "@Namespace", "@ObservationIgnored"}
+    KEPT = {"@Model", "@objcMembers", "@Table"}   # on a type: something stores or sees its properties
+
     def dead_code(self, _):
         self.load(tests=True)
-        src, test, words, declared, conforming = Counter(), Counter(), set(), Counter(), set()
+        src, test, declared, conforming, asks = Counter(), Counter(), Counter(), set(), {}
         for f, sc in self.files.items():
             for t in sc.toks:
-                if t.kind == "str":
-                    words.update(re.findall(r"\w+", t.text))
-                elif t.kind in ("id", "name"):
+                if t.kind in ("id", "name"):
                     (test if f in self.test_files else src)[t.text] += 1
             for ty in sc.types:
                 if ty.conforms:
                     conforming.add(ty.name)
-        for f in set((cs.git("ls-files", "-z") or "").split("\0")):
-            if f.endswith(self.TEXTS) and not f.endswith(".md") and os.path.isfile(f) and os.path.getsize(f) < 1000000:
-                words.update(re.findall(r"\w+", cs.read(f)))
-        things = []
+                    colon = next((k for k, t in enumerate(ty.head) if t.text in (":", "extends", "implements", "with", "on")), 0)
+                    asks.setdefault(ty.name, set()).update(t.text for t in ty.head[colon:] if t.kind == "id" and t.text[0] != "@")
+                if self.KEPT & {t.text for t in ty.head}:
+                    asks.setdefault(ty.name, set()).add("@Model")
+        things, names, stored = [], {f: code_props.Names(sc) for f, sc in self.files.items()}, set()
+        props = [(f, p) for f in self.files if f not in self.test_files for p in names[f].props()]
+        for f, p in props:
+            stored.add((f, p.line, p.name))
         for f, sc in self.files.items():
             if f in self.test_files:
                 continue
             for d in [x for x in sc.types if not x.extends] + sc.fns:
+                if (f, d.line, d.name) in stored:
+                    continue   # a stored property that holds a closure
                 declared[d.name] += 1
                 if self.asked(f) and re.match(r"^[^\W\d]\w*$", d.name) and d.name not in self.ROOTS:
                     things.append((f, d))
         for f, d in things:
-            if src[d.name] > declared[d.name] or d.name in words:
+            if src[d.name] > declared[d.name]:
                 continue
             marks = {t.text for t in d.head if t.text.startswith("@")}
             told = {t.text for t in d.head}
             if "@main" in marks or "override" in told or "@override" in marks or "default" in told or getattr(d, "place", "") in ("literal", "paren"):
                 continue
-            at = "%s:%d %s" % (f, d.line, d.name)
             owner = getattr(d, "owner", None)
             unsure = marks - self.NEUTRAL or (owner and owner.name in conforming) or (isinstance(d, cs.Type) and d.conforms and d.name.endswith(("Previews", "Provider")))
-            self.say("TESTONLY" if test[d.name] else "MAYBE" if unsure else "DEAD", at)
+            self.dead("TESTONLY" if test[d.name] else "MAYBE" if unsure else "DEAD", f, d)
+        self.dead_props([(f, p) for f, p in props if self.asked(f)], names, asks)
+        self.name_texts()
+        print("NOTCHECKED enum cases, parameters, local variables, whole files, and whatever shares its name with something in use")
         return self.finish()
+
+    def dead(self, word, f, d, note=""):
+        self.unused.append((word, "%s:%d %s" % (f, d.line, d.name), d.name, note))
+
+    def dead_props(self, props, names, asks):
+        wanted = {p.name for _, p in props}
+        mine = {(f, p.at) for f, p in props}
+        does = {}   # (name, in a test, read or set): how often
+        for f, sc in self.files.items():
+            for i, t in enumerate(sc.toks):
+                if t.kind not in ("id", "name") or (f, i) in mine:
+                    continue
+                name = t.text if t.text in wanted else t.text[1:] if sc.lang == "swift" and t.text[0] in "$_" and t.text[1:] in wanted else None
+                how = name and names[f].mention(i, name)
+                if how:
+                    does[name, f in self.test_files, how] = True
+        for f, p in props:
+            if (p.name, False, "read") in does or p.name in self.ROOTS or "override" in p.marks or "@override" in p.marks:
+                continue
+            is_set, read_by_test = (p.name, False, "set") in does, (p.name, True, "read") in does
+            if is_set and p.watched:
+                continue   # giving it a value runs its didSet
+            asked = asks.get(p.owner.name, set()) - self.QUIET if p.owner else set()
+            unsure = set(p.marks) - self.NEUTRAL - self.PLAIN or asked or p.exported
+            word = "MAYBE" if unsure else "TESTONLY" if read_by_test else "SETONLY" if is_set else "TESTONLY" if (p.name, True, "set") in does else "DEAD"
+            self.dead(word, f, p, ", set but only tests read it" if is_set and read_by_test else ", set but never read" if is_set and unsure else "")
+
+    def name_texts(self):
+        """A text cannot prove a use, and it cannot be ruled out here: the finding says where the word stands."""
+        wanted, where = {name for _, _, name, _ in self.unused}, {}
+        def look(text, at):
+            for w in wanted.intersection(re.findall(r"\w+", text)):
+                where.setdefault(w, at)
+        for f, sc in self.files.items():
+            if f not in self.test_files:
+                for t in sc.toks:
+                    if t.kind == "str":
+                        look(t.text, "%s:%d" % (f, t.line))
+        for f in sorted(set((cs.git("ls-files", "-z") or "").split("\0"))):
+            if f.endswith(self.TEXTS) and not f.endswith(".md") and os.path.isfile(f) and os.path.getsize(f) < 1000000:
+                for n, line in enumerate(cs.read(f).split("\n"), 1):
+                    look(line, "%s:%d" % (f, n))
+        for word, at, name, note in self.unused:
+            self.say("NAMED" if word == "DEAD" and name in where else word, at + note + (", in a text: " + where[name] if name in where else ""))
 
 
 if __name__ == "__main__":

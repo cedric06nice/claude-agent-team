@@ -3,6 +3,22 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.19.0] - 2026-12-29
+
+### Added
+
+- **dead-code:** Check stored properties, texts
+
+### Fixed
+
+- **devices:** Notice a run without tests
+- **mutation:** Find the first type of a copied file
+- **mutation:** Leave out what does not compile
+- **branch:** Branch from a worktree, any type
+- **report:** Count work before the branch exists
+- **complexity:** Fewer needless tests and runs
+- **complexity:** Score lists with texts right
+
 ## [3.18.0] - 2026-12-29
 
 ### Added

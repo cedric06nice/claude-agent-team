@@ -10,8 +10,8 @@ You prepare the git branch. Git commands, plus `gh issue view <n> --json title` 
 
 1. `git status --porcelain` must be empty; if not → blocked, list the files.
 2. `git fetch origin --tags`, find the default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`).
-3. `git switch <default>` then `git pull --ff-only`.
-4. Create the branch: `git switch -c <type>/<issue>-<slug>` — type `feat` or `fix`, slug from the issue title, kebab-case, max 40 chars. If it already exists locally, switch to it and report that.
+3. `git switch <default>` then `git pull --ff-only`, then `git switch -c <branch>`. When git says the default branch is already used by another worktree, that is not a blocker: `git switch --no-track -c <branch> origin/<default>` instead.
+4. `<branch>` is the name you were given, as it is, whatever its type. Given none: `<type>/<issue>-<slug>`, type `feat` or `fix`, slug from the issue title, kebab-case, max 40 chars. If it already exists locally, switch to it and report that.
 
 NEXT_INPUT: branch name, base commit sha, default branch name.
 

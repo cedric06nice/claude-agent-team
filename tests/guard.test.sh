@@ -230,7 +230,7 @@ for c in 'git switch main' 'git switch -c feat/42-add-filter' 'git switch -c fix
          'git switch --create feat/42-x' 'git switch feat/1-thing' 'git pull --ff-only' 'git pull --ff-only origin main' \
          'git checkout main' 'git checkout -b feat/42-x' 'git checkout feat/1-thing' 'git fetch origin --tags' \
          'gh issue view 42' 'gh issue view 42 --json title' "gh issue view 42 --json title -q .title" \
-         'git tag --list --sort=-v:refname'; do
+         'git switch --no-track -c refactor/dead-code-cart origin/main' 'git tag --list --sort=-v:refname'; do
   allow $b "$c"
 done
 # resume check: read-only, changes nothing
