@@ -219,6 +219,8 @@ plain Bash command "$U start c1 u1" me >/dev/null; is 0 $? 'taking a unit'
 out=$(u start c1 u1); is 0 $? "start: $out"
 out=$(plain Write file_path "$wt/src/z.ts" me); is 2 $? 'then it writes no code itself'; has 'agent' "$out" 'says who does'
 plain Bash command 'git commit -m x' me >/dev/null; is 2 $? 'nor commits'
+plain Bash command "\"$T/campaign\" lead c1" me >/dev/null; is 2 $? 'nor takes the lead of its campaign'
+[ ! -f "$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team/conductor" ] && ok || ko 'and is not marked as the lead after the refusal'
 plain Bash command "$U status c1 u1" me >/dev/null; is 0 $? 'it reports'
 out=$(plain Bash command 'git log --oneline -5' me); is 0 $? "and reads git: $out"
 plain Bash command "$U $A" me >/dev/null; is 2 $? 'an answer nobody gave'
