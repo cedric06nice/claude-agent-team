@@ -62,12 +62,13 @@ fi
 [ $# -ge 1 ] || usage
 key=$1; shift
 ids=() lines=0
+TEST_ID_RE='^[A-Za-z0-9_./-]+([(]([A-Za-z_][A-Za-z0-9_]*:)*[)])?$'   # name() and name(label:) are Swift Testing functions
 case "$key" in
   test|coverage) [ $# -eq 0 ] || usage ;;
   test_targeted)
     [ $# -ge 1 ] || usage
     for id in "$@"; do
-      [[ $id =~ ^[A-Za-z0-9_./-]+$ ]] && [[ $id != -* ]] && [[ /$id/ != */../* ]] || { echo "device-run: not a test id: $id" >&2; exit 2; }
+      [[ $id =~ $TEST_ID_RE ]] && [[ $id != -* ]] && [[ /$id/ != */../* ]] || { echo "device-run: not a test id: $id" >&2; exit 2; }
     done
     ids=("$@") ;;
   suite:*) [ $# -eq 0 ] && [[ ${key#suite:} =~ ^[a-z0-9_-]+$ ]] || usage ;;
@@ -182,20 +183,26 @@ while [[ $tpl =~ $dev_re ]]; do
   tpl=${tpl//\{device:$name\}/$u}
 done
 if [ "$key" = test_targeted ]; then
-  # the placeholder sits in one word of the template; rebuild that word per test (or joined with |)
-  case "$tpl" in *'{tests:|}'*) j=$(IFS='|'; echo "${ids[*]}"); tpl=${tpl//\{tests:|\}/$j} ;;
-    *'{tests}'*)
-      pre=${tpl%%\{tests\}*} post=${tpl#*\{tests\}}
-      left=${pre##*[[:space:]]} right=${post%%[[:space:]]*}
-      words=""
-      for id in "${ids[@]}"; do words="$words${words:+ }$left$id$right"; done
-      tpl="${pre%"$left"}$words${post#"$right"}" ;;
+  # { and | are not shell-word characters: markers stand in for them until the template is split into words
+  case "$tpl" in *'{tests:|}'*) tpl=${tpl//\{tests:|\}/@@tests-or@@} ;;
+    *'{tests}'*) tpl=${tpl//\{tests\}/@@tests@@} ;;
     *) echo "device-run: commands.test_targeted has no {tests} placeholder" >&2; exit 2 ;;
   esac
 fi
 SPLIT_ERR=""
 split "$tpl" || die "the command is not a plain command ($SPLIT_ERR): $tpl"
 [ ${#W[@]} -gt 0 ] || die "the command is empty"
+if [ "$key" = test_targeted ]; then   # the word with the placeholder, once per test or with all of them joined by |
+  words=()
+  for w in "${W[@]}"; do
+    case "$w" in
+      *@@tests-or@@*) words[${#words[@]}]="${w%%@@tests-or@@*}$(IFS='|'; echo "${ids[*]}")${w#*@@tests-or@@}" ;;
+      *@@tests@@*) for id in "${ids[@]}"; do words[${#words[@]}]="${w%%@@tests@@*}$id${w#*@@tests@@}"; done ;;
+      *) words[${#words[@]}]=$w ;;
+    esac
+  done
+  W=("${words[@]}")
+fi
 if [ "$stack" = swift ]; then
   case "${W[0]} ${W[1]:-}" in "xcodebuild test"|"xcodebuild build"|"muter run") ;;
     *) die "on a Swift project only xcodebuild test, xcodebuild build and muter run go through device-run; run this one directly: $tpl" ;;

@@ -76,6 +76,8 @@ out=$(run test); code=$?
 [ "$code" -eq 0 ] && ok || ko "test: exit $code ($out)"
 has '<test><-destination><platform=iOS Simulator,id=C0FFEE00-0000-0000-0000-000000000001><-quiet>' "$out" '{destinations} → the unit clone, as separate words'
 has 'slot 1 of 1' "$out" 'says which slot it holds'
+out=$(run test_targeted 'AppTests/CartTests/total()' 'AppTests/CartTests/adds(count:to:)')
+has '<-only-testing:AppTests/CartTests/total()><-only-testing:AppTests/CartTests/adds(count:to:)>' "$out" 'Swift Testing functions, as Xcode writes them'
 out=$(run test_targeted AppTests/CartTests AppTests/PriceTests/testA)
 has '<-only-testing:AppTests/CartTests><-only-testing:AppTests/PriceTests/testA>' "$out" '{tests} repeated per test'
 out=$(run coverage)

@@ -597,8 +597,9 @@ is_suite() {
 # test ids (test-select prints the expanded command). A word that is exactly {tests} takes one or more ids;
 # a word with text around it (-only-testing:{tests}) repeats once per id; {tests:|} is one word of ids
 # joined by |. Every other word must match the template exactly. An id is a test file path or a
-# Target/Class name: letters, digits and _ . / - only, never an option, never a .. segment.
-TEST_ID_RE='^[A-Za-z0-9_./-]+$'
+# Target/Class name: letters, digits and _ . / - only, never an option, never a .. segment. A Swift Testing function
+# may end in its brackets, as Xcode writes it: Target/Suite/name() or name(label:).
+TEST_ID_RE='^[A-Za-z0-9_./-]+([(]([A-Za-z_][A-Za-z0-9_]*:)*[)])?$'
 test_id() { [[ $1 =~ $TEST_ID_RE ]] && [[ $1 != -* ]] && [[ /$1/ != */../* ]]; }
 is_targeted() {   # commands.test_targeted, or the "test_targeted" of a final suite with a runner of its own
   local n t
