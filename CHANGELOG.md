@@ -3,6 +3,15 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.17.1] - 2026-12-29
+
+### Fixed
+
+- **tdd-team:** Skip mutants that do not compile
+- **tdd-team:** Accept tests of a known crash
+- **tdd-team:** Keep answers when a plan changes
+- **tdd-team:** Record changes asked at approval
+
 ## [3.17.0] - 2026-12-28
 
 ### Added
