@@ -7,6 +7,7 @@ Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
 ### Fixed
 
+- **tdd-team:** Skip whole-statement mutants too
 - **tdd-team:** Skip mutants that do not compile
 - **tdd-team:** Accept tests of a known crash
 - **tdd-team:** Keep answers when a plan changes
