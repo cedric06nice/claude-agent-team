@@ -135,6 +135,34 @@ changed_ranges() {
     /^@@ / { split($3, a, ","); n = substr(a[1], 2) + 0; hunk = 1; next }
     hunk && /^\+/ { if ($0 !~ /^\+[ \t]*(\/\/.*|import[ \t].*)?\r?$/) print "[" n "," n "]"; n++ }' | jq -sc .
 }
+# muter runs the tests for their coverage before it looks for mutants, minutes for a file that has none. So it looks first
+# in a folder with these files alone, where it builds and runs nothing (--skip-coverage), within a second. Without coverage
+# it leaves out arithmetic and boundary mutants, so code with such an operator always gets the real run, as does any doubt.
+touches='def touches($r; $top): ($r[.filePath | ltrimstr($top)] // error("not asked for: \(.filePath)")) as $l
+  | (.range.start.line // .position.line) as $a | (.range.end.line // .position.line) as $b
+  | any($l[]; .[0] <= $b and .[1] >= $a);'
+no_mutants() {
+  local look rc=1
+  look=$(mktemp -d "${TMPDIR:-/tmp}/tdd-look.XXXXXX") && look=$(cd "$look" && pwd -P) || return 1
+  look_for_mutants "$look" >/dev/null 2>&1 && rc=0
+  rm -rf -- "${look:?}"
+  return $rc
+}
+look_for_mutants() {   # look_for_mutants FOLDER : 0 when there is no mutant on the changed lines for sure
+  local dir="$1/look" i n
+  for ((i = 0; i < ${#ids[@]}; i++)); do
+    jq -e --arg f "${ids[$i]}" 'has($f)' <<<"$ranges" || continue
+    # an operator outside comments and text ("->" is none); a line where the text is hard to tell apart is taken as it is
+    awk '!/\\|"""|#"|\/\*/ { gsub(/"[^"]*"/, ""); sub(/\/\/.*/, "") } { gsub(/->/, "") } /[-+*\/%<>]|[.][.]/ { found = 1; exit } END { exit found }' "$root/${files[$i]}" || return 1
+    mkdir -p "$dir/$(dirname "${ids[$i]}")" && cp "$root/${files[$i]}" "$dir/${ids[$i]}" || return 1
+  done
+  printf 'executable: /usr/bin/true\narguments:\n- test\n' >"$dir/muter.conf.yml" || return 1
+  (cd "$dir" && muter mutate-without-running -c "$dir/muter.conf.yml" --skip-coverage --skip-update-check >"$1/log" 2>&1 </dev/null) || n=1
+  [ "$(sed -n 's/.*Muter discovered \([0-9]*\) Swift file.*/\1/p' "$1/log")" = "$(jq length <<<"$ranges")" ] || return 1
+  if [ -n "${n:-}" ]; then grep -q 'able to discover any code' "$1/log"; return; fi
+  jq -e --argjson r "$ranges" "$touches"' (.mutatedProjectPath | rtrimstr("/") + "/") as $top
+    | [.mappings[].mappings[] | select(touches($r; $top))] == []' "$dir/muter-mappings.json"
+}
 [ $muter = 1 ] || lines=0
 if [ $lines = 1 ]; then
   base=$(git -C "$root" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
@@ -147,6 +175,7 @@ if [ $lines = 1 ]; then
     # lines that only went away leave nothing to change
     ranges=$(jq -c 'with_entries(select(.value != []))' <<<"$ranges")
     [ "$ranges" != '{}' ] || { echo "$nothing (no line of code was added or edited)"; exit 0; }
+    if no_mutants; then echo "$nothing (muter finds nothing to change there)"; exit 0; fi
   else whole "no merge base with $base"; fi
 fi
 
@@ -460,12 +489,9 @@ by_lines() {   # both steps of muter, and between them only the mutants that tou
   [ "$n" = 0 ] || return "$n"
   # a mutant in a file that was not asked for means the plan is not what this expects: better no score than a wrong one
   n=$(jq -r '[.mappings[].mappings | length] | add // 0' "$plan") || { echo "muter left no plan"; return 1; }
-  jq --argjson r "$ranges" '
+  jq --argjson r "$ranges" "$touches"'
     (.mutatedProjectPath | rtrimstr("/") + "/") as $top
-    | def touches: ($r[.filePath | ltrimstr($top)] // error("not asked for: \(.filePath)")) as $l
-        | (.range.start.line // .position.line) as $a | (.range.end.line // .position.line) as $b
-        | any($l[]; .[0] <= $b and .[1] >= $a);
-    .mappings |= (map(.mappings |= map(select(touches))) | map(select(.mappings != [])))
+    | .mappings |= (map(.mappings |= map(select(touches($r; $top)))) | map(select(.mappings != [])))
     | .ignoredMutants = []' "$plan" >plan.json || { echo "muter's plan could not be read"; return 1; }
   if jq -e '.mappings == []' plan.json >/dev/null; then echo "$nothing (muter found $n in these files)"; return 0; fi
   echo "device-run: $(jq '[.mappings[].mappings | length] | add' plan.json) of $n mutants on the changed lines"

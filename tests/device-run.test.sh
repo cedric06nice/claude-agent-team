@@ -19,6 +19,7 @@ ok() { pass=$((pass + 1)); }
 ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
 has() { case "$2" in *"$1"*) ok ;; *) ko "$3: lacks '$1' in: $2" ;; esac; }
 hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in: $2" ;; *) ok ;; esac; }
+is() { [ "$2" = "$1" ] && ok || ko "$3: want '$1', got '$2'"; }
 
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/xcrun" <<'EOF'
@@ -281,6 +282,13 @@ mv "$tmp/bin/muter.app" "$tmp/bin/muter"
 mv "$tmp/bin/muter" "$tmp/bin/muter.ok"
 cat >"$tmp/bin/muter" <<'X'
 #!/usr/bin/env bash
+case "$PWD" in */tdd-look.*)   # the first look, in a folder of its own
+  echo "$*" >>"$LOOK_LOG"; find . -name '*.swift' >>"$LOOK_LOG"; echo "In total, Muter discovered ${LOOK_SEES:-1} Swift files"
+  case "${LOOK:-}" in
+    none) echo "Muter wasn't able to discover any code it could mutation test."; exit 255 ;;
+    line*) jq -n --arg p "${PWD}_mutated" --argjson l "${LOOK#line}" '{mutatedProjectPath: $p, mappings: [{filePath: "\($p)/MyApp/L.swift", mappings: [{id: 1, filePath: "\($p)/MyApp/L.swift", position: {line: $l}}]}]}' >muter-mappings.json; exit 0 ;;
+  esac; echo 'error: it does not build'; exit 1 ;;
+esac
 echo "<$1>" >>"$MUTER_LOG"; [ "$2" = -c ] && cp "$3" "$MUTER_CONF"
 case "$1" in
   run) echo 'Mutation Score of Test Suite: 0%'; exit ;;
@@ -291,7 +299,7 @@ echo "In total, Muter discovered ${MUTER_SEES:-1} Swift files"
 jq -n --arg p "${PWD}_mutated" --arg f "${MUTER_FILE:-MyApp/L.swift}" 'def m($i; $a; $b): {id: $i, filePath: "\($p)/\($f)", position: {line: $b}, range: {start: {line: $a}, end: {line: $b}}};
   {mutatedProjectPath: $p, projectCoverage: 0, ignoredMutants: [1], mappings: [{filePath: "\($p)/\($f)", mappings: [m(1; 1; 1), m(2; 2; 6), m(3; 4; 4), m(4; 5; 5), (m(5; 9; 9) | del(.range)), m(6; 8; 8)]}]}' >muter-mappings.json
 X
-chmod +x "$tmp/bin/muter"; export MUTER_LOG="$tmp/muter.log" MUTER_CONF="$tmp/muter.conf"
+chmod +x "$tmp/bin/muter"; export MUTER_LOG="$tmp/muter.log" MUTER_CONF="$tmp/muter.conf" LOOK_LOG="$tmp/look.log"
 printf '%s\n' 'executable: /usr/bin/xcodebuild' 'exclude:' '- /Tests/' '' '  # why' '- L.swift' 'arguments:' '- test' 'coverageThreshold: 5' >"$w/muter.conf.yml"
 cp "$tmp/p" "$w/.claude/paths.json"; seq 9 >"$w/MyApp/L.swift"; echo o >"$w/MyApp/O.swift"; git -C "$w" add -A; git -C "$w" commit -qm lines
 git -C "$w" update-ref refs/remotes/origin/main HEAD; sed -i.bak -e '4s/4/four/' -e '9s/9/nine/' -e 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"   # now lines 3 and 8 are the edited ones
@@ -314,10 +322,25 @@ ln -s O.swift "$w/MyApp/Link.swift"; lines MyApp/L.swift >/dev/null; has '"./MyA
 git -C "$w" checkout -q -- MyApp/L.swift; { echo 'import Foundation'; echo '  // why'; echo; cat "$w/MyApp/L.swift"; } >"$w/MyApp/L2" && mv "$w/MyApp/L2" "$w/MyApp/L.swift"
 out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'only a comment, an import and an empty line'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'; echo x >>"$w/MyApp/L.swift"
 out=$(MUTER_FILE=MyApp/O.swift lines MyApp/L.swift); [ $? -eq 1 ] && ok || ko "a plan with other files: $out"; hasnt 'Mutation Score' "$out" 'gives no score'
+# before all that, a look at these files alone: no simulator and no test for code that has nothing to change
+looks() { : >"$LOOK_LOG"; : >"$SIM_LOG"; lines "$@"; }
+at=$(wc -l <"$w/MyApp/L.swift" | tr -d ' ')   # the changed line
+out=$(LOOK=none looks MyApp/L.swift); [ $? -eq 0 ] && ok || ko "nothing to change: $out"; has 'no mutants on the changed lines (muter finds nothing' "$out" 'says so'
+[ ! -s "$MUTER_LOG" ] && [ ! -s "$SIM_LOG" ] && ok || ko 'without tests or a simulator'; has '--skip-coverage' "$(cat "$LOOK_LOG")" 'muter runs no test for it'
+is ./MyApp/L.swift "$(grep '^[.]/' "$LOOK_LOG")" 'it sees that file alone'; [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tdd-look.*' -newer "$LOOK_LOG" 2>/dev/null)" ] && ok || ko 'its folder goes'
+out=$(LOOK=line1 looks MyApp/L.swift); has 'finds nothing' "$out" 'a mutant on another line only'
+out=$(LOOK="line$at" looks MyApp/L.swift); has 'muter found 6' "$out" 'one on a changed line gets the real run'
+out=$(LOOK=none LOOK_SEES=0 looks MyApp/L.swift); hasnt 'finds nothing' "$out" 'a file muter did not look at'
+out=$(looks MyApp/L.swift); hasnt 'finds nothing' "$out" 'a look that failed'
+for x in 'let y = a + b' 'if a <= b { f() }' 'for i in 0...n { f() }' 'let s = "a \" b" + c' 'let s = "\(a + b)"' 'let s = "\(a)" + "b"' '""" + "b"' 'let s = #"a"b"# + "c"' 'let u = "http://x" + b' '/* " */ a + b /* " */'; do   # muter finds these mutants only with coverage
+  cp "$w/MyApp/L.swift" "$tmp/L"; echo "$x" >>"$w/MyApp/L.swift"; out=$(LOOK=none looks MyApp/L.swift); hasnt 'finds nothing' "$out" "never trusted for: $x"; cp "$tmp/L" "$w/MyApp/L.swift"
+done
+cp "$w/MyApp/L.swift" "$tmp/L"; echo 'func f(_ s: String) -> Int { g("a-b + c") } // a + b' >>"$w/MyApp/L.swift"; out=$(LOOK=none looks MyApp/L.swift); has 'finds nothing' "$out" 'an arrow, text and a comment are no operators'; cp "$tmp/L" "$w/MyApp/L.swift"
 # a mutant that does not compile stops the build of all: it goes, and the rest run
 cp "$tmp/bin/muter" "$tmp/bin/muter.lines"
 cat >"$tmp/bin/muter" <<'X'
 #!/usr/bin/env bash
+case "$PWD" in */tdd-look.*) exit 1 ;; esac
 echo "<$1>" >>"$MUTER_LOG"; m="${PWD}_mutated" f=MyApp/L.swift
 if [ "$1" = mutate-without-running ]; then
   echo 'In total, Muter discovered 1 Swift files'; mkdir -p "$m/MyApp"; cp "$SWIFT_IN" "$m/$f"
