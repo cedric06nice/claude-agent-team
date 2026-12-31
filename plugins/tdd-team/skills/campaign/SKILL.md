@@ -22,6 +22,7 @@ When the plan and the preflight are both there, and not before, show the person 
 - one table: unit, issues, what it does, order (starts now, waits for, stacks on), simulators, with the planner's reason for each wait or stack;
 - the open decisions, each with your recommendation;
 - every preflight gap with its fix, never one at a time. With a gap, ask for the fixes instead of the yes, and run it again until it says `PREFLIGHT: passed`;
+- a preflight NOTE about the battery or about simulators left over, in one line;
 - once, what cannot be automated: the first folder-trust prompt, adding the folder in the app, macOS permission prompts, keeping the computer awake with the app open, and the merges.
 
 Ask once: "Start campaign <id> with these N units?" Their yes covers starting every unit of the plan, now and later as others merge. It never covers a push, a merge or an answer. A change they ask for, or issues they add, goes into the record first: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" new <new id> --replaces <id>`, then every unit again. Never `close` it for that: only a replaced record still accepts the answers they gave in the same message.
