@@ -109,7 +109,7 @@ jq '. + [{"rt": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "name": "tdd-team
 jq '. + [{"unit": "gone/1", "base": "iPhone 16", "name": "tdd-team gone-1 iPhone 16", "udid": "FFFF0000-0000-0000-0000-000000000009"}]' "$manifest" >"$tmp/m" && mv "$tmp/m" "$manifest"
 out=$(run doctor); code=$?
 [ "$code" -eq 1 ] && ok || ko "doctor finds problems: exit $code ($out)"
-has 'missing: gone/1' "$out" 'recorded clone that no longer exists'
+has 'old records: 1 simulators' "$out" 'the clone of a finished branch that no longer exists'; hasnt 'missing: gone/1' "$out" 'which nobody misses'; hasnt 'left over' "$out" 'nor is it left over'
 has 'unrecorded: tdd-team old-unit iPhone 16' "$out" 'clone made elsewhere'
 has 'devices: iPhone 16,OS=26.0 ok' "$out" 'base devices found'
 out=$(run doctor --fix)
