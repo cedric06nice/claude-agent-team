@@ -33,7 +33,7 @@ case "$1" in
     jq '{devices: (group_by(.rt) | map({key: .[0].rt, value: map(del(.rt))}) | from_entries)}' "$SIM_DB" ;;
   create)   # create NAME TYPE [RUNTIME]
     case "$3" in *99*) echo "Invalid device type: $3" >&2; exit 2 ;; esac
-    n=$(jq length "$SIM_DB"); new=$(printf 'C0FFEE00-0000-0000-0000-%012d' "$n")
+    n=$(jq '[length, (.[].udid | select(startswith("C0FFEE00")) | .[-12:] | tonumber + 1)] | max' "$SIM_DB"); new=$(printf 'C0FFEE00-0000-0000-0000-%012d' "$n")
     jq --arg t "$3" --arg r "${4:-com.apple.CoreSimulator.SimRuntime.iOS-26-0}" --arg n "$2" --arg u "$new" \
       '. + [{rt: $r, deviceTypeIdentifier: $t, name: $n, udid: $u, state: "Shutdown", isAvailable: true}]' "$SIM_DB" >"$SIM_DB.t" && mv "$SIM_DB.t" "$SIM_DB"
     echo "$new" ;;
@@ -159,6 +159,32 @@ has 'mutation_device' "$out" 'names the setting'
 has 'devices: iPhone 99 missing' "$(run doctor)" 'doctor reports it'
 run delete >/dev/null; [ "$(jq '[.[] | select(.unit == "feat/7-cart")] | length' "$manifest")" = 0 ] && ok || ko 'delete removes it with the set'
 cp "$tmp/plain.json" "$proj/.claude/paths.json"
+
+# --- after the merge -----------------------------------------------------------------------------------
+gone() { jq -r --arg u "$1" 'if any(.[]; .unit == $u) then "kept" else "gone" end' "$manifest"; }
+is() { [ "$2" = "$1" ] && ok || ko "$3: want '$1', got '$2'"; }
+printf '#!/bin/sh\n[ -z "$MERGED" ] || echo "$MERGED"\n' >"$tmp/bin/gh"; chmod +x "$tmp/bin/gh"; export MERGED=""
+git -C "$proj" stash -q 2>/dev/null; git -C "$proj" update-ref refs/remotes/origin/main main
+for b in fix/20-squashed fix/21-open fix/23-gone fix/24-open-too; do
+  git -C "$proj" switch -q -c "$b" main; git -C "$proj" commit -q --allow-empty -m "$b"; run clone >/dev/null
+done
+git -C "$proj" switch -q -c feat/30-new main; git -C "$proj" worktree add -q "$tmp/w24" fix/24-open-too; git -C "$proj" branch -q -D fix/23-gone
+run clone --unit feat/99-planned >/dev/null; is kept "$(gone feat/99-planned)" 'made before its branch: that one is not gone'
+is gone "$(gone fix/23-gone)" 'the next clone deletes those of a branch that is gone'
+run clone >/dev/null; is kept "$(gone feat/99-planned)" 'not even by the next clone'; is kept "$(gone fix/20-squashed)" 'an open branch keeps them'
+tip() { git -C "$proj" rev-parse "$1"; }
+MERGED="fix/20-squashed $(tip fix/20-squashed)
+fix/21-open $(tip main)
+fix/24-open-too $(tip fix/24-open-too)"
+out=$(run doctor); has 'left over: 2 of fix/20-squashed, its branch is merged' "$out" 'doctor names those of a merged branch'; has '" clean' "$out" 'and the command'
+hasnt fix/21-open "$out" 'commits after the merge: not done with'; hasnt fix/24-open-too "$out" 'open in a worktree: neither'
+is kept "$(gone fix/20-squashed)" 'doctor deletes nothing'
+out=$(run clean); is 0 $? "clean: $out"; is gone "$(gone fix/20-squashed)" 'clean deletes them'
+is 'kept kept' "$(gone fix/21-open) $(gone fix/24-open-too)" 'and only them'
+[ "$(jq '[.[] | select(.name | startswith("tdd-team fix-20"))] | length' "$SIM_DB")" = 0 ] && ok || ko 'the simulators themselves'
+run delete --unit feat/99-planned >/dev/null; has 'no clones of a branch' "$(run clean)" 'nothing left to do'
+mkdir -p "$tmp/xhome/Library/Developer/XCTestDevices/A" "$tmp/xhome/Library/Developer/XCTestDevices/B"
+pgrep -x xcodebuild >/dev/null || has 'left over: 2 simulators Xcode made' "$(HOME="$tmp/xhome" run doctor)" 'copies Xcode left'
 
 # --- errors and usage ----------------------------------------------------------------------------------
 jq '.devices = ["iPhone 99"]' "$proj/.claude/paths.json" >"$tmp/p" && cp "$tmp/p" "$proj/.claude/paths.json"

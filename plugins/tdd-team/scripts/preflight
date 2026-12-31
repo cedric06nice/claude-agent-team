@@ -147,6 +147,7 @@ if [ "$specs" -gt 0 ]; then
         case "$l" in
           "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\" (or \"mutation_device\")" ;;
           "devices: "*" as "*) ;;
+          "left over: "*) note "simulators are left over: ${l#left over: }" ;;
           unrecorded:*) note "a simulator of an earlier run is left: ${l#unrecorded: }" ;;
         esac
       done <<<"$d" ;;

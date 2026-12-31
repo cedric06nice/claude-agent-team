@@ -9,14 +9,18 @@
 #   devices udid BASE [--unit U]      the udid of the unit's clone of one base device
 #   devices list                      every recorded clone: unit, base, name, udid
 #   devices delete [--unit U]         delete the unit's clones (only simulators this script made)
-#   devices doctor [--fix]            base devices present? recorded clones gone? clones nobody recorded?
+#   devices clean                     delete the clones of every branch that is merged or gone
+#   devices doctor [--fix]            base devices present? recorded clones gone? clones nobody recorded, or of a branch
+#                                     that is merged or gone?
 #
 # paths.json "devices" lists devices as "<name>" or "<name>,OS=<version>"; without OS the newest runtime that
 # has that name is used. A new simulator is made of the same model and iOS version, never a copy: copying would
 # mean shutting down a simulator someone may be using. "Clone" stays the word for one of these simulators. A unit is a branch name (default: the current branch). Clones are named
 # "tdd-team <unit, / as -> <base name>" and recorded in <git common dir>/tdd-team/devices.json, shared by every
 # worktree. delete removes a simulator only when its udid still carries the recorded name; doctor --fix only
-# drops records of simulators that are gone, and never deletes a simulator.
+# drops records of simulators that are gone, and never deletes a simulator. A branch is done with when it no longer exists
+# here, when GitHub merged exactly its last commit, or when the default branch holds it; never while a worktree is on it.
+# clone first cleans up after such branches, so nobody has to remember to after a merge.
 # paths.json "mutation_device" names the simulator for mutation testing, in the same form; unset, it is the unit's
 # first one. A device of the list is shared with the tests; any other gets a simulator of its own, recorded with
 # "for": "mutation", which the tests never use.
@@ -25,7 +29,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: devices clone|destinations|destination|delete [--unit U] | clone-mutation | mutation | udid BASE [--unit U] | list | doctor [--fix]" >&2; exit 2; }
+usage() { echo "usage: devices clone|destinations|destination|delete [--unit U] | clone-mutation | mutation | udid BASE [--unit U] | list | clean | doctor [--fix]" >&2; exit 2; }
 die() { echo "devices: $*" >&2; exit 1; }
 
 [ $# -ge 1 ] || usage
@@ -38,7 +42,7 @@ cmd=$1; shift
 unit="" base="" fix=0
 case "$cmd" in
   udid) [ $# -ge 1 ] && [ -n "$1" ] || usage; base=$1; shift ;;
-  clone|clone-mutation|mutation|destinations|destination|delete|list|doctor) ;;
+  clone|clone-mutation|mutation|destinations|destination|delete|list|clean|doctor) ;;
   *) usage ;;
 esac
 while [ $# -gt 0 ]; do
@@ -107,6 +111,39 @@ find_base() {
 }
 sim_name() { sims | jq -r --arg u "$1" '[.devices[][] | select(.udid == $u) | .name] | first // empty'; }
 
+done_with() {   # done_with [sure] : the units with recorded clones whose branch is merged or gone, as "UNIT TAB why"; sure: gone only
+  local u tip base merged="" asked=0   # when it was seen to exist, since a person may make clones for a unit before its branch
+  base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+  while IFS= read -r u; do
+    [ -n "$u" ] && [ "$u" != "$unit" ] || continue
+    ! git worktree list --porcelain | grep -qxF "branch refs/heads/$u" || continue
+    if ! tip=$(git rev-parse -q --verify "refs/heads/$u^{commit}"); then
+      [ "${1:-}" != sure ] || jq -e --arg u "$u" 'any(.[]; .unit == $u and .branch == true)' "$manifest" >/dev/null || continue
+      printf '%s\tits branch is gone\n' "$u"; continue; fi
+    if git merge-base --is-ancestor "$tip" "$base" 2>/dev/null; then printf '%s\tits branch is merged\n' "$u"; continue; fi
+    # a squash merge leaves no trace in git itself
+    [ $asked = 1 ] || { asked=1; merged=$(gh pr list --state merged --limit 200 --json headRefName,headRefOid --jq '.[] | "\(.headRefName) \(.headRefOid)"' 2>/dev/null </dev/null) || merged=""; }
+    ! grep -qxF -- "$u $tip" <<<"$merged" || printf '%s\tits branch is merged\n' "$u"
+  done < <(jq -r '[.[].unit] | unique[]' "$manifest")
+}
+delete_unit() {   # delete_unit UNIT : its recorded clones, those that still have the recorded name
+  local rc=0 u n cur
+  while IFS=$'\t' read -r u n; do
+    [ -n "$u" ] || continue
+    cur=$(sim_name "$u")
+    if [ -z "$cur" ]; then
+      echo "gone $n"
+    elif [ "$cur" != "$n" ]; then
+      echo "skip $u: it is now \"$cur\", not \"$n\""
+    else
+      xcrun simctl shutdown "$u" >/dev/null 2>&1
+      if xcrun simctl delete "$u" >/dev/null 2>&1; then echo "deleted $n"; else echo "could not delete $n"; rc=1; continue; fi
+    fi
+    save 'map(select(.udid != $id))' --arg id "$u"
+  done < <(jq -r --arg u "$1" '.[] | select(.unit == $u) | "\(.udid)\t\(.name)"' "$manifest")
+  return $rc
+}
+
 case "$cmd" in
   list)
     jq -r '.[] | "\(.unit)\t\(.base)\t\(.name)\t\(.udid)"' "$manifest"
@@ -121,6 +158,7 @@ case "$cmd" in
       if [ -n "$m" ]; then grep -qxF -- "$m" <<<"$specs" || use=mutation; specs=$m; fi
     fi
     load_sims
+    while IFS=$'\t' read -r u _; do [ -z "$u" ] || delete_unit "$u" >&2; done < <(done_with sure)
     while IFS= read -r u; do   # deleted by hand: forget it, so it is made again
       [ -z "$u" ] || exists "$u" || save 'map(select(.udid != $id))' --arg id "$u"
     done < <(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .udid' "$manifest")
@@ -140,7 +178,7 @@ case "$cmd" in
       fi
       new=$(xcrun simctl create "$name" "$@" 2>&1) || { echo "devices: cannot make a simulator of $spec${use:+ (mutation_device)}: $new" >&2; rc=1; continue; }
       new=$(tail -n 1 <<<"$new")
-      save '. + [{unit: $u, base: $b, name: $n, udid: $id} + (if $f == "" then {} else {for: $f} end)]' --arg f "$use" --arg u "$unit" --arg b "$spec" --arg n "$name" --arg id "$new"
+      save '. + [{unit: $u, base: $b, name: $n, udid: $id} + (if $f == "" then {} else {for: $f} end) + (if $here == "" then {} else {branch: true} end)]' --arg f "$use" --arg here "$(git rev-parse -q --verify "refs/heads/$unit")" --arg u "$unit" --arg b "$spec" --arg n "$name" --arg id "$new"
       echo "cloned $spec → $name ($new)"
     done <<<"$specs"
     exit $rc ;;
@@ -168,20 +206,16 @@ case "$cmd" in
     entries=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | "\(.udid)\t\(.name)"' "$manifest")
     [ -n "$entries" ] || { echo "no clones recorded for $unit"; exit 0; }
     load_sims
-    rc=0
-    while IFS=$'\t' read -r u n; do
+    delete_unit "$unit"; exit ;;
+
+  clean)
+    load_sims
+    rc=0 n=0
+    while IFS=$'\t' read -r u why; do
       [ -n "$u" ] || continue
-      cur=$(sim_name "$u")
-      if [ -z "$cur" ]; then
-        echo "gone $n"
-      elif [ "$cur" != "$n" ]; then
-        echo "skip $u: it is now \"$cur\", not \"$n\""
-      else
-        xcrun simctl shutdown "$u" >/dev/null 2>&1
-        if xcrun simctl delete "$u" >/dev/null 2>&1; then echo "deleted $n"; else echo "could not delete $n"; rc=1; continue; fi
-      fi
-      save 'map(select(.udid != $id))' --arg id "$u"
-    done <<<"$entries"
+      n=$((n + 1)); echo "$u: $why"; delete_unit "$u" || rc=1
+    done < <(done_with)
+    [ $n -gt 0 ] || echo "no clones of a branch that is merged or gone"
     exit $rc ;;
 
   doctor)
@@ -206,6 +240,16 @@ case "$cmd" in
       [ -n "$u" ] || continue
       jq -e --arg u "$u" 'any(.[]; .udid == $u)' "$manifest" >/dev/null || { echo "unrecorded: $n ($u); delete it with xcrun simctl delete $u if no run uses it"; bad=1; }
     done < <(jq -r '.devices[][] | select(.name | startswith("tdd-team ")) | "\(.udid)\t\(.name)"' <<<"$all")
+    old=0
+    while IFS=$'\t' read -r u why; do   # untidy, not a problem: the next clone cleans it up
+      [ -z "$u" ] || { old=1; echo "left over: $(jq -r --arg u "$u" '[.[] | select(.unit == $u)] | length' "$manifest") of $u, $why"; }
+    done < <(done_with)
+    # Xcode's own copies for a run on one simulator, which it leaves when that run is cut off
+    left=$(find "${HOME:-/nonexistent}/Library/Developer/XCTestDevices" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$left" != 0 ] && ! pgrep -x xcodebuild >/dev/null 2>&1; then
+      echo "left over: $left simulators Xcode made for test runs. While no test runs: xcrun simctl --set ~/Library/Developer/XCTestDevices delete all"
+    fi
+    [ $old = 0 ] || echo "delete them now: \"$here/devices\" clean"
     [ $bad = 0 ] && echo "doctor: no problems"
     exit $bad ;;
 esac
