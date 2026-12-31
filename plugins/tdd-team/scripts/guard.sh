@@ -1686,6 +1686,17 @@ case "$role" in
         [ "$(npos)" -le 1 ] || deny "gh pr edit [<number>] only"
         has -B --base -H --head -d --draft && deny "gh pr edit may not change base, head or draft state"
       fi
+      # what the page will say: no assistant or tool that wrote it, in the open or in a hidden comment
+      said="" k=3
+      while [ $k -lt ${#W[@]} ]; do
+        case "${W[$k]}" in
+          -t|--title|-b|--body) said="$said${W[$((k + 1))]:-}"$'\n' ;;
+          --title=*|--body=*) said="$said${W[$k]#*=}"$'\n' ;;
+          -F|--body-file|--body-file=*) [ ! -f "$body_file" ] || [ -L "$body_file" ] || said="$said$(cat "$body_file")"$'\n' ;;
+        esac
+        k=$((k + 1))
+      done
+      ! v=$(ai_ref "$said") || slip "the pull request's title or body names an assistant or a tool that wrote it ($v; a hidden comment and a path such as .claude/ count): take it out"
       # body file: only the publisher's own file
       k=3
       while [ $k -lt ${#W[@]} ]; do

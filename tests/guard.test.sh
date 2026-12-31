@@ -1044,7 +1044,15 @@ deny  verifier 'artifact add build/R.xcresult'                     # bare name
 says  verifier "$T/artifact clean --yes" 'the person runs artifact clean'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 
-# --- a commit message that is a little long, grep's short context options --------------
+# --- what a pull request may say, a commit message that is a little long, grep's short context options --------------
+for x in "--title 'written by Claude' --body x" "--title x --body 'Generated with a tool'" "--title x --body '<!-- claude-projects-attribution: {\"github_login\":\"\"} -->'" "--title=x --body='AI made this'"; do
+  says git-publisher "gh pr create --base main --head feat/1-thing $x" 'take it out'
+  says git-publisher "gh pr edit 12 $x" 'take it out'
+done
+printf 'What changed\n<!-- claude-projects-attribution: {"github_login":"x"} -->\n' >"$body"
+says git-publisher "gh pr create --base main --head feat/1-thing --title x --body-file $body" 'take it out'
+says git-publisher "gh pr edit 12 -F $body" 'take it out'
+printf 'We maintain the email chain <!-- a note -->\n' >"$body"; allow git-publisher "gh pr edit 12 --body-file $body"; rm -f "$body"
 says committer 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"' 'take 3 or more out'
 for g in 'grep -rnA5 total src' 'grep -A5 total src/a.ts' 'grep -inC2 total src/a.ts'; do allow implementer "$g"; done
 for g in 'grep -rfA5 total src' 'grep -A5x total src'; do deny implementer "$g"; done

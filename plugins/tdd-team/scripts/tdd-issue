@@ -42,13 +42,9 @@ gh() {
   rm -f "$err"
   return "$rc"
 }
-# words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
-ai_ref() {   # prints the first one it finds
-  local w
-  w=$(printf '%s' "$1" | grep -Eio '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' | head -n 1)
-  [ -n "$w" ] || w=$(printf '%s' "$1" | grep -Eo '(^|[^[:alnum:]])AI([^[:alnum:]]|$)' | head -n 1)
-  [ -n "$w" ] && printf '%s' "$w" | sed 's/^[^[:alnum:]]*//; s/[^[:alnum:]]*$//'
-}
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "$(cd "$(dirname "$self")" && pwd -P)/words-lib.sh"
 git rev-parse --absolute-git-dir >/dev/null 2>&1 || die "not inside a git repository"
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
 
