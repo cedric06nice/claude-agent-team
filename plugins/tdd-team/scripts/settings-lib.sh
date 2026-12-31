@@ -81,6 +81,9 @@ SETTINGS_CHECK='
     (if has("coverage_mins") and ((.coverage_mins | type) != "object" or ([.coverage_mins | objects | to_entries[]
         | select((.value | type) != "number" or .value < 0 or .value > 100 or (.key | test("^[A-Za-z0-9_][A-Za-z0-9_./ +@-]*$") | not) or (.key | rtrimstr("/") | test("(^|/)[.]{0,2}(/|$)")))] != []))
       then "coverage_mins must map folders inside the project to a percentage ({\"Packages/Core/Sources\": 90})" else empty end),
+    (if has("snapshot_output") and ((.snapshot_output | type) != "array" or ([.snapshot_output[]
+        | select(type != "string" or (test("^(~/|/)[^\u0027\n]+$") | not) or test("(^|/)[.]{1,2}(/|$)"))] != []))
+      then "snapshot_output must be a list of folders, full or from ~/ (\"~/Library/Containers/com.example.App/Data/tmp/Snapshots\")" else empty end),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
     ((.values | objects) // {} | to_entries[]
       | (select(.key | test("^[a-z][a-z0-9_]*$") | not) | "values.\(.key): names are lower case letters, digits and _"),

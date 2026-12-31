@@ -1044,6 +1044,11 @@ deny  verifier 'artifact add build/R.xcresult'                     # bare name
 says  verifier "$T/artifact clean --yes" 'the person runs artifact clean'
 cp "$tmp/paths.suites.json" "$proj/.claude/paths.json"
 
+# --- a commit message that is a little long, grep's short context options --------------
+says committer 'git commit -m "♻️ refactor: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (coverage: 85.00%)"' 'take 3 or more out'
+for g in 'grep -rnA5 total src' 'grep -A5 total src/a.ts' 'grep -inC2 total src/a.ts'; do allow implementer "$g"; done
+for g in 'grep -rfA5 total src' 'grep -A5x total src'; do deny implementer "$g"; done
+
 # --- simulator pool: devices (read-only for agents) and device-run (needs_device) ---------------------------------
 # Swift mutation: without a devices list muter runs directly; with one, only through device-run
 jq '.stack = "swift" | .commands.mutation = "muter run --files-to-mutate"' "$tmp/paths.suites.json" >"$proj/.claude/paths.json"
@@ -1083,6 +1088,8 @@ jq '.devices = ["iPhone 16,OS=26.0"] | .commands.test = "xcodebuild test -scheme
 for a in test-writer test-reviewer implementer refactorer verifier committer version-manager merge-guard; do
   allow $a "$T/device-run test"
   allow $a "$T/device-run --timeout 10 test"
+  allow $a "$T/device-run suite:ui UITests/CardSnapshotTests"
+  deny  $a "$T/device-run suite:ui -x"
   allow $a "$T/device-run coverage"
   allow $a "$T/device-run suite:ui"
 done

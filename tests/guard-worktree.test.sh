@@ -19,6 +19,7 @@ pass=0 fail=0
 ok() { pass=$((pass + 1)); }
 ko() { fail=$((fail + 1)); printf 'FAIL  %s\n' "$1"; }
 has() { case "$2" in *"$1"*) ok ;; *) ko "$3: lacks '$1' in: $2" ;; esac; }
+hasnt() { case "$2" in *"$1"*) ko "$3: has '$1' in: $2" ;; *) ok ;; esac; }
 is() { [ "$2" = "$1" ] && ok || ko "$3: want '$1', got '$2'"; }
 
 # the plugin in a folder with a space, as the desktop app installs it
@@ -94,7 +95,10 @@ is feat/1-x "$(jq -r .branch "$ev" 2>/dev/null)" 'refusals are logged on the uni
 # --- the corrected command --------------------------------------------------------------------------------
 allow implementer Bash "\"$T/test-select\""
 want="\"$T/test-select\" --base main"
-for c in "$T/test-select --base main" "${T// /\\ }/test-select --base main" '"${CLAUDE_PLUGIN_ROOT}/scripts/test-select" --base main' '$CLAUDE_PLUGIN_ROOT/scripts/test-select --base main'; do
+allow implementer Bash "${T// /\\ }/test-select --base main"   # "\ " for a space is the same word to the shell
+allow implementer Bash "${T// /\\ }/drop-file src/a.swift"
+deny implementer Bash "${T// /\\ }/drop-file test/old.swift"; hasnt 'one quoted word' "$out" 'and meets every rule'
+for c in "$T/test-select --base main" '"${CLAUDE_PLUGIN_ROOT}/scripts/test-select" --base main' '$CLAUDE_PLUGIN_ROOT/scripts/test-select --base main'; do
   deny implementer Bash "$c"
   has "$want" "$out" "prints the corrected command for $c"
 done
@@ -157,6 +161,41 @@ drop ../../../../src/a.swift >/dev/null; is 1 $? 'nothing outside'
 drop /etc/hosts >/dev/null; is 1 $? 'nothing absolute outside'
 (cd "$wt" && "$shell" "$T/drop-file" >/dev/null 2>&1); is 2 $? 'usage'
 
+# --- images: what a test run records may be dropped, and what a Mac test leaves in its own folder may be taken ----------------
+png() { mkdir -p "${1%/*}"; printf '\211PNG\r\n\032\n%s' "${2:-x}" >"$1"; }
+tdd="$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team" snaps="$HOME/Library/Containers/com.example.App/Data/tmp/Snap shots"
+S=test/__Snapshots__/CardTests; png "$wt/$S/before.png"; png "$snaps/early.png"; png "$snaps/home.png" old
+take() { (cd "$wt" && "$shell" "$T/take-reference" "$@" 2>&1); }
+out=$(take); is 1 $? 'no test run yet'; has 'record first' "$out" 'says so'
+touch -t 202001010000 "$snaps/early.png" "$snaps/home.png"
+allow test-writer Bash "\"$T/gate\" tests"; [ -f "$tdd/test-run" ] && ok || ko 'the start of the run is noted'
+touch -t 202101010000 "$tdd/test-run"
+png "$wt/$S/recorded.png"
+allow test-writer Bash "\"$T/drop-file\" $S/recorded.png"; out=$(drop "$S/recorded.png"); is 0 $? "an image the run recorded: $out"
+allow test-writer Bash "\"$T/drop-file\" $S/before.png"; out=$(drop "$S/before.png"); is 1 $? "one that was there before: $out"
+out=$(take); is 1 $? "no folder named: $out"; has snapshot_output "$out" 'names the setting'
+cp "$wt/.claude/paths.json" "$tmp/paths.kept"
+jq '.snapshot_output = ["~/Library/Containers/com.example.App/Data/tmp/Snap shots"]' "$tmp/paths.kept" >"$wt/.claude/paths.json"
+png "$snaps/home.png" one; png "$snaps/home.failed.png"; echo text >"$snaps/text.png"; ln -s home.png "$snaps/link.png"
+is "$snaps/home.png" "$(take)" 'lists what the last run left: no old one, no failed one, no link, nothing that is no image'
+allow test-writer Bash "\"$T/take-reference\""
+allow test-writer Bash "\"$T/take-reference\" $S/home.png"
+allow test-writer Bash "${T// /\\ }/take-reference $S/home.png"
+for a in implementer refactorer test-reviewer verifier committer orchestrator; do deny $a Bash "\"$T/take-reference\" $S/home.png"; done
+for x in 'src/__Snapshots__/home.png' 'test/home.png' "$S/home.swift" "$S/../../../src/__Snapshots__/home.png" "$main/$S/home.png" "$S/home.png $S/b.png" -r; do deny test-writer Bash "\"$T/take-reference\" $x"; done
+deny test-writer Bash "cp \"$snaps/home.png\" $S/home.png"
+out=$(take "$S/home.png"); is 0 $? "takes it: $out"; has 'new ' "$out" 'says it is new'; cmp -s "$snaps/home.png" "$wt/$S/home.png" && ok || ko 'the same image'
+out=$(take "$S/home.png"); is 1 $? "the script alone never writes over an untracked file: $out"
+allow test-writer Bash "\"$T/take-reference\" $S/home.png"   # the guard records it as made here
+png "$snaps/home.png" two; out=$(take "$S/home.png"); is 0 $? "again: $out"; has replaced "$out" 'a new version'
+has 'same image' "$(take "$S/home.png")" 'the same one is said'
+png "$snaps/before.png"; out=$(take "$S/before.png"); is 1 $? "over a file the person has: $out"
+for x in early link text home.failed nope; do out=$(take "$S/$x.png"); is 1 $? "not $x.png: $out"; [ ! -e "$wt/$S/$x.png" ] && ok || ko "$x.png was copied"; done
+mkdir -p "$wt/src/__Snapshots__"; ln -s ../../src/__Snapshots__ "$wt/test/__Snapshots__/away"; out=$(take test/__Snapshots__/away/home.png); is 1 $? "not through a link: $out"
+for x in ../x/__Snapshots__/home.png test/none/__Snapshots__/home.png /etc/__Snapshots__/home.png; do take "$x" >/dev/null; is 1 $? "nowhere else: $x"; done
+allow test-writer Bash "\"$T/drop-file\" $S/home.png"; out=$(drop "$S/home.png"); is 0 $? "and it can be dropped: $out"
+rm "$wt/test/__Snapshots__/away" "$wt/$S/before.png"; cp "$tmp/paths.kept" "$wt/.claude/paths.json"
+
 # --- the second refusal of the same rule stops the agent --------------------------------------------------
 # calls sent together are one try: the agent had not read the first refusal yet. later() makes the first ones old.
 later() { local f; for f in "$(git -C "$wt" rev-parse --absolute-git-dir)"/tdd-team/runs/*/events.jsonl; do jq -c '.t -= 60' "$f" >"$tmp/ev" && cp "$tmp/ev" "$f"; done; }
@@ -201,7 +240,7 @@ is '' "$(state)" 'the unit is not marked blocked'
 is 5 "$(cat "$(git -C "$wt" rev-parse --absolute-git-dir)/tdd-team/runs/$SID/events.jsonl" | jq -s 'map(select(.event == "refusal")) | length')" 'every lint refusal is still in the run report'
 # a plugin script whose path is only misspelled: the refusal gives the right call, so repeating the slip blocks nothing
 fresh
-for x in "$T/settings show" "$T/settings show" '${CLAUDE_PLUGIN_ROOT}/scripts/settings show' "${T// /\\ }/settings show" 'settings show' 'settings show'; do
+for x in "$T/settings show" "$T/settings show" '${CLAUDE_PLUGIN_ROOT}/scripts/settings show' 'settings show' 'settings show'; do
   out=$(hook verifier Bash "$x"); is 2 $? "refused, never stopped: $x"
   has "\"$T/settings\"" "$out" "gives the path to use: $x"
   later

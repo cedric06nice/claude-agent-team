@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# take-reference — bring one reference image that a Mac test recorded into the project.
+#
+#   take-reference          the images the last test run left outside the project
+#   take-reference PATH     copy the one of that name to PATH (…/__Snapshots__/<name>.png, from the top of the checkout)
+#
+# The app that hosts Mac tests is sandboxed, so it cannot write into the project: its tests leave what they record in the
+# app's own folder, and somebody has to copy it. paths.json "snapshot_output" lists those folders, full or from ~/, such as
+# "~/Library/Containers/com.example.App/Data/tmp/Snapshots". Only a plain PNG file that is newer than the start of the last
+# test run here (the guard notes it) is taken: another branch's run writes to the same folder. The test must pass
+# against the copy afterwards, and test-reviewer looks at every image.
+# Never over a file git cannot bring back, unless an agent created it here (<git dir>/tdd-team/created).
+# Exit 0 done, 1 refused, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+set -u
+export LC_ALL=C
+
+die() { echo "take-reference: $*" >&2; exit 1; }
+[ $# -eq 0 ] || { [ $# -eq 1 ] && [ -n "$1" ] && [[ $1 != -* ]]; } || { echo "usage: take-reference [PATH]" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || die "needs jq"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git work tree"
+gitdir=$(git rev-parse --absolute-git-dir) || die "no git directory"
+cd "$root" || die "cannot enter $root"
+# shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+. "$here/settings-lib.sh"
+settings_load "$root" || die "$cfg_err"
+mark="$gitdir/tdd-team/test-run"
+[ -f "$mark" ] || die "no test run on this branch yet: record first"
+
+folders=()
+while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  # shellcheck disable=SC2088  # a ~ in the setting, not the shell's
+  case "$d" in "~/"*) d="${HOME:?}/${d#"~/"}" ;; esac
+  folders[${#folders[@]}]=${d%/}
+done < <(jq -r '(.snapshot_output // [])[]' <<<"$cfg_json")
+[ ${#folders[@]} -gt 0 ] || die "paths.json has no \"snapshot_output\": the folders a Mac test leaves its images in"
+png() { [ "$(head -c 8 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]; }
+usable() { [ -f "$1" ] && [ ! -L "$1" ] && [[ $1 != *.failed.png ]] && [ "$1" -nt "$mark" ] && png "$1"; }
+
+if [ $# -eq 0 ]; then
+  n=0
+  for d in "${folders[@]}"; do for f in "$d"/*.png; do ! usable "$f" || { echo "$f"; n=$((n + 1)); }; done; done
+  [ $n -gt 0 ] || echo "take-reference: the last test run left no image in: ${folders[*]}"
+  exit 0
+fi
+
+rel=${1#"$root/"} name=${1##*/}
+case "/$rel/" in //*|*/../*|*/./*|*/.git/*) die "the path must be inside this checkout: $1" ;; esac
+[[ /$rel == */__Snapshots__/*.png ]] || die "only to …/__Snapshots__/<name>.png: $rel"
+dir=$(cd "$(dirname "$rel")" 2>/dev/null && pwd -P) || die "there is no folder ${rel%/*}"
+[ "$dir/$name" = "$(pwd -P)/$rel" ] || die "the path goes through a symlink: $rel"
+[ ! -L "$rel" ] || die "not a plain file: $rel"
+if [ -e "$rel" ]; then
+  [ -f "$rel" ] || die "not a plain file: $rel"
+  git ls-files --error-unmatch -- ":(literal)$rel" >/dev/null 2>&1 || grep -qxF -- "$rel" "$gitdir/tdd-team/created" 2>/dev/null \
+    || die "$rel is there, git does not have it and no agent created it here: the person decides"
+fi
+from=""
+for d in "${folders[@]}"; do
+  usable "$d/$name" || continue
+  [ -z "$from" ] || die "$name is in two of the folders of \"snapshot_output\": $from and $d/$name"
+  from="$d/$name"
+done
+[ -n "$from" ] || die "the last test run left no $name in: ${folders[*]}"
+was=$([ -f "$rel" ] && cksum <"$rel") new="$rel.$$.tmp"
+if ! { cp "$from" "$new" && png "$new" && mv -f "$new" "$rel"; }; then rm -f "$new"; die "cannot copy $from"; fi
+if [ -z "$was" ]; then echo "take-reference: new $rel"
+elif [ "$was" = "$(cksum <"$rel")" ]; then echo "take-reference: $rel is the same image as before"
+else echo "take-reference: replaced $rel"; fi
