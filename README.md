@@ -686,7 +686,7 @@ Two modes, set by `release` in `.claude/paths.json`:
 
 | Agent | May write | May run |
 |---|---|---|
-| test-writer | `test` globs | git read, `scripts/gate tests`, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/test-audit`, `scripts/artifact add`, `scripts/drop-file` on `test` files |
+| test-writer | `test` globs | git read, `scripts/gate tests`, test, test_targeted, test_suites, coverage, format_check, `scripts/test-select`, `scripts/test-audit`, `scripts/artifact add`, `scripts/drop-file` on `test` files, `scripts/take-reference` |
 | implementer, refactorer | `src`, `deps` globs — never `test` | git read, `scripts/gate tests`, test, test_targeted, test_suites, coverage, lint, format, format_check, deps_add, `scripts/test-select`, `scripts/complexity`, `scripts/artifact add`, `scripts/drop-file` on `src` and `deps` files; refactorer also `scripts/tidy start / check / drop`, and while a clean-up is open it writes only the files that script listed |
 | doc-writer | `docs` globs | — |
 | version-manager | `version`, `notes` globs (none with release `ci`) | git read, add, commit (🔖 format checked), test, test_suites, coverage, `scripts/tdd-changelog [--check]`, `scripts/tdd-release --dry-run`; with release `ci` no add, commit or changelog write |
