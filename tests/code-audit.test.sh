@@ -178,6 +178,7 @@ has 'TESTONLY App/Shop.swift:14 rewind, in a text: App/Shop.swift:38' "$out" 'a 
 has 'NAMED App/Shop.swift:17 named, in a text: App/hints.json:1' "$out" 'a word in a file: said, with its place'
 has 'MAYBE App/Shop.swift:33 width' "$out" 'generated code reads a Codable type'; has 'MAYBE App/Shop.swift:34 height' "$out" 'and compares an Equatable one'
 for x in label summary watched seen total depth price on body; do hasnt " $x" "$(grep -E '^(DEAD|MAYBE|NAMED|SETONLY|TESTONLY) ' <<<"$out" | sed 's/,.*//')" "in use: $x"; done
+has 'SETONLY App/Shop.swift:19 seen' "$(sed -i.bak 's/if let seen { print(seen) }/seen("x")/; s/func named() { }/func named() { }; func seen(_ a: String) { print(a) }/; s/var seen: String?/var seen = ""/; s/visits += 1/seen = "y"/' App/Shop.swift; a dead-code; mv App/Shop.swift.bak App/Shop.swift)" 'calling a function of the same name does not read the property'
 has 'NOTCHECKED enum cases, parameters, local variables' "$out" 'what it cannot see is said'
 file App/Shop.swift <<<'@main struct TheApp { func go() { } }'; rm Tests/ShopTests.swift App/hints.json; git add -A
 out=$(a dead-code Tests 2>&1; a dead-code App/Shop.swift); has NOTCHECKED "$out" 'also when little is left'

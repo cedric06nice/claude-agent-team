@@ -86,6 +86,14 @@ has '<cov><C0FFEE00-0000-0000-0000-000000000001>' "$out" '{device:Name} → that
 out=$(run suite:ui)
 has '<ui><-destination>' "$out" 'object-form suite'
 out=$(run suite:fails); [ $? -eq 7 ] && ok || ko "the command's exit code comes back: $out"
+# a suite with test ids: its own command, with these tests instead of those it chooses or skips
+jq '.commands.test_suites += {"mac": "xcodebuild test -scheme Mac -skip-testing:MacTests/CardSnapshotTests -only-testing MacTests -quiet", "script": "sh run.sh"}' "$proj/.claude/paths.json" >"$tmp/pj" && cp "$proj/.claude/paths.json" "$tmp/pj.kept" && cp "$tmp/pj" "$proj/.claude/paths.json"
+out=$(XC_SAY="Test case 'CardSnapshotTests/home()' passed on 'My Mac' (0.1 seconds)" run suite:mac MacTests/CardSnapshotTests); [ $? -eq 0 ] && ok || ko "one class of a suite: $out"
+has '<test><-scheme><Mac><-quiet><-only-testing:MacTests/CardSnapshotTests>' "$out" 'also one the suite skips'
+out=$(XC_SAY='Executed 0 tests, with 0 failures' run suite:mac MacTests/Nope); [ $? -eq 1 ] && ok || ko "none of them ran: $out"
+out=$(run suite:mac -x); [ $? -eq 2 ] && ok || ko "no options: $out"
+out=$(run suite:script A/B); [ $? -ne 0 ] && ok || ko "only for xcodebuild test: $out"
+cp "$tmp/pj.kept" "$proj/.claude/paths.json"
 [ -z "$(ls -A "$TDD_DEVICE_SLOTS" 2>/dev/null)" ] && ok || ko "slot left behind: $(ls "$TDD_DEVICE_SLOTS")"
 
 # without clones, the base devices by name

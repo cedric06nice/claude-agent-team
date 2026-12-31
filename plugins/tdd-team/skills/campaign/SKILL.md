@@ -26,7 +26,7 @@ When the plan and the preflight are both there, and not before, show the person 
 
 Ask once: "Start campaign <id> with these N units?" Their yes covers starting every unit of the plan, now and later as others merge. It never covers a push, a merge or an answer. A change they ask for, or issues they add, goes into the record first: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" new <new id> --replaces <id>`, then every unit again. Never `close` it for that: only a replaced record still accepts the answers they gave in the same message.
 
-Then record every open decision the plan had, before you start its unit: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "<the decision, as you asked it>" --recommended "<what you recommended>" --words "<their exact words>" --source "<link to their message, or this session>"`, one call for each decision and unit it touches. Their yes to a plan whose message says it accepts your recommendations is an answer: those words go in. The unit reads it as it starts, so it neither guesses nor asks again. An answer the guard cannot find in their own messages (a choice on a card, for example): ask them to write it, in one line.
+Then record every open decision the plan had, before you start its unit: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "<the decision, as you asked it>" --recommended "<what you recommended>" --words "<their exact words>" --source "<link to their message, or this session>"`, one call for each decision and unit it touches, with the part of their words that is about it: an extra wish goes only to the unit whose files it is about, or the others look for it in vain. Their yes to a plan whose message says it accepts your recommendations is an answer: those words go in. The unit reads it as it starts, so it neither guesses nor asks again. An answer the guard cannot find in their own messages (a choice on a card, for example): ask them to write it, in one line.
 
 ## 3. Start
 `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" next <id>` says what may start. Run it after the yes, after every merge, and whenever a unit changes state.
@@ -42,7 +42,7 @@ The brief: `Use the tdd-team:unit skill to work campaign unit <id>/<unit>.` As b
 ## 4. Watch
 When a unit's session ends a turn, or the person asks: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" status <id>`. The files say how a unit stands, not the session's own words.
 - **waiting**, with a question: show it whole (question, why, options, recommendation). The person's reply goes in with `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" answer <id> <unit> <qid> --words "<their exact words>" --source "<link to their message, or this session>" [--choice <key>]`. Their words, copied, not your summary: the guard compares them with what they wrote here. Then message the unit's session: `Question <qid> of <id>/<unit> is answered: go on.` When they answered in the unit's own session instead, that session records it.
-- **blocked**: show the reason and, when there is one, the refused command, the rule and the fix. Never work around it.
+- **blocked**: show the reason and, when there is one, the refused command, the rule and the fix. Never work around it. What the person then says to do goes in with `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "What should the blocked unit do?" --words "<their exact words>" --source "<link or this session>"`, and its session gets `Question <qid> of <id>/<unit> is answered: go on.` with the number it prints. So nobody has to say it twice.
 - **running** while its session is idle: say so, and message the session to report.
 - **ready**: step 5.
 
@@ -52,7 +52,7 @@ On a yes: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" approve <id> <unit> --head <
 1. `tdd-team:issue-filer`, FILE mode, when there are found items: each with its kind, title, where, what, why and suggested fix from the unit's summary.
 2. `tdd-team:git-publisher`, CAMPAIGN mode: branch, sha, base branch, PR title and body, and the links of the filed issues. With a pull request already open: CAMPAIGN UPDATE mode and its number.
 3. `tdd-team:review-replier`, after an addressed review: the PR number, and each item with its fixing commit or answer.
-Then `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> published --pr <n>`, and give the PR's link.
+Then `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> published --pr <n>`, and give the PR's link. Never offer to watch or fix a pull request automatically in a repository without checks on them.
 When they ask for a change instead of saying yes, record it, reopen the unit, then tell its session, in this order:
 1. `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" decide <id> <unit> --question "What should change before the push?" --words "<their exact words>" --source "<link or this session>"`. It prints the number, `q<N>`.
 2. `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> running`.

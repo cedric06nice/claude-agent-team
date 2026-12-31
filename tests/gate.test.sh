@@ -111,6 +111,24 @@ is 'unit-tests --coverage' "$(cat "$LOG")" 'the branch moved and the report is n
 fresh; echo 1 >"$OUT/linter.rc"; gate full >/dev/null; git commit -q --allow-empty -m same; echo 0 >"$OUT/linter.rc"; : >"$LOG"; gate full >/dev/null; is 'linter --strict' "$(cat "$LOG")" 'what failed on these files runs again'
 git rm -q src/new.ts; printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; git add -A; git commit -qm back
 
+# documents change no test: what tests proved holds, what reads every file runs again
+settings '.docs = ["README.md", "src/*.md"] | .notes = ["CHANGES.md"] | .commands.test_suites.build = "xcodebuild build -scheme App"'
+echo '// g' >>src/a.ts; out=$(gate full); is 0 $? "before the document: $out"; has 'SUITE build: passed (built)' "$out" 'a suite that only builds says so'
+echo words >README.md; : >"$LOG"; out=$(gate full); is 0 $? "a document: $out"
+is 'linter --strict|formatter --check' "$(paste -sd '|' - <"$LOG")" 'only lint and format run'; has 'COVERAGE: 100.00%' "$out" 'the figure is kept'
+echo 1.0 >CHANGES.md; git add -A; git commit -qm docs; : >"$LOG"; out=$(gate full --final); is 0 $? "committed, with release notes: $out"
+is 'linter --strict|formatter --check|ui run' "$(paste -sd '|' - <"$LOG")" 'the same'
+is 'passed passed passed' "$(ev '.checks | [.coverage, .lint, ."test_suites:e2e"] | map(.result) | join(" ")')" 'all of it proof for the commit'
+echo x >src/help.md; : >"$LOG"; gate full >/dev/null; has unit-tests "$(cat "$LOG")" 'a document that is source too counts'; rm src/help.md
+echo x >other.txt; : >"$LOG"; gate full >/dev/null; has unit-tests "$(cat "$LOG")" 'so does a file no setting names'; rm other.txt
+git rm -q README.md CHANGES.md; printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; git add -A; git commit -qm back
+# reference images that a suite does not compare
+settings '.commands.test_suites.mac = "ui mac -skip-testing:MacTests/CardSnapshotTests"'
+hasnt 'IMAGES:' "$(gate full)" 'no image changed'
+mkdir -p test/__Snapshots__; echo x >test/__Snapshots__/home.png; out=$(gate full)
+has 'IMAGES: 1 reference images changed; not compared by every suite, some skip: MacTests/CardSnapshotTests' "$out" 'an image, and the class that no run compares'; rm -r test/__Snapshots__
+settings .
+
 # --- targeted --------------------------------------------------------------------------------------------------------
 fresh; out=$(gate targeted); is 0 $? "targeted: $out"
 is 'linter --strict|formatter --check|one test/a.test.ts|e2e run' "$(paste -sd '|' - <"$LOG")" 'the selected tests only'

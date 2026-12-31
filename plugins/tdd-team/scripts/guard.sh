@@ -134,7 +134,8 @@ slips_before() {   # how many times this agent slipped before; calls sent togeth
   fi
   echo "${n:-0}"
 }
-allow() { exit 0; }
+RUN_BEGINS=""   # set for a call that starts a test run which may record images (note_images)
+allow() { [ -z "$RUN_BEGINS" ] || note_images run; exit 0; }
 
 case "$tool" in
   Write|Edit|MultiEdit|NotebookEdit|Bash) ;;
@@ -383,7 +384,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|tidy|unit|complexity|test-audit|project-map|gate) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|take-reference|tidy|unit|complexity|test-audit|project-map|gate) return 0 ;;
   esac
   return 1
 }
@@ -401,6 +402,7 @@ requote() {   # requote COMMAND : the same call with the script path quoted, whe
   done
   return 1
 }
+if [[ $c == "${plugin_root// /\\ }/"* ]] && [[ $plugin_root == *' '* ]] && fixed=$(requote "$c"); then c=$fixed; fi   # "\ " for a space: the same word to the shell
 if [[ $c != "\"$plugin_root/"* ]] && [[ $c == *CLAUDE_PLUGIN_ROOT* || $plugin_root == *' '* ]] && fixed=$(requote "$c"); then
   NO_STOP=1
   deny "the plugin's path must be one quoted word. Run exactly: $fixed"
@@ -701,7 +703,7 @@ check_msg() {
   local m=$1 n
   [[ $m =~ $MSG_RE ]] || deny "commit message must be '<emoji> <type>[(scope)][!]: <summary> (coverage: XX.XX%)': $m"
   n=$(msg_len "$m")
-  [ "$n" -le 72 ] || deny "commit message is $n characters, the limit is 72: $m"
+  [ "$n" -le 72 ] || slip "commit message is $n characters, the limit is 72: take $((n - 72)) or more out of the summary ($m)"
 }
 
 def=$(in_git symbolic-ref --short refs/remotes/origin/HEAD || true)
@@ -876,7 +878,10 @@ search_grep() {
         [ "$i" -lt "$n" ] || deny "grep: $a needs a value"
         [ "$a" = -e ] && pat=1
         i=$((i + 1)); continue ;;
-      -[mABC][0-9]*|--include=*|--exclude=*|--exclude-dir=*|--max-count=*|--context=*|--color|--color=*|\
+      -*[ABC][0-9]*)   # -A5, also behind others: -rnA5
+        [[ $a =~ ^-[rnilLcwxEFvohHsqI]*[ABC][0-9]+$ ]] || deny "grep: option not allowed: $a"
+        continue ;;
+      -m[0-9]*|--include=*|--exclude=*|--exclude-dir=*|--max-count=*|--context=*|--color|--color=*|\
       --line-number|--ignore-case|--files-with-matches|--files-without-match|--count|--word-regexp|\
       --fixed-strings|--extended-regexp|--recursive|--invert-match|--with-filename|--no-filename) continue ;;
       -?*)
@@ -985,8 +990,28 @@ base_opt() {   # base_opt K : W[K] W[K+1] is "--base <ref>"
 # needs_device: with a "devices" list in paths.json, simulator tests run only through device-run, which picks
 # this branch's clones and holds a slot; simulator-runner keeps its own targeted xcodebuild runs.
 if [ "$(jq -r '.devices // [] | length' <<<"$cfg_json" 2>/dev/null)" != 0 ] && [ "${W[0]}" = xcodebuild ] && [ "$role" != simulator-runner ]; then
-  deny "this project lists simulators under \"devices\": run it with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name>"
+  deny "this project lists simulators under \"devices\": run it with \"$plugin_root/scripts/device-run\" test | coverage | test_targeted <ids> | suite:<name> [ids]. A build for another platform is a suite in paths.json, which the verifier's gate runs; without one, hand back UNKNOWN: <platform> not built"
 fi
+# Images a test run records (…/__Snapshots__/….png) are the agent's own, as the files it writes: new ones since the last
+# run began go into "created", so drop-file may delete them. "test-run" also dates that run, for take-reference.
+images_new() { in_git ls-files --others --exclude-standard | grep -E '(^|/)__Snapshots__/(.*/)?[^/]+[.]png$' | sort; }
+note_images() {   # note_images [run] : with run, a test run starts now
+  [ -n "$gitdir" ] || return 0
+  local t="$gitdir/tdd-team" now
+  now=$(images_new)
+  {
+    mkdir -p "$t"
+    [ ! -f "$t/test-run" ] || comm -13 "$t/test-run" <(printf '%s\n' "$now") | grep -v '^$' >>"$t/created"
+    if [ "${1:-}" = run ] || [ -f "$t/test-run" ]; then
+      if [ "${1:-}" = run ]; then printf '%s\n' "$now" >"$t/test-run"
+      else printf '%s\n' "$now" >"$t/test-run.new" && touch -r "$t/test-run" "$t/test-run.new" && mv -f "$t/test-run.new" "$t/test-run"; fi
+    fi
+  } 2>/dev/null || true
+}
+case "$role:${W[0]} ${W[1]:-}" in
+  test-writer:"gate tests"|test-writer:device-run\ *) RUN_BEGINS=1 ;;
+  test-writer:drop-file\ *|test-writer:take-reference\ *) note_images ;;
+esac
 case "${W[0]}" in
   drop-file)   # one replaced file, of a kind the role may write; the script checks nothing can be lost
     case "$role" in
@@ -1003,6 +1028,16 @@ case "${W[0]}" in
     [ "$role" = test-writer ] || ! matches "$f" test || deny "tests belong to test-writer: $f"
     # shellcheck disable=SC2086  # one or two plain words
     matches "$f" $kinds || deny "$role may delete only files it may write (paths.json → ${kinds// /, }): $f"
+    allow ;;
+  take-reference)   # one image a Mac test recorded in the app's own folder; the script checks what it is
+    [ "$role" = test-writer ] || deny "only test-writer records reference images"
+    [ "${#W[@]}" -eq 1 ] && allow
+    [ "${#W[@]}" -eq 2 ] && [[ ${W[1]} != -* ]] || deny "only 'take-reference' (what there is) or 'take-reference <path in the project>', one image per call"
+    f=${W[1]#"$root/"}
+    { [[ $f == *__Snapshots__/*.png && $f != /* && /$f/ != */../* && /$f/ != */./* ]] && inside "${W[1]}"; } \
+      || deny "take-reference: name the place it goes to, …/__Snapshots__/<name>.png in this checkout: ${W[1]}"
+    matches "$f" test || deny "test-writer writes test files only (paths.json → test): $f"
+    [ -n "$cur" ] && [ "$cur" != "$def" ] || deny "take-reference works on the work branch only"
     allow ;;
   tidy)   # the optional clean-up step; the script holds its limits
     [ "${#W[@]}" -eq 2 ] || deny "only 'tidy start', 'tidy check' or 'tidy drop'"
@@ -1117,8 +1152,8 @@ case "${W[0]}" in
         for ((j = k + 1; j < ${#W[@]}; j++)); do test_id "${W[$j]}" || deny "device-run: not a test id: ${W[$j]}"; done
         [ -n "$(cfgcmd test_targeted)" ] || deny "paths.json has no commands.test_targeted"
         allow_outside "${W[@]}" ;;
-      suite:*)
-        [ "${#W[@]}" -eq $((k + 1)) ] || deny "device-run $dkey takes no other words"
+      suite:*)   # whole, or only the tests named after it, those it skips too (a class of reference images)
+        for ((j = k + 1; j < ${#W[@]}; j++)); do test_id "${W[$j]}" || deny "device-run: not a test id: ${W[$j]}"; done
         [[ ${dkey#suite:} =~ ^[a-z0-9_-]+$ ]] && [ -n "$(cfgcmd "test_suites:${dkey#suite:}")" ] || deny "device-run: no such suite: ${dkey#suite:}"
         [ "$role" = verifier ] || ! suite_final "${dkey#suite:}" || final_denied "${dkey#suite:}"
         allow_outside "${W[@]}" ;;
@@ -1135,7 +1170,7 @@ case "${W[0]}" in
         done
         [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
         allow_outside "${W[@]}" ;;
-      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> | mutation [--changed] <files>'" ;;
+      *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> [<ids>] | mutation [--changed] <files>'" ;;
     esac ;;
   campaign)
     sub=${W[1]:-}
@@ -1651,6 +1686,17 @@ case "$role" in
         [ "$(npos)" -le 1 ] || deny "gh pr edit [<number>] only"
         has -B --base -H --head -d --draft && deny "gh pr edit may not change base, head or draft state"
       fi
+      # what the page will say: no assistant or tool that wrote it, in the open or in a hidden comment
+      said="" k=3
+      while [ $k -lt ${#W[@]} ]; do
+        case "${W[$k]}" in
+          -t|--title|-b|--body) said="$said${W[$((k + 1))]:-}"$'\n' ;;
+          --title=*|--body=*) said="$said${W[$k]#*=}"$'\n' ;;
+          -F|--body-file|--body-file=*) [ ! -f "$body_file" ] || [ -L "$body_file" ] || said="$said$(cat "$body_file")"$'\n' ;;
+        esac
+        k=$((k + 1))
+      done
+      ! v=$(ai_ref "$said") || slip "the pull request's title or body names an assistant or a tool that wrote it ($v; a hidden comment and a path such as .claude/ count): take it out"
       # body file: only the publisher's own file
       k=3
       while [ $k -lt ${#W[@]} ]; do

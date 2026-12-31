@@ -34,6 +34,7 @@ work_root() {
 # tree looked at the same files, so a check that passed before the commit has passed on the commit too.
 # work_tree ROOT [LIST] : its hash; LIST names the untracked files that count (NUL between them), else all do. Nothing
 # is printed when it cannot be told: no commit yet, a submodule (its own changes would not show), a listed file is gone.
+# With TREE_WITHOUT, a file of paths (NUL between them), those are left out of the tree.
 # It works on a copy of the index, and what it writes goes away with it.
 work_tree() {
   local t objects
@@ -45,7 +46,8 @@ work_tree() {
     cp "$(git rev-parse --git-path index)" "$t/index" 2>/dev/null
     export GIT_INDEX_FILE="$t/index" GIT_OBJECT_DIRECTORY="$t/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
     if [ $# -lt 2 ]; then git add -A
-    else git add -u && { [ ! -s "$2" ] || git add --pathspec-from-file="$2" --pathspec-file-nul; }; fi && git write-tree
+    else git add -u && { [ ! -s "$2" ] || git add --pathspec-from-file="$2" --pathspec-file-nul; }; fi \
+      && { [ -z "${TREE_WITHOUT:-}" ] || git update-index -z --force-remove --stdin <"$TREE_WITHOUT"; } && git write-tree
   ) 2>/dev/null
   rm -rf "${t:?}"
 }

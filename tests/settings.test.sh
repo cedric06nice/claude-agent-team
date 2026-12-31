@@ -96,6 +96,11 @@ for v in '[]' '{"A": "90"}' '{"A": 101}' '{"/A": 90}' '{"A/../B": 90}' '{"*": 90
   echo "{\"stack\": \"swift\", \"coverage_mins\": $v}" | shared
   has 'coverage_mins must' "$(run json)" "coverage_mins: $v"
 done
+for v in '"~/x"' '["x/y"]' '["~x/y"]' '["~/a/../b"]' '["/"]' '[3]'; do
+  echo "{\"stack\": \"swift\", \"snapshot_output\": $v}" | shared
+  has 'snapshot_output must be' "$(run json)" "snapshot_output: $v"
+done
+echo '{"stack": "swift", "snapshot_output": ["~/Library/Containers/com.example.App/Data/tmp/Snap shots", "/tmp/x"]}' | shared; is /tmp/x "$(get '.snapshot_output[1]')" 'folders of images'
 echo '{"stack": "swift", "coverage_mins": {"Packages/Core/Sources/": 90, "App": 62.5}}' | shared; is 90 "$(get '.coverage_mins["Packages/Core/Sources/"]')" 'a minimum for each folder'
 echo '{"stack": "swift", "mutation_mac": ["App/Core", "App/Price.swift"]}' | shared
 is 'App/Price.swift' "$(get '.mutation_mac[1]')" 'folders and single files'

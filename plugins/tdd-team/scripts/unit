@@ -13,7 +13,7 @@
 #   unit answered C U QID                             print the answer; exit 4 while there is none
 #   unit answer C U QID --words TEXT --source WHERE [--choice KEY]   record the person's answer, once
 #   unit decide C U --question TEXT [--recommended TEXT] --words TEXT --source WHERE   settled with the plan before the unit starts, or a change
-#                                                     asked for instead of a yes, while it waits for approval
+#                                                     asked for instead of a yes, while it waits for approval, or what to do about a unit that is blocked
 #   unit check C U --head SHA                         is that commit finished? sets ready, or blocked with why
 #   unit stopped-here --command X --rule Y --fix Z    for the guard: the unit of this worktree is blocked
 #   unit running-here | ended-here                    for the Stop hook: name the unit still running; it ended without a result
@@ -228,7 +228,11 @@ case "$cmd" in
     done ;;
 
   set)
-    [ "$state" != running ] || [ -z "$(open_questions)" ] || die "$unit waits for an answer to $(open_questions | paste -sd ' ' -)"
+    q=$(open_questions | paste -sd ' ' -)
+    if [ "$state" = running ] && [ -n "$q" ]; then   # it goes on with what the answer cannot change, and still waits for it
+      [ -n "$step" ] || die "$unit waits for an answer to $q"
+      status waiting "$step" "waits for an answer to $q"; echo "$unit: waiting for an answer to $q, at $step"; exit 0
+    fi
     status "$state" "${step:-$(last_step)}" "$reason"; echo "$unit: $state" ;;
 
   ask)
@@ -250,6 +254,9 @@ case "$cmd" in
     case "$now" in
       planned) kind=plan why="asked with the plan" ;;
       approval) kind=change why="asked for instead of a yes to the push" ;;
+      running)   # it stopped without a question, and the person said what to do
+        [ "$(jq -r '.state // empty' "$dir/status.json" 2>/dev/null)" = blocked ] || die "$unit is running already: its session asks, and unit answer records the reply"
+        kind=blocked why="said when the unit was blocked" ;;
       *) die "$unit is $now already: its session asks, and unit answer records the reply" ;;
     esac
     file_question < <(jq -n --arg u "$unit" --arg t "$(now)" --arg q "$question" --arg r "$recommended" --arg k "$kind" --arg y "$why" \

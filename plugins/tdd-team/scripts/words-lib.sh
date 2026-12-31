@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# words-lib.sh — sourced by the guard, to vet a command, and by device-run, to run one without a shell.
+# words-lib.sh — sourced by the guard, to vet a command, and by device-run, to run one without a shell; by both the guard
+# and tdd-issue for ai_ref.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2034  # W and SPLIT_ERR are read by the sourcing script
 
@@ -49,4 +50,11 @@ split() {
   [ -n "$q" ] && { SPLIT_ERR="unterminated quote"; return 1; }
   [ $have = 1 ] && W[${#W[@]}]=$cur
   return 0
+}
+# words that would put an AI reference on GitHub; "ai" inside a word (maintain, AIM) is fine
+ai_ref() {   # prints the first one it finds
+  local w
+  w=$(printf '%s' "$1" | grep -Eio '(^|[^[:alnum:]])(claude|anthropic|llm|llms|chatgpt|openai|copilot)([^[:alnum:]]|$)|generated (by|with)' | head -n 1)
+  [ -n "$w" ] || w=$(printf '%s' "$1" | grep -Eo '(^|[^[:alnum:]])AI([^[:alnum:]]|$)' | head -n 1)
+  [ -n "$w" ] && printf '%s' "$w" | sed 's/^[^[:alnum:]]*//; s/[^[:alnum:]]*$//'
 }

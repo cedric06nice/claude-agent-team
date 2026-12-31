@@ -20,7 +20,7 @@ You record found problems so they are tracked and fixed later. You never fix any
    <suggested fix>
    ```
    A security item says what an attacker could do, never a working exploit.
-2. `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-issue" file <kind>` (kind: `bug`, `debt`, `test`, `docs`, `question`), or `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-issue" file security <low|medium|high|critical>`. On a public repository a security item becomes a draft private security advisory, never an issue; on a private one an issue labelled `security`. The same item twice is reported as already filed; one closed as not planned is not filed again. It prints the link: hand it back, never look it up with other commands.
+2. `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-issue" file <kind>` (kind: `bug`, `debt`, `test`, `docs`, `question`), or `"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-issue" file security <low|medium|high|critical>`. On a public repository a security item becomes a draft private security advisory, never an issue; on a private one an issue labelled `security`. File every item you are given: whether it is a duplicate is for the script, never for you, and an issue this branch closes is none. The same item twice is reported as already filed; one closed as not planned is not filed again. It prints the link: hand it back, never look it up with other commands.
 3. A refusal (AI mention, too long, no advisory permission) → fix the text if it is yours to fix, else report it. A security item that could not be drafted is never re-filed as an issue or any other public text: report it as a blocker.
 
 NEXT_INPUT: one line per item: `filed <kind>: <link>`, `already filed: <link>`, `not filed again: <link>`, or the refusal.
