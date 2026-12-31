@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # device-run — run a paths.json test command on this unit's simulators, within the computer's limit.
 #
-#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation [--changed] FILE...
+#   device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME [TEST-ID...] | mutation [--changed] FILE...
 #
 # Reads the command from .claude/paths.json (commands.<key>, or the suite's command) and fills in:
 #   {destinations}   one -destination word per simulator of the unit (devices destinations: its own set, else the
 #                    devices in paths.json by name); {destination} is the first one only
 #   {device:NAME}    the udid of the unit's simulator for the device NAME
 #   {tests}          test_targeted only, as in test-select: one word per test, or repeated with text around it
+# suite:NAME with test ids (Swift): the suite's own command, but only these tests instead of those it chooses or skips. So a
+# class that a suite leaves out, such as one that records or compares reference images on the Mac, can be run alone.
 # Test ids: letters, digits and _ . / - only, never an option or a .. segment. In a linked worktree the unit's
 # simulators are made the first time.
 #
@@ -40,14 +42,14 @@
 # tests only for a mutant those let through: mutation-tools/xcodebuild has how.
 # --timeout is how many minutes to wait for a turn (0 to 120, default 30); from then on the command may take as
 # long as run-lib.sh gives it (paths.json "check_limit"), or it is ended.
-# test_targeted: an xcodebuild run that succeeded without showing a single test ends with 1.
+# With test ids: an xcodebuild run that succeeded without showing a single test ends with 1.
 # Exit: the command's own, 124 when it was ended for its time, 5 no turn in time (call again), 2 usage or refused, 1 error.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016,SC2329  # jq programs use $names bound with --arg; release runs from a trap, take from wait_turn
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME | mutation [--changed] FILE..." >&2; exit 2; }
+usage() { echo "usage: device-run [--timeout MIN] test | coverage | test_targeted TEST-ID... | suite:NAME [TEST-ID...] | mutation [--changed] FILE..." >&2; exit 2; }
 die() { echo "device-run: $*" >&2; exit 1; }
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
 here=$(cd "$(dirname "$self")" && pwd -P)
@@ -66,13 +68,12 @@ ids=() lines=0
 TEST_ID_RE='^[A-Za-z0-9_./-]+([(]([A-Za-z_][A-Za-z0-9_]*:)*[)])?$'   # name() and name(label:) are Swift Testing functions
 case "$key" in
   test|coverage) [ $# -eq 0 ] || usage ;;
-  test_targeted)
-    [ $# -ge 1 ] || usage
+  test_targeted|suite:*)
+    if [ "$key" = test_targeted ]; then [ $# -ge 1 ] || usage; else [[ ${key#suite:} =~ ^[a-z0-9_-]+$ ]] || usage; fi
     for id in "$@"; do
       [[ $id =~ $TEST_ID_RE ]] && [[ $id != -* ]] && [[ /$id/ != */../* ]] || { echo "device-run: not a test id: $id" >&2; exit 2; }
     done
-    ids=("$@") ;;
-  suite:*) [ $# -eq 0 ] && [[ ${key#suite:} =~ ^[a-z0-9_-]+$ ]] || usage ;;
+    ids=(${1+"$@"}) ;;
   mutation)
     [ "${1:-}" != --changed ] || { lines=1; shift; }
     [ $# -ge 1 ] || usage
@@ -231,6 +232,15 @@ if [ "$key" = test_targeted ]; then   # the word with the placeholder, once per 
       *) words[${#words[@]}]=$w ;;
     esac
   done
+  W=("${words[@]}")
+fi
+if [[ $key == suite:* ]] && [ ${#ids[@]} -gt 0 ]; then
+  [ "${W[0]} ${W[1]:-}" = "xcodebuild test" ] || die "tests of a suite are named only for an xcodebuild test command: $tpl"
+  words=()
+  for ((i = 0; i < ${#W[@]}; i++)); do
+    case "${W[$i]}" in -only-testing:*|-skip-testing:*) ;; -only-testing|-skip-testing) i=$((i + 1)) ;; *) words[${#words[@]}]=${W[$i]} ;; esac
+  done
+  for id in "${ids[@]}"; do words[${#words[@]}]="-only-testing:$id"; done
   W=("${words[@]}")
 fi
 if [ "$stack" = swift ]; then
@@ -522,7 +532,7 @@ by_lines() {   # both steps of muter, and between them only the mutants that tou
 
 case "$slot" in "") echo "device-run: ${pkg:+in $pkg, }${group:+no simulator: }${W[*]}" ;; *' '*) echo "device-run: slots $slot of $max: ${W[*]}" ;; *) echo "device-run: slot $slot of $max: ${W[*]}" ;; esac
 cd "$root" || die "cannot enter $root"
-if [ "$key" = test_targeted ]; then   # xcodebuild also succeeds when it finds none of the tests it was given
+if [ "$key" = test_targeted ] || { [[ $key == suite:* ]] && [ ${#ids[@]} -gt 0 ]; }; then   # xcodebuild also succeeds when it finds none of the tests it was given
   mutlog=$(mktemp "${TMPDIR:-/tmp}/device-run.XXXXXX") || die "cannot make a temporary file"
   "${W[@]}" > >(tee "$mutlog"; : >"$mutlog.end") 2>&1 & child=$!
   run_wait "$child" "$(run_limit "$key")" "$key"; rc=$?; child=""
