@@ -28,7 +28,8 @@
 #                            {result: ran or failed, files: [covered], reason, runs: […]}. It counts only when the
 #                            commit was the same, and clean, before and after.
 #   evidence/trees/<tree>.json  the same by content, committed or not (work_tree), for the next run: on the same files a
-#                            check that passed is not run again, so the run after the commit only does what is left.
+#                            check that passed is not run again, so the run after the commit only does what is left. Tests and mutation testing
+#                            are kept by the content without documents and release notes.
 #   gates/<branch>/          result.json and result.md of the last run, full.md, targeted.md, … of the last one per mode, a
 #                            log per check, "beat" while it runs
 #   gate-log.jsonl           one line per check with its seconds, for tdd-report
@@ -228,26 +229,45 @@ if [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; then
   done < <("$BASH" "$here/gate" plan "${again[@]}" 2>/dev/null)
 fi
 
-ev="$common/tdd-team/evidence/$head.json" tv="$common/tdd-team/evidence/trees/$tree.json"
+# Documents and release notes change no test: what tests and mutation testing proved holds for the same files without them.
+# Not for one that is source, test, dependency or version file too, nor for one a suite names in its paths.
+code=$tree
+if [ -n "$tree" ]; then
+  globs() { cfg "$1"; }
+  any_of() { local p; while IFS= read -r p; do p=${p//\*\*/*}; [ -n "$p" ] || continue
+    # shellcheck disable=SC2053  # globs on purpose
+    [[ $1 != $p ]] || return 0; done <<<"$2"; return 1; }
+  words_of=$(globs '((.docs // []) + (.notes // []))[] | strings') code_of=$(globs "((.src // []) + (.test // []) + (.deps // []) + (.version // []) + [$SUITES | .[].paths // [] | .[]])[] | strings")
+  : >"$dir/documents"
+  if [ -n "$words_of" ]; then
+    while IFS= read -r -d '' f; do
+      if any_of "$f" "$words_of" && ! any_of "$f" "$code_of"; then printf '%s\0' "$f" >>"$dir/documents"; fi
+    done < <(git ls-files -z --cached --others --exclude-standard)
+    [ ! -s "$dir/documents" ] || code=$(TREE_WITHOUT="$dir/documents" work_tree "$root") || code=$tree
+  fi
+fi
+ev="$common/tdd-team/evidence/$head.json" tv="$common/tdd-team/evidence/trees/$tree.json" cv="$common/tdd-team/evidence/trees/${code:-$tree}.json"
 if [ -n "$tree" ]; then
   mkdir -p "${tv%/*}" 2>/dev/null; find "${tv%/*}" -name '*.json' -mtime +14 -exec rm -f {} + 2>/dev/null
   # what passed on these files before they were committed is proof for the commit
-  if [ "$clean" = true ] && [ -s "$tv" ] && lock_take "${ev%/*}/.lock" 10; then
-    jq -n --arg c "$head" --slurpfile t "$tv" --slurpfile e <(cat "$ev" 2>/dev/null) \
-      '{schema: 1, commit: $c, checks: ($t[0].checks + (($e[0].checks // {}) | with_entries(select(.value.result != "failed" and .value.result != "empty"))))}' >"$ev.tmp" 2>/dev/null \
+  if [ "$clean" = true ] && { [ -s "$tv" ] || [ -s "$cv" ]; } && lock_take "${ev%/*}/.lock" 10; then
+    jq -n --arg c "$head" --slurpfile t <(cat "$tv" 2>/dev/null) --slurpfile d <(cat "$cv" 2>/dev/null) --slurpfile e <(cat "$ev" 2>/dev/null) \
+      '{schema: 1, commit: $c, checks: ((($d[0].checks // {}) | with_entries(select(.key | IN("lint", "format_check") | not))) + ($t[0].checks // {}) + (($e[0].checks // {}) | with_entries(select(.value.result != "failed" and .value.result != "empty"))))}' >"$ev.tmp" 2>/dev/null \
       && mv "$ev.tmp" "$ev"
     lock_drop "${ev%/*}/.lock"
   fi
-elif [ "$clean" = true ]; then tv=$ev
-else tv=/dev/null; fi
-was() { jq -e --arg k "$1" --arg c "$2" '.checks[$k] | select(.result == "passed" and .command == $c)' "$tv" 2>/dev/null; }   # was GATE COMMAND : it passed on these files
+elif [ "$clean" = true ]; then tv=$ev cv=$ev
+else tv=/dev/null cv=/dev/null; fi
+proof() { case "$1" in lint|format_check) echo "$tv" ;; *) echo "$cv" ;; esac; }   # proof GATE : where it is kept
+was() { jq -e --arg k "$1" --arg c "$2" '.checks[$k] | select(.result == "passed" and .command == $c)' "$(proof "$1")" 2>/dev/null; }   # was GATE COMMAND : it passed on these files
 record() {   # record GATE RESULT COMMAND [JSON] [UNTRACKED] : only what was, and stayed, exactly these files
-  local f
+  local f tv=$tv
   [ "$(git rev-parse HEAD)" = "$head" ] || return 0
   if [ -z "$tree" ]; then [ "$clean" = true ] && [ -z "$(git status --porcelain --untracked-files="${5:-normal}")" ] || return 0
   elif [ "${5:-}" = no ]; then [ "$(work_tree "$root" "$dir/untracked")" = "$tree" ] || return 0
   else [ "$(work_tree "$root")" = "$tree" ] || return 0; fi
   mkdir -p "${ev%/*}" && lock_take "${ev%/*}/.lock" 10 || return 0
+  tv=$(proof "$1")   # in this function only
   for f in "$tv" "$ev"; do
     [ "$f" = "$tv" ] || { [ "$clean" = true ] && [ "$ev" != "$tv" ]; } || continue
     [ -s "$f" ] || jq -n --arg c "$head" '{schema: 1, commit: $c, checks: {}}' >"$f"
@@ -406,6 +426,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
     [ $res != passed ] || [ "$note" != " (0 tests)" ] || res=none
     [ $res != passed ] || [ -z "$b" ] || names=$(not_run "$cmd" "$b")
     ! grep -q '^missing' <<<"$names" || res=part
+    if [ $res = passed ] && [[ $cmd == "xcodebuild build "* ]]; then note=" (built)"; fi   # a suite may be a build for another platform
     # a new test is red anyway, but one that is not even in the run looks the same as one that passed
     [ $res != passed ] || [ -n "$note" ] || [[ $cmd != *xcodebuild* && $cmd != *device-run* ]] || note=" (the number of tests could not be read)" ;;
   esac
@@ -475,7 +496,7 @@ score() {   # score LOG FILES-JSON : {killed, valid, survivors}, or nothing when
 mutation() {
   local l n=0 log files one had='[]' got='[]' missed="" unread="" why total t0 min pct part
   if [ -z "$(runs)" ]; then say "MUTATION: skipped (no $([ ${#given[@]} -eq 0 ] && echo "changed source files" || echo "source file among those"))"; return; fi
-  had=$(jq -c '.checks.mutation.runs // []' "$tv" 2>/dev/null); [ -n "$had" ] || had='[]'
+  had=$(jq -c '.checks.mutation.runs // []' "$cv" 2>/dev/null); [ -n "$had" ] || had='[]'
   while IFS= read -r l; do
     [ -n "$l" ] || continue
     n=$((n + 1)) log="$dir/mutation-$n.log"
@@ -496,7 +517,7 @@ mutation() {
       l=$(plain "$log" | sed -n 's/^device-run: mutant left out, it does not compile: //p' | jq -R . | jq -sc .)
       one=$(jq -nc --argjson f "$files" --argjson o "${one:-null}" --arg p "$part" --argjson x "$l" '{files: $f} + (if $x != [] then {left_out: $x} else {} end) + (if $p != "" then {lines: "changed"} else {} end) + ($o // {unread: true})')
       got=$(jq -c --argjson o "$one" '. + [$o]' <<<"$got"); timed mutation passed $took
-      l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
+      l=$(jq -c --argjson f "$files" --argjson o "$one" --slurpfile e <(cat "$cv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m
         | {files: (($m.files // []) + $f | unique), runs: (($m.runs // []) + [$o])}')
       record mutation ran "$(command_of "mutation:$n")" "$l" no
     else   # the tool's own words: its first line about an error, else its last one
@@ -508,7 +529,7 @@ mutation() {
       ! plain "$log" | grep -q '^device-run: no score: tests' || why="tests outside these files fail without any mutant, log: $log"
       [ -n "$why" ] && [ $rc != 124 ] || why=$(plain "$log" | tail -1)
       missed="$missed; $(jq -r 'join(", ")' <<<"$files"): ${why:0:300}"; timed mutation blocked $took
-      l=$(jq -c --arg w "${why:0:300}" --slurpfile e <(cat "$tv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
+      l=$(jq -c --arg w "${why:0:300}" --slurpfile e <(cat "$cv" 2>/dev/null || echo '{}') -n '($e[0].checks.mutation // {}) as $m | {files: ($m.files // []), runs: ($m.runs // []), reason: $w}')
       record mutation failed "$(command_of "mutation:$n")" "$l" no
     fi
   done < <(runs)
@@ -559,6 +580,17 @@ if [ "$mode" = full ]; then   # what the run left behind goes once the branch is
     case "$a" in /*) [[ $a == "$root/"* ]] || continue ;; esac
     git ls-files --error-unmatch -- "$a" >/dev/null 2>&1 || "$BASH" "$here/artifact" add "$a" >/dev/null 2>&1
   done
+fi
+
+# A suite may leave out the very class that compares an image this branch changed, and would then pass on any image.
+if [ "$mode" = targeted ] || [ "$mode" = full ]; then
+  shots=$({ git diff --name-only "$(git merge-base "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)" HEAD 2>/dev/null || echo HEAD)"; git ls-files --others --exclude-standard; } 2>/dev/null \
+    | grep -cE '(^|/)__Snapshots__/.*[.]png$')
+  if [ "$shots" != 0 ]; then
+    left=$(cfg "[(.commands | objects | .test, .coverage | strings), ($SUITES | to_entries[] | .value.command | strings)][]" | grep -oE -- "-skip-testing[: ]['\"]?[A-Za-z0-9_./-]+" \
+      | sed -E "s/^-skip-testing[: ]['\"]?//" | grep -i snapshot | sort -u | paste -sd ' ' -)
+    say "IMAGES: $shots reference images changed${left:+; not compared by every suite, some skip: $left (device-run suite:<name> <class> runs one alone)}"
+  fi
 fi
 
 result=passed; line=passed
