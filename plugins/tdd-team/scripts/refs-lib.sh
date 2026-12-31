@@ -22,14 +22,15 @@ refs_load() {   # refs_load ROOT : its files, and those of the commit the branch
   refs_all=$({ git -C "$1" -c core.quotePath=false ls-files -co --exclude-standard
     [ -z "$refs_old" ] || git -C "$1" -c core.quotePath=false ls-tree -r --name-only "$refs_old"; } 2>/dev/null | sort -u)
 }
-# refs_paths PATH : the files it can mean, from the root. A report may leave out the first folders.
+# refs_paths PATH : the files it can mean, from the root. A report may leave out the first folders,
+# and write "+Design.swift" for an extension of the type it speaks of.
 refs_paths() {
   local p=${1#./}
   if [ -f "$refs_root/$p" ]; then printf '%s\n' "$p"; return; fi
   case "$p" in /*) if [ -f "$p" ]; then printf '%s\n' "$p"; return; fi; p=${p#/} ;; esac
   P=$p awk 'BEGIN { p = ENVIRON["P"]; n = length(p) }
     $0 == p { print; next }
-    length($0) > n && substr($0, length($0) - n + 1) == p && substr($0, length($0) - n, 1) ~ /[\/ ]/' <<<"$refs_all"
+    length($0) > n && substr($0, length($0) - n + 1) == p && (p ~ /^[+]/ || substr($0, length($0) - n, 1) ~ /[\/ ]/)' <<<"$refs_all"
 }
 refs_at() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "$refs_root/$1" ;; esac; }
 # refs_long PATH LINE : some file it can mean has that many lines, now or before the branch changed it
@@ -120,6 +121,8 @@ cited_refs() {   # only names that end as some file here does: host:port and 12:
   while IFS=$'\t' read -r path line entry; do
     [ -n "$path" ] || continue
     case "$new" in *$'\n'"$path"$'\n'*) continue ;; esac
+    # "T/Name.swift", where the report wrote T for a folder: the file is what counts
+    if [ -z "$(refs_paths "$path")" ] && [[ $path =~ ^[A-Z]{1,3}/.+ ]] && [ ! -d "$refs_root/${path%%/*}" ]; then path=${path#*/}; fi
     if [ -z "$(refs_paths "$path")" ]; then refs_bad '!' "$entry" 'no such file'
     elif ! refs_long "$(refs_paths "$path")" "$line"; then refs_bad '!' "$entry" "the file has no line $line"; fi
   done < <(jq -rn --arg m "$text" --arg k "$kinds" '($k | split("\n")) as $k
