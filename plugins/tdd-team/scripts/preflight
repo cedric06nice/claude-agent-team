@@ -62,6 +62,11 @@ if ! command -v gh >/dev/null 2>&1; then gap "gh is not installed" "brew install
 elif gh auth status >/dev/null 2>&1; then ok "gh is signed in"
 else gap "gh is not signed in, or cannot reach GitHub" "gh auth login"; fi
 
+# --- the computer ---------------------------------------------------------------------------------------------------
+case "$(pmset -g batt 2>/dev/null)" in
+  *"'Battery Power'"*) note "this computer runs on its battery: plug it in before you start. When it sleeps, every unit stands still" ;;
+esac
+
 # --- the project's settings ------------------------------------------------------------------------------------------
 free=$(df -Pk "$root" | awk 'NR == 2 { print int($4 / 1048576) }')
 if [ ! -f .claude/paths.json ]; then
@@ -148,6 +153,7 @@ if [ "$specs" -gt 0 ]; then
           "devices: "*" missing") l=${l#devices: }; sims=0; gap "no simulator like \"${l% missing}\" is installed" "install its iOS version in Xcode (Settings, Components), or change \"devices\" (or \"mutation_device\")" ;;
           "devices: "*" as "*) ;;
           "left over: "*) note "simulators are left over: ${l#left over: }" ;;
+          "old records: "*) note "$l" ;;
           unrecorded:*) note "a simulator of an earlier run is left: ${l#unrecorded: }" ;;
         esac
       done <<<"$d" ;;

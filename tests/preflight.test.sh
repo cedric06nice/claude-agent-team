@@ -38,6 +38,9 @@ git -C "$main" add -A; git -C "$main" commit -qm init; git -C "$main" push -q or
 git -C "$main" remote set-head origin main
 wt="$main/.claude/worktrees/x"; git -C "$main" worktree add -q --detach "$wt" HEAD
 jq -n --arg m "$main" '{projects: {($m): {hasTrustDialogAccepted: true}}}' >"$HOME/.claude.json"
+printf '#!/bin/sh\necho "Now drawing from '"'"'${POWER:-AC Power}'"'"'"\n' >"$tmp/bin/pmset"; chmod +x "$tmp/bin/pmset"
+has 'NOTE this computer runs on its battery' "$(cd "$wt" && POWER='Battery Power' "$shell" "$repo/plugins/tdd-team/scripts/preflight" --quick 2>&1)" 'on the battery'
+hasnt 'battery' "$(cd "$wt" && "$shell" "$repo/plugins/tdd-team/scripts/preflight" --quick 2>&1)" 'on the mains'
 (cd "$main" && "$shell" "$repo/plugins/tdd-team/scripts/tdd-init" --stack typescript >/dev/null 2>&1); git -C "$main" checkout -q -- .; git -C "$main" clean -fdq
 pf() { (cd "${CWD:-$wt}" && "$shell" "$repo/plugins/tdd-team/scripts/preflight" 2>&1); }
 
