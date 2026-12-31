@@ -108,6 +108,7 @@ verified "$w1"; out=$(CWD=$w1 run ready c1 u1 --head "$(head "$w1")" --found 2);
 out=$(CWD=$w1 run may-push); is 1 $? "no approval, no push: $out"
 run set c1 u1 published --pr 1 >/dev/null; is 1 $? 'nor published'
 out=$(yes "$w1" u1 3); is 1 $? "another found count: $out"
+out=$(CWD=$w1 run ready c1 u1 --head "$(head "$w1" | cut -c1-7)" --found 2); is 1 $? "a short hash: $out"; has '40 characters' "$out" 'says what it takes'
 out=$(CWD=$w1 run approve c1 u1 --head "$(head "$w1")" --found 2); is 2 $? "an approval holds the words: $out"
 out=$(yes "$w1" u1 2); is 0 $? "approve: $out"; is yes "$(jq -r .words "$cdir/u1/approval.json")" 'the words are kept'
 out=$(CWD=$w1 run may-push); is 0 $? "approved: $out"

@@ -68,7 +68,9 @@ is no "$(jq -r .recommended "$q")" 'recommended'
 is waiting "$(st state)" 'the unit waits'
 has 'below zero' "$(CWD=$main c status c1)" 'the campaign page shows the question'
 out=$(u answered c1 u1 q1); is 4 $? "no answer yet: $out"
-out=$(u set c1 u1 running --step x); is 1 $? "an open question keeps it waiting: $out"
+out=$(u set c1 u1 running); is 1 $? "an open question keeps it waiting: $out"
+out=$(u set c1 u1 running --step 'issue 12: GREEN'); is 0 $? "it may go on with the rest: $out"
+is waiting "$(st state)" 'and still waits'; is 'issue 12: GREEN' "$(st step)" 'at this step'; has q1 "$(st reason)" 'for this answer'
 for bad in "--option a=x" "--option a=x --option a=y" "--option a=x --option b=y --recommended z" "--option A=x --option b=y"; do
   # shellcheck disable=SC2086  # words
   ask $bad >/dev/null; is 2 $? "bad options: $bad"
@@ -96,6 +98,10 @@ CWD=$main u decide c1 u2 --question 'Remove both old functions?' --recommended '
 d2="$main/.git/tdd-team/campaigns/c1/u2"; [ ! -e "$d2/status.json" ] && ok || ko 'a unit that has not started has no status'
 has 'keep it, but grey' "$(CWD=$main u answered c1 u2 q1)" 'an answer like any other'
 out=$(u decide c1 u1 --question x --words y --source "$L"); is 1 $? "the unit is at work: $out"; has 'its session asks' "$out" 'and what to do instead'
+u set c1 u1 blocked --reason 'the suite fails without any change' >/dev/null
+out=$(u decide c1 u1 --question 'Go on without that suite?' --words 'yes, note it' --source "$L"); is 0 $? "a blocked unit may be told what to do: $out"
+has 'yes, note it' "$(u answered c1 u1 q6)" 'and reads it'; is blocked "$(jq -r .kind "$d/questions/q6.json")" 'as what it is'
+u set c1 u1 running --step 'step 6' >/dev/null; is running "$(st state)" 'then it goes on'
 out=$(u decide c1 u2 --question x --words y); is 2 $? "the source is named: $out"
 git -C "$main" worktree add -q --detach "$main/.claude/worktrees/u2"
 out=$(CWD="$main/.claude/worktrees/u2" u start c1 u2); is 0 $? "u2 starts: $out"
