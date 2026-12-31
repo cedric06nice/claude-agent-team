@@ -68,6 +68,14 @@ is 4 "$(get .campaign.max_parallel)" 'auto: as many units as simulator sets fit'
 is 1 "$(TDD_MEM_BYTES=4294967296 get .campaign.max_simulators)" 'auto is at least 1'
 is 1 "$(TDD_MEM_BYTES=8589934592 get .campaign.max_parallel)" 'at least one unit, even when its set is over the limit'
 
+# --- affects: which checks read a file ---------------------------------------------------------------------
+cp "$proj/.claude/paths.json" "$tmp/kept.json"
+aff() { jq --argjson a "$1" '.affects = $a' "$tmp/kept.json" >"$proj/.claude/paths.json"; run check 2>&1; }
+hasnt affects "$(aff '{"tools/*": ["v", "w"], "a b/*": ["test", "mutation"], "x/*": []}')" 'suites, test and mutation'
+has 'affects names "nope"' "$(aff '{"tools/*": ["nope"]}')" 'a name that is no suite'
+for a in '[]' '{"tools/*": "v"}' '{".claude/*": ["v"]}' '{"../x/*": ["v"]}' '{"*/../x": ["v"]}' '{"/x": ["v"]}' '{"*": ["v"]}' '{".*": ["v"]}'; do has 'affects must map files' "$(aff "$a")" "refused: $a"; done
+cp "$tmp/kept.json" "$proj/.claude/paths.json"
+
 # --- a missing tool is a gap, not a crash ----------------------------------------------------------------
 shared <<'J'
 {"stack": "swift", "commands": {"test": "swift test", "lint": "{tool:nosuchtool-x} lint", "format": "{typo} x"}}

@@ -24,12 +24,13 @@
 #
 # <git common dir>/tdd-team/ (a sandboxed session in a linked worktree can write there, not in its own git dir):
 #   evidence/<commit>.json   {schema, commit, checks: {<gate>: {result, command, at, …}}}: which gates passed on which
-#                            commit, for `unit check`. result is passed, failed or empty (it looked at no file); mutation is
+#                            commit, for `unit check`. result is passed, failed, empty (it looked at no file) or unaffected
+#                            (the branch changed nothing it reads, see "affects" in paths.json); mutation is
 #                            {result: ran or failed, files: [covered], reason, runs: […]}. It counts only when the
 #                            commit was the same, and clean, before and after.
 #   evidence/trees/<tree>.json  the same by content, committed or not (work_tree), for the next run: on the same files a
-#                            check that passed is not run again, so the run after the commit only does what is left. Tests and mutation testing
-#                            are kept by the content without documents and release notes.
+#                            check that passed is not run again, so the run after the commit only does what is left. Tests and
+#                            mutation testing are kept by the content of the files they read.
 #   gates/<branch>/          result.json and result.md of the last run, full.md, targeted.md, … of the last one per mode, a
 #                            log per check, "beat" while it runs
 #   gate-log.jsonl           one line per check with its seconds, for tdd-report
@@ -213,8 +214,9 @@ quit() {
 }
 trap quit EXIT
 trap 'exit 143' TERM INT HUP
-date +%s >"$dir/beat"
-(me=$$; trap - EXIT; while sleep 5; do ! pid_gone "$me" || exit 0; date +%s >"$dir/beat.new" && mv "$dir/beat.new" "$dir/beat"; done) >/dev/null 2>&1 </dev/null &
+date +%s >"$dir/beat"; rm -f "$dir/slept"
+# a beat that comes a minute late means the computer slept: that time goes into the result, or the check looks slow
+(me=$$; trap - EXIT; last=$(date +%s); while sleep 5; do ! pid_gone "$me" || exit 0; t=$(date +%s); [ $((t - last)) -lt "${TDD_SLEPT:-60}" ] || echo $((t - last)) >>"$dir/slept"; last=$t; echo "$t" >"$dir/beat.new" && mv "$dir/beat.new" "$dir/beat"; done) >/dev/null 2>&1 </dev/null &
 beater=$!
 state running
 say() { summary="$summary$1"$'\n'; }
@@ -229,36 +231,97 @@ if [ "$(uname)" = Darwin ] || [ -n "${TDD_OUTSIDE:-}" ]; then
   done < <("$BASH" "$here/gate" plan "${again[@]}" 2>/dev/null)
 fi
 
-# Documents and release notes change no test: what tests and mutation testing proved holds for the same files without them.
-# Not for one that is source, test, dependency or version file too, nor for one a suite names in its paths.
-code=$tree
-if [ -n "$tree" ]; then
-  globs() { cfg "$1"; }
-  any_of() { local p; while IFS= read -r p; do p=${p//\*\*/*}; [ -n "$p" ] || continue
+# What a check reads decides whether it has to run. Unless the settings say otherwise a file is read by every check, except
+# that documents and release notes change no test (not for one that is source, test, dependency or version file too, nor for
+# one a suite names in its paths). paths.json "affects" names files that only some of the tests read: {"tools/validator/*": ["validator"]}.
+# Lint and format always look at everything. So a check is left out in two cases, and only for tests and mutation testing:
+#   - it passed on the very files it reads: the default branch may have moved, with files it does not read;
+#   - this branch changed no file it reads (untouched): what it would say is about the default branch, not about this one.
+SCOPES="test mutation $(suites false | tr '\n' ' ')$(suites true | tr '\n' ' ')"
+any_of() { local p; while IFS= read -r p; do p=${p//\*\*/*}; [ -n "$p" ] || continue
+  # shellcheck disable=SC2053  # globs on purpose
+  [[ $1 != $p ]] || return 0; done <<<"$2"; return 1; }
+words_of=$(cfg '((.docs // []) + (.notes // []))[] | strings')
+code_of=$(cfg "((.src // []) + (.test // []) + (.deps // []) + (.version // []) + [$SUITES | .[].paths // [] | .[]])[] | strings")
+GLOBS=() READERS=()
+while IFS=$'\t' read -r p l; do [ -z "$p" ] || { GLOBS[${#GLOBS[@]}]=${p//\*\*/*}; READERS[${#READERS[@]}]=" $l "; }; done < <(cfg '.affects // {} | to_entries[] | "\(.key)\t\(.value | join(" "))"')
+SUITE_GLOBS=$(cfg "$SUITES | to_entries[] | .key as \$k | .value.paths // [] | .[] | strings | \"\\(\$k)\\t\\(.)\"")
+read_by() {   # read_by FILE : readers is " all ", or the checks that read it, with a space around each; none of them for a document
+  local i hit=0 k p
+  readers=" "
+  for ((i = 0; i < ${#GLOBS[@]}; i++)); do
     # shellcheck disable=SC2053  # globs on purpose
-    [[ $1 != $p ]] || return 0; done <<<"$2"; return 1; }
-  words_of=$(globs '((.docs // []) + (.notes // []))[] | strings') code_of=$(globs "((.src // []) + (.test // []) + (.deps // []) + (.version // []) + [$SUITES | .[].paths // [] | .[]])[] | strings")
-  : >"$dir/documents"
-  if [ -n "$words_of" ]; then
-    while IFS= read -r -d '' f; do
-      if any_of "$f" "$words_of" && ! any_of "$f" "$code_of"; then printf '%s\0' "$f" >>"$dir/documents"; fi
-    done < <(git ls-files -z --cached --others --exclude-standard)
-    [ ! -s "$dir/documents" ] || code=$(TREE_WITHOUT="$dir/documents" work_tree "$root") || code=$tree
+    if [[ $1 == ${GLOBS[$i]} ]]; then hit=1 readers="$readers${READERS[$i]# }"; fi
+  done
+  if [ $hit = 0 ]; then
+    if [ -z "$words_of" ] || ! any_of "$1" "$words_of" || any_of "$1" "$code_of"; then readers=" all "; fi
+    return 0
+  fi
+  while IFS=$'\t' read -r k p; do   # a suite reads what it names in its paths, listed or not
+    # shellcheck disable=SC2053  # globs on purpose
+    if [ -n "$k" ] && [[ $1 == ${p//\*\*/*} ]]; then readers="$readers$k "; fi
+  done <<<"$SUITE_GLOBS"
+  # the mutants of a source file are its own, whoever reads it
+  case "$readers" in *" test "*) readers="${readers}mutation " ;; *) case "$stack:$1" in *:*.swift|flutter:*.dart|typescript:*.[jt]s|typescript:*.[jt]sx|typescript:*.[cm][jt]s) readers="${readers}mutation " ;; esac ;; esac
+}
+readers="" untouched=" "   # the checks no changed file of this branch is read by
+mkdir -p "$dir/scopes"
+if [ "$mode" = full ] || [ "$mode" = final ]; then
+  base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=origin/main
+  if [ "$branch" != "${base#origin/}" ] && left=$(git merge-base "$base" HEAD 2>/dev/null); then
+    if git diff -z --no-renames --name-only "$left" >"$dir/changed" 2>/dev/null && cat "$dir/untracked" >>"$dir/changed" && [ -s "$dir/changed" ]; then
+      untouched=" $SCOPES "
+      while IFS= read -r -d '' f; do
+        read_by "$f"
+        [ "$readers" != " all " ] || { untouched=" "; break; }
+        for k in $SCOPES; do case "$readers" in *" $k "*) untouched=${untouched/ $k / } ;; esac; done
+      done <"$dir/changed"
+    fi
   fi
 fi
-ev="$common/tdd-team/evidence/$head.json" tv="$common/tdd-team/evidence/trees/$tree.json" cv="$common/tdd-team/evidence/trees/${code:-$tree}.json"
+scope_of() { case "$1" in coverage|test|diff_coverage) echo "test" ;; test_suites:*) echo "${1#test_suites:}" ;; mutation) echo mutation ;; *) echo any ;; esac; }
+ev="$common/tdd-team/evidence/$head.json" tv="$common/tdd-team/evidence/trees/$tree.json"
+proof() {   # proof GATE : where it is kept
+  if [ -z "$tree" ]; then echo "$tv"; return; fi
+  case "$1" in lint|format_check) echo "$tv" ;; *) printf '%s/trees/%s.json\n' "${ev%/*}" "$(cat "$dir/scopes/$(scope_of "$1").tree")" ;; esac
+}
 if [ -n "$tree" ]; then
+  # the content without the files each check does not read; "any" is without those no check reads
+  for k in $SCOPES any; do : >"$dir/scopes/$k"; done
+  while IFS= read -r -d '' f; do
+    read_by "$f"
+    [ "$readers" != " all " ] || continue
+    [ "$readers" != " " ] || printf '%s\0' "$f" >>"$dir/scopes/any"
+    for k in $SCOPES; do case "$readers" in *" $k "*) ;; *) printf '%s\0' "$f" >>"$dir/scopes/$k" ;; esac; done
+  done < <(git ls-files -z --cached --others --exclude-standard)
+  known=$'\n'
+  for k in $SCOPES any; do
+    if [ ! -s "$dir/scopes/$k" ]; then code=$tree
+    else
+      l=$(cksum <"$dir/scopes/$k") code=${known#*$'\n'"$l "}   # the same list gives the same tree
+      if [ "$code" = "$known" ]; then code=$(TREE_WITHOUT="$dir/scopes/$k" work_tree "$root"); code=${code:-$tree}; known="$known$l $code"$'\n'; else code=${code%%$'\n'*}; fi
+    fi
+    echo "$code" >"$dir/scopes/$k.tree"
+  done
   mkdir -p "${tv%/*}" 2>/dev/null; find "${tv%/*}" -name '*.json' -mtime +14 -exec rm -f {} + 2>/dev/null
   # what passed on these files before they were committed is proof for the commit
-  if [ "$clean" = true ] && { [ -s "$tv" ] || [ -s "$cv" ]; } && lock_take "${ev%/*}/.lock" 10; then
-    jq -n --arg c "$head" --slurpfile t <(cat "$tv" 2>/dev/null) --slurpfile d <(cat "$cv" 2>/dev/null) --slurpfile e <(cat "$ev" 2>/dev/null) \
-      '{schema: 1, commit: $c, checks: ((($d[0].checks // {}) | with_entries(select(.key | IN("lint", "format_check") | not))) + ($t[0].checks // {}) + (($e[0].checks // {}) | with_entries(select(.value.result != "failed" and .value.result != "empty"))))}' >"$ev.tmp" 2>/dev/null \
-      && mv "$ev.tmp" "$ev"
-    lock_drop "${ev%/*}/.lock"
+  if [ "$clean" = true ]; then
+    kept='{}'
+    while IFS= read -r k; do
+      [ -n "$k" ] || continue
+      l=$(jq -c --arg k "$k" '.checks[$k] // empty' "$(proof "$k")" 2>/dev/null)
+      [ -z "$l" ] || kept=$(jq -c --arg k "$k" --argjson v "$l" '.[$k] = $v' <<<"$kept")
+    done < <(for k in $SCOPES any; do cat "$dir/scopes/$k.tree"; done | { cat; echo "$tree"; } | sort -u | while IFS= read -r l; do jq -r '.checks | keys[]' "${tv%/*}/$l.json" 2>/dev/null; done | sort -u)
+    if [ "$kept" != '{}' ] && lock_take "${ev%/*}/.lock" 10; then
+      jq -n --arg c "$head" --argjson t "$kept" --slurpfile e <(cat "$ev" 2>/dev/null) \
+        '{schema: 1, commit: $c, checks: ($t + (($e[0].checks // {}) | with_entries(select(.value.result != "failed" and .value.result != "empty"))))}' >"$ev.tmp" 2>/dev/null \
+        && mv "$ev.tmp" "$ev"
+      lock_drop "${ev%/*}/.lock"
+    fi
   fi
-elif [ "$clean" = true ]; then tv=$ev cv=$ev
-else tv=/dev/null cv=/dev/null; fi
-proof() { case "$1" in lint|format_check) echo "$tv" ;; *) echo "$cv" ;; esac; }   # proof GATE : where it is kept
+elif [ "$clean" = true ]; then tv=$ev
+else tv=/dev/null; fi
+cv=$(proof mutation)
 was() { jq -e --arg k "$1" --arg c "$2" '.checks[$k] | select(.result == "passed" and .command == $c)' "$(proof "$1")" 2>/dev/null; }   # was GATE COMMAND : it passed on these files
 record() {   # record GATE RESULT COMMAND [JSON] [UNTRACKED] : only what was, and stayed, exactly these files
   local f tv=$tv
@@ -267,7 +330,8 @@ record() {   # record GATE RESULT COMMAND [JSON] [UNTRACKED] : only what was, an
   elif [ "${5:-}" = no ]; then [ "$(work_tree "$root" "$dir/untracked")" = "$tree" ] || return 0
   else [ "$(work_tree "$root")" = "$tree" ] || return 0; fi
   mkdir -p "${ev%/*}" && lock_take "${ev%/*}/.lock" 10 || return 0
-  tv=$(proof "$1")   # in this function only
+  if [ "$2" = unaffected ]; then tv=$ev; else tv=$(proof "$1"); fi   # in this function only; that one is about this branch, not about these files
+  [ "$2" != unaffected ] || [ "$clean" = true ] || { lock_drop "${ev%/*}/.lock"; return 0; }
   for f in "$tv" "$ev"; do
     [ "$f" = "$tv" ] || { [ "$clean" = true ] && [ "$ev" != "$tv" ]; } || continue
     [ -s "$f" ] || jq -n --arg c "$head" '{schema: 1, commit: $c, checks: {}}' >"$f"
@@ -387,6 +451,7 @@ usable() {   # usable KEY PROOF : diff coverage still to come needs the very rep
   [ "$1" = "$full_test" ] && [ "$mode" = full ] || return 0
   [ "$(cfg '.coverage_mins // {} | length')" = 0 ] || [ -n "$(jq -r '.parts // ""' <<<"$2")" ] || return 1   # noted by a version that did not look
   ! was diff_coverage "$(diff_command)" >/dev/null || return 0
+  [[ $untouched != *" test "* ]] || return 0
   r=$(jq -r '.report // ""' <<<"$2")
   [ -z "$r" ] || { [ -e "$r" ] && [ "$(sum_of "$r")" = "$(jq -r '.sum // ""' <<<"$2")" ]; }
 }
@@ -394,6 +459,16 @@ diff_command() {   # what the changed lines are depends on where the branch left
   local b
   b=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || b=origin/main
   printf 'diff-coverage %s from %s' "$([ -n "$(cfg '.coverage_file // empty')" ] && echo --lcov || echo --xcresult)" "$(git merge-base "$b" HEAD 2>/dev/null)"
+}
+figure=""   # the coverage the default branch had where this one left it, as its last commit with a figure says
+not_affected() {   # not_affected GATE : it has nothing to say about this branch
+  local min
+  case "$1" in lint|format_check) return 1 ;; esac
+  [[ $untouched == *" $(scope_of "$1") "* ]] || return 1
+  [ "$1" = "$full_test" ] || return 0
+  figure=$(git log -n 200 --format=%s "$left" 2>/dev/null | grep -m 1 -oE '\(coverage: [0-9]+([.][0-9]+)?%\)' | tr -dc '0-9.%')
+  min=$(cfg '.coverage_min // empty')
+  [ -n "$figure" ] && { [ -z "$min" ] || ! below "$figure" "$min"; }   # without a figure to go by, measure
 }
 log_name() { printf '%s.log' "$(tr -c 'a-z0-9_-' '-' <<<"$1" | sed 's/-*$//')"; }
 check() {   # check KEY : run one check, say how it went, keep the proof
@@ -410,6 +485,12 @@ check() {   # check KEY : run one check, say how it went, keep the proof
     say "$what: passed on these files already$(jq -r '.note // ""' <<<"$had")"
     if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then coverage=$(jq -r '.figure // ""' <<<"$had") targets=$(jq -r '.targets // ""' <<<"$had") report=$(jq -r '.report // ""' <<<"$had") parts=$(jq -r '.parts // ""' <<<"$had"); covered; fi
     return 0
+  fi
+  if not_affected "$gate"; then
+    if [ "$gate" = "$full_test" ]; then
+      say "$what: not needed (this branch changed no file they read)"; say "COVERAGE: $figure, unchanged (the default branch's last figure)"; coverage=$figure
+    else say "$what: not needed (this branch changed no file it reads)"; fi
+    record "$gate" unaffected "$cmd"; return 0
   fi
   echo "$k" >"$dir/at"
   if ! words "$k" "$cmd"; then say "$what: not run ($SPLIT_ERR: $cmd)"; block "$k"; return 0; fi
@@ -457,6 +538,10 @@ complexity() {
 }
 diff_coverage() {
   local out c args=() cmd min; min=$(cfg '.coverage_changed_min // .coverage_min // empty')
+  if [[ $untouched == *" test "* ]]; then
+    [ -z "$(cfg '.coverage_file // empty')" ] && [ "$stack" != swift ] || { say "DIFF_COVERAGE: n/a (this branch changed no file the tests read)"; record diff_coverage unaffected "$(diff_command)"; }
+    return
+  fi
   if [ -n "$(cfg '.coverage_file // empty')" ]; then args=(--lcov "$(cfg .coverage_file)")
   elif [ "$stack" = swift ] && [ -n "$report" ]; then args=(--xcresult "$report")
   elif [ "$stack" = swift ]; then say "DIFF_COVERAGE: not run (the test run left no result bundle)"; [ -z "$min" ] || block "diff coverage"; return; else return; fi
@@ -582,6 +667,7 @@ if [ "$mode" = full ]; then   # what the run left behind goes once the branch is
   done
 fi
 
+if [ -s "$dir/slept" ]; then say "NOTE: the computer slept for $(awk '{ s += $1 } END { printf "%d", (s + 59) / 60 }' "$dir/slept") min during this run (battery or lid): that is why it took long"; fi
 # A suite may leave out the very class that compares an image this branch changed, and would then pass on any image.
 if [ "$mode" = targeted ] || [ "$mode" = full ]; then
   shots=$({ git diff --name-only "$(git merge-base "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)" HEAD 2>/dev/null || echo HEAD)"; git ls-files --others --exclude-standard; } 2>/dev/null \
