@@ -3,6 +3,18 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.20.1] - 2026-12-31
+
+### Fixed
+
+- **refs:** Read shortened Swift file names
+- **preflight:** Warn on battery power
+- **devices:** Tell old records from leftovers
+- **device-run:** Make no unneeded simulators
+- **unit:** Check PR text before approval
+- **guard:** Accept both kinds of quotes in answers
+- **gate:** Run only checks a change can affect
+
 ## [3.20.0] - 2026-12-31
 
 ### Added

@@ -282,6 +282,7 @@ if [ "$tool" != Bash ]; then
         deny "a clean-up may change only $(jq -r '.files | join(", ")' "$gitdir/tdd-team/tidy.json" 2>/dev/null): leave $rel as a found item (\"$run_dir/tidy\" drop ends the clean-up)"
       fi ;;
     doc-writer)
+      ! matches "$rel" notes || slip "release notes are not docs: version-manager writes $rel from the commits, so leave it"
       matches "$rel" docs || deny "doc-writer writes docs only (paths.json → docs): $rel" ;;
     version-manager)
       ci_release && deny "release is \"ci\" in paths.json: CI writes version and release notes after the merge: $rel"
@@ -335,6 +336,7 @@ own_output() {   # own_output PATH : one output file of this session
   transcript=$(jq -r '.transcript_path // empty' <<<"$input")
   [[ $transcript == */"$session.jsonl" ]] && [[ $1 == "${transcript%.jsonl}/tool-results/"* ]] && [[ ${1##*/tool-results/} != */* ]]
 }
+bundle_hint() { case "$1" in */DerivedData*) echo ". A run's result bundle is the .xcresult path in its own output; what this project keeps is under build/" ;; esac; }
 readable() { inside "$1" || derived "$1" || own_output "$1"; }
 # only_reads : W is one command that can only read, and only what this agent may read anyway. Such a call is refused
 # with what to use instead (slip). Whatever writes, runs something, follows links or names a file elsewhere is not one.
@@ -534,11 +536,13 @@ said_by_person() {
   [ -n "$1" ] && [ -n "$2" ] && [ -f "$t" ] || return 1
   jq -Rne --arg w "$1" --arg since "$2" '
     def words($t): . as $m | [$m | indices($t)[]] | any(. as $i | ($i == 0 or ($m[$i - 1:$i] | test("[A-Za-z0-9_]") | not)) and ($m[$i + ($t | length):$i + ($t | length) + 1] | test("[A-Za-z0-9_]") | not));
-    any(inputs | fromjson? | select(.type == "user" and .isSidechain != true and .isMeta != true and .origin.kind? == "human")
+    # a keyboard turns quotes into curly ones, and whoever copies the words may turn them back
+    def plain: gsub("[\u2018\u2019]"; "\u0027") | gsub("[\u201c\u201d]"; "\"");
+    ($w | plain) as $w | any(inputs | fromjson? | select(.type == "user" and .isSidechain != true and .isMeta != true and .origin.kind? == "human")
     | select((.timestamp // "")[0:19] >= $since[0:19])
     | .message.content | if type == "string" then . else ([.[]? | select(.type == "text") | .text] | join("\n")) end
     | if test("^\\s*<wake") then [scan("<message trigger=\"true\"[^>]* trust=\"principal\"[^>]*>((?:[^<]|<(?!/message>))*)</message>")[0]] | join("\n") else . end
-    | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"); words($w))' "$t" >/dev/null 2>&1
+    | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&quot;"; "\"") | gsub("&amp;"; "&") | plain; words($w))' "$t" >/dev/null 2>&1
 }
 word_after() { local i; for ((i = 1; i < ${#W[@]} - 1; i++)); do [ "${W[$i]}" != "$1" ] || { printf '%s' "${W[$((i + 1))]}"; return; }; done; }
 unit_here() {   # unit_here CAMPAIGN UNIT : that unit works on the branch checked out here
@@ -851,7 +855,7 @@ search_find() {
   while [ "$i" -lt "$n" ]; do   # start paths come before the expression
     a=${W[$i]}
     case "$a" in -*|'('|')'|'!') break ;; esac
-    readable "$a" || deny "find stays inside the project: $a"
+    readable "$a" || deny "find stays inside the project: $a$(bundle_hint "$a")"
     i=$((i + 1))
   done
   while [ "$i" -lt "$n" ]; do
@@ -945,7 +949,7 @@ search_ls() {
           only_reads && slip "ls: without $a; -l -a -h -t -r -S -d -R -1 are fine"
           deny "ls: option not allowed: $a"
         fi ;;
-      *) readable "$a" || gate_logs "$a" || side_notes "$a" || deny "ls stays inside the project: $a" ;;
+      *) readable "$a" || gate_logs "$a" || side_notes "$a" || deny "ls stays inside the project: $a$(bundle_hint "$a")" ;;
     esac
   done
   allow
@@ -1337,7 +1341,7 @@ xcodebuild_test() {
       -quiet|-retry-tests-on-failure|-run-tests-until-failure) continue ;;
       -only-testing:?*|-skip-testing:?*)
         v=${a#*:}
-        [[ $v =~ ^[A-Za-z0-9_./-]+$ ]] || deny "xcodebuild: test identifier must be Target[/Class[/method]]: $v"
+        test_id "$v" || deny "xcodebuild: test identifier must be Target[/Class[/method]], a suite inside a suite and name() too: $v"
         continue ;;
       -scheme|-project|-workspace|-destination|-testPlan|-only-testing|-skip-testing|\
       -only-test-configuration|-skip-test-configuration|-derivedDataPath|-resultBundlePath|\
@@ -1361,7 +1365,7 @@ xcodebuild_test() {
         [[ $v =~ $SIM_RE ]] && [[ $v != *$'\n'* ]] \
           || deny "xcodebuild: -destination must be a simulator: 'platform=iOS Simulator,name=<device>' (got $v)" ;;
       -only-testing|-skip-testing)
-        [[ $v =~ ^[A-Za-z0-9_./-]+$ ]] || deny "xcodebuild: test identifier must be Target[/Class[/method]]: $v" ;;
+        test_id "$v" || deny "xcodebuild: test identifier must be Target[/Class[/method]], a suite inside a suite and name() too: $v" ;;
       -derivedDataPath)
         build_path "$v" 'build/?*' || deny "xcodebuild: -derivedDataPath must be under build/: $v" ;;
       -resultBundlePath)

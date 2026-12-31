@@ -284,9 +284,9 @@ done
 # a run's output outside the project: grep may read it, and only the quotes were wrong. The refusal gives the call to run
 printf 'Suite "Spec" passed\n' >"$tmp/out"; saved="$HOME/.claude/projects/p"
 fresh; mkdir -p "$saved/$SID/tool-results"; cp "$tmp/out" "$saved/$SID/tool-results/b1.txt"; o="$saved/$SID/tool-results/b1.txt"
-for i in 1 2 3; do out=$(hook verifier Bash "grep -n -E \"Suite \\\"Spec|a\" \"$o\""); is 2 $? "an escaped quote, time $i"; later; done
+for i in 1 2 3; do out=$(hook verifier Bash "grep -n -E \"Suite .Spec. passed$\" \"$o\""); is 2 $? "a \$ inside double quotes, time $i"; later; done
 fixed=${out#*Run instead: }; fixed=${fixed%. This is not a blocker*}
-is "'grep' '-n' '-E' 'Suite \"Spec|a' '$o'" "$fixed" 'the corrected call'
+is "'grep' '-n' '-E' 'Suite .Spec. passed\$' '$o'" "$fixed" 'the corrected call'
 hook verifier Bash "$fixed" >/dev/null; is 0 $? 'which runs'; is '1:Suite "Spec" passed' "$(eval "$fixed")" 'and finds the line'
 is '' "$(state)" 'a quoting slip leaves the unit running'
 fresh; hook simulator-runner Bash 'cat src/a.swift' >/dev/null; later; out=$(hook simulator-runner Bash 'cat src/a.swift'); is 2 $? 'simulator-runner too'

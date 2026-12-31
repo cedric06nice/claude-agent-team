@@ -89,6 +89,9 @@ new architect; out=$(delivers "$(plan '[src/core/Money.swift:1 Money, NEW src/a.
 bad() { new architect; out=$(ask "$(delivers "$(plan "$1" "${3:-x}")")"); has "$2" "$out" "a plan with: $1"; }
 bad '- src/core/Money.swift:2 Money.convert(to:)' "'convert' is nowhere in that file"
 bad '- src/core/Monei.swift:2 Money' 'no such file'
+echo 'extension Money {}' >"$proj/src/core/Money+Tax.swift"
+new architect; out=$(delivers "$(plan "$good" 'T is src/core. Money+Tax.swift:1, src/core/Money+Tax.swift:1, +Tax.swift:1 and T/Money.swift:2')"); is '' "$out" "an extension's file, and a folder the report has a letter for"
+bad '- src/core/Money.swift:1 Money' '+Cost.swift:1: no such file' 'Money+Cost.swift:1'; bad '- src/core/Money.swift:1 Money' 'T/Tax.swift:3: no such file' 'T/Tax.swift:3'; rm "$proj/src/core/Money+Tax.swift"
 bad '- src/core/Money.swift:40 Money' 'has no line 40'
 bad '- NEW src/core/Money.swift' 'is there already'
 bad '- src/core/Money.swift:1 Money' 'src/core/Tax.swift:3: no such file' 'as src/core/Tax.swift:3 does'

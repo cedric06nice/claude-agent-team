@@ -122,6 +122,36 @@ is 'passed passed passed' "$(ev '.checks | [.coverage, .lint, ."test_suites:e2e"
 echo x >src/help.md; : >"$LOG"; gate full >/dev/null; has unit-tests "$(cat "$LOG")" 'a document that is source too counts'; rm src/help.md
 echo x >other.txt; : >"$LOG"; gate full >/dev/null; has unit-tests "$(cat "$LOG")" 'so does a file no setting names'; rm other.txt
 git rm -q README.md CHANGES.md; printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; git add -A; git commit -qm back
+# files that only some checks read: the others keep their proof when those change, and are not needed on a branch of them alone
+mkdir -p tools; echo t >tools/lint.py; git add -A; git commit -qm tools
+settings '.affects = {"tools/*": ["tool"], "src/a*": ["test", "e2e"]} | .commands.test_suites.tool = "one tool"'
+echo '// h' >>src/a.ts; out=$(gate full); is 0 $? "all of it first: $out"
+echo u >>tools/lint.py; : >"$LOG"; out=$(gate full); is 'linter --strict|formatter --check|one tool' "$(paste -sd '|' - <"$LOG")" 'a tool: its own suite, and what reads every file'
+has 'COVERAGE: 100.00%' "$out" 'the figure of the same code'; has 'SUITE e2e: passed on these files already' "$out" 'and it says why'
+git add -A; git commit -qm h; is passed "$(gate full >/dev/null; ev .checks.coverage.result)" 'proof for the commit'
+echo '// i' >>src/a.ts; : >"$LOG"; gate full >/dev/null; is 'linter --strict|formatter --check|unit-tests --coverage|e2e run' "$(paste -sd '|' - <"$LOG")" 'code: everything but the suite that does not read it'
+echo '// j' >src/z.ts; : >"$LOG"; gate full >/dev/null; is 'linter --strict|formatter --check|unit-tests --coverage|e2e run|one tool' "$(paste -sd '|' - <"$LOG")" 'a file not listed is read by all'; rm src/z.ts; git checkout -q src/a.ts
+echo lock >tools/a.lock; settings '.affects = {"tools/*": ["tool"]} | .deps = ["tools/*.lock"] | .commands.test_suites.tool = {"command": "one tool", "paths": ["tools/*"]} | .commands.test_suites.e2e.paths = ["tools/lint*"]'; gate full >/dev/null
+echo v >>tools/lint.py; : >"$LOG"; gate full >/dev/null; is 'linter --strict|formatter --check|e2e run|one tool' "$(paste -sd '|' - <"$LOG")" 'a suite reads what it names in its paths'; git checkout -q tools
+# a branch of such files alone
+settings '.affects = {"tools/*": ["tool"]} | .docs = ["*.md"] | .commands.mutation = "mutate" | .commands.test_suites.tool = "one tool"'
+kept=$(git rev-parse origin/main) work=$(git branch --show-current)
+git commit -q --allow-empty -m '✨ feat: x (coverage: 91.50%)'; git update-ref refs/remotes/origin/main HEAD
+echo '// main' >>src/a.ts; git commit -qam 'unproven on the default branch'; git update-ref refs/remotes/origin/main HEAD
+git switch -qc feat/2-tool; echo w >>tools/lint.py; git commit -qam tool; : >"$LOG"; out=$(gate full --final); is 0 $? "tools alone: $out"
+is 'linter --strict|formatter --check|one tool' "$(paste -sd '|' - <"$LOG")" 'neither the app tests nor the final suite'
+has 'TESTS: not needed' "$out" 'said'; has 'COVERAGE: 91.50%, unchanged' "$out" 'with the last figure'; has 'SUITE ui: not needed' "$out" 'the final one too'; hasnt 'DIFF_COVERAGE: not run' "$out" 'nothing blocked'
+is 'unaffected unaffected unaffected passed' "$(ev '.checks | [.coverage, ."test_suites:e2e", ."test_suites:ui", ."test_suites:tool"] | map(.result) | join(" ")')" 'recorded as what it is'
+hasnt unaffected "$(cat "$D"/evidence/trees/*.json)" 'never as proof for the files'
+echo '// k' >>src/a.ts; : >"$LOG"; gate full >/dev/null; has 'unit-tests --coverage' "$(cat "$LOG")" 'one line of code: the full check'; git checkout -q src/a.ts
+echo x >odd.txt; : >"$LOG"; gate full >/dev/null; has 'unit-tests --coverage' "$(cat "$LOG")" 'a new file nobody listed: the full check'; rm odd.txt
+jq '.coverage_min = 95' .claude/paths.json >"$tmp/pj"; git switch -q "$work"; cp "$tmp/pj" .claude/paths.json; git commit -qam 'min'; git update-ref refs/remotes/origin/main HEAD
+git switch -qc feat/3-tool; echo y >>tools/lint.py; git commit -qam tool; : >"$LOG"; gate full >/dev/null; has 'unit-tests --coverage' "$(cat "$LOG")" 'a last figure under the limit: measured'
+git update-ref refs/remotes/origin/main "$kept"; git switch -q "$work"; git branch -q -D feat/2-tool feat/3-tool
+settings '.affects = {"tools/*": ["tool"]} | .commands.test_suites.tool = "one tool"'; gate full >/dev/null; : >"$LOG"; echo z >>tools/lint.py; gate targeted >/dev/null; hasnt 'not needed' "$(gate targeted)" 'the inner loop runs what the change selects'
+git rm -rqf tools; printf 'export const a = 1\nexport const b = 2\n' >src/a.ts; git add -A; git commit -qm back
+# a computer that slept
+fresh; echo 'sleep 7' >"$OUT/linter.do"; out=$(TDD_SLEPT=5 gate full); has 'NOTE: the computer slept for' "$out" 'a pause is named'; rm "$OUT/linter.do"; hasnt 'slept' "$(gate full)" 'the next run has its own'
 # reference images that a suite does not compare
 settings '.commands.test_suites.mac = "ui mac -skip-testing:MacTests/CardSnapshotTests"'
 hasnt 'IMAGES:' "$(gate full)" 'no image changed'

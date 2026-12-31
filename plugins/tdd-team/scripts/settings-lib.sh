@@ -84,6 +84,11 @@ SETTINGS_CHECK='
     (if has("snapshot_output") and ((.snapshot_output | type) != "array" or ([.snapshot_output[]
         | select(type != "string" or (test("^(~/|/)[^\u0027\n]+$") | not) or test("(^|/)[.]{1,2}(/|$)"))] != []))
       then "snapshot_output must be a list of folders, full or from ~/ (\"~/Library/Containers/com.example.App/Data/tmp/Snapshots\")" else empty end),
+    (if has("affects") then ((["test", "mutation"] + (((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects) | keys)) as $known
+      | if (.affects | type) != "object" or ([.affects | objects | to_entries[]
+          | select((.key | test("^[A-Za-z0-9_.][^\u0027\n\t\\\\]*$") | not) or (.key | test("(^|/)[.]{1,2}(/|$)|^[.]claude(/|$|[*?\\[])|^[.][*?\\[]")) or (.value | type) != "array")] != [])
+        then "affects must map files inside the project, never .claude, to the only tests that read them ({\"tools/validator/*\": [\"validator\"]})"
+        elif ([.affects[][]] - $known) != [] then "affects names \(([.affects[][]] - $known)[0] | tojson), which is no suite: use \"test\", \"mutation\" or a name in test_suites" else empty end) else empty end),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
     ((.values | objects) // {} | to_entries[]
       | (select(.key | test("^[a-z][a-z0-9_]*$") | not) | "values.\(.key): names are lower case letters, digits and _"),

@@ -100,6 +100,16 @@ Inner loops (RED, GREEN, fixes, refactoring) run only the tests the change touch
 The verifier starts one command, `scripts/gate`, and the script does the rest: the quick checks first, every check even when an earlier one failed, mutation testing and the final suites only when everything before them passed. It reads the counts, coverage and mutation score itself and prints a summary of a few lines, with the shortest useful part of a failure below it.
 
 - **On the same files a check that passed is not run again**, committed or not: a second verify after a stopped or blocked run costs only what is missing, and the full run after a commit only does what is left. Tests, suites and mutation testing are not repeated when only `docs` or `notes` files changed, unless a file is also in `src`, `test`, `deps`, `version` or a suite's `paths`; lint and format are.
+- **A check runs only when it can say something new.** Unless you say otherwise, every check reads every file. `"affects"` in `.claude/paths.json` names files that only some tests read:
+
+  ```json
+  "affects": {
+    "tools/validator/*": ["validator"],
+    "MyApp/*": ["test", "mac", "ui"]
+  }
+  ```
+
+  The names are `test` (coverage and diff coverage with it), `mutation` (a Swift, Dart or TypeScript file always counts for it) and those in `test_suites`; a suite's own `paths` count as well. Two things follow. When the default branch moved, a check runs again only if a file it reads changed, by you or by somebody else, whether or not the branch touches the same files. And a check none of the branch's files can affect is `not needed`: the summary says so, and the coverage is the last figure in the default branch's commits. A file that no entry names, a new one too, brings back the full check, and so does a last figure that is missing or under `coverage_min`. Lint and format always run on everything. List a folder only when you know that no other test reads it: a test that loads a file from there makes the entry wrong.
 - **It keeps the proof.** `<git common dir>/tdd-team/evidence/<commit>.json` says which checks passed on which commit, and `evidence/trees/<tree>.json` the same for the files as they are, committed or not. `gates/<branch>/` holds the summaries and one log per check; the run report shows the time each check took.
 - **Coverage** comes from `coverage_file` (lcov), from the Xcode result bundle of that very run (the files under `src` that are not under `test`, each counted once), or from the table the test runner prints. A figure it cannot read is `unknown`, never a guess.
 - **Sandbox.** On a Mac the simulator runs leave the sandbox as they did before. Another command does only when your own `sandbox.excludedCommands` names it, for exactly that command.

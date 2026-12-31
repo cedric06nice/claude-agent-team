@@ -691,7 +691,7 @@ allow test-writer "$xr tests --compact --path build/DerivedData/Logs/Test/Test-S
 for a in committer version-manager doc-writer; do deny $a "$xr summary --path build/Test.xcresult"; done
 # in double quotes a backslash is itself, unless $ ` " \\ follows: grep patterns need it
 allow verifier 'grep -nE "\*\* TEST|error:" package.json'; allow test-writer 'grep -n "enum Goal\|struct Goal" package.json'
-deny verifier 'grep -n "\$HOME" package.json'; deny verifier 'grep -n "a\\\\b" package.json'; deny verifier 'grep -n "a\"b" package.json'; deny verifier 'grep -n "\`id\`" package.json'
+deny verifier 'grep -n "\$HOME" package.json'; deny verifier 'grep -n "a\\\\b" package.json'; allow verifier 'grep -n "a\"b" package.json'; allow verifier "grep -n 'a'\\''b' package.json"; deny verifier "grep -n a\\ b package.json"; deny verifier "grep -n a\\'b package.json; ls"; deny verifier 'grep -n "\`id\`" package.json'
 # outside build/, outside the project, or through a symlink out
 deny  verifier "$xr summary --path Test.xcresult"
 deny  verifier "$xr summary --path DerivedData/Test.xcresult"
@@ -774,6 +774,8 @@ deny  $sr "xcodebuild test -scheme SwiftQuest -destination 'platform=iOS,name=Ph
 deny  $sr "xcodebuild test -scheme SwiftQuest -destination 'platform=macOS'"
 deny  $sr "xcodebuild test -scheme SwiftQuest -destination"
 deny  $sr "xcodebuild test -scheme SwiftQuest $dest -only-testing:'A B'"
+allow $sr "xcodebuild test -scheme SwiftQuest $dest '-only-testing:UITests/Serial/QuizTests/wrongAnswer()' -skip-testing 'UITests/Serial/QuizTests/adds(count:to:)'"
+deny  $sr "xcodebuild test -scheme SwiftQuest $dest '-only-testing:UITests/a(b c)'"
 deny  $sr "xcodebuild test -scheme SwiftQuest $dest -enableCodeCoverage maybe"
 deny  $sr "xcodebuild test -scheme SwiftQuest $dest -test-iterations 0"
 # output only under build/, new bundles, inside the project

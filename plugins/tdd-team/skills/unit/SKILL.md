@@ -34,7 +34,7 @@ Only when the person says yes here, in this session, do it yourself. Record it f
 A review on the PR later: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set` cannot reopen it from here. Tell the conductor, who puts the unit back to `running`; then **Address review** up to its approval, and finish again as above. The same when the conductor says the default branch moved: step 10 again, then finish again, since the commit changed.
 
 ## Clean up
-Told to clean up after the merge: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" clean C U`, report its line, and end the turn. It removes only the files this unit recorded, and leaves the branch for the conductor to delete.
+Told to clean up after the merge: `"${CLAUDE_PLUGIN_ROOT}/scripts/unit" clean C U`, report its line, and end the turn. It removes only the files this unit recorded, and leaves the branch for the conductor to delete. When it says the merge is not recorded yet, give the person its line: the campaign's session does the rest.
 
 ## A security unit (`"security": true`)
 Branch, commits, test names and every message stay neutral: never the weakness, the advisory or the attack. One that has an advisory is never pushed: after `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" ready`, stop.

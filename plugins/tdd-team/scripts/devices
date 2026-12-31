@@ -229,8 +229,11 @@ case "$cmd" in
       [ -n "$s" ] || continue
       if [ -n "$(find_base "$s")" ]; then echo "devices: $s ok"; else echo "devices: $s missing"; bad=1; fi
     done <<<"$specs"
+    over=$(done_with)
     while IFS=$'\t' read -r un u n; do
       [ -n "$u" ] || continue
+      # nobody misses the simulator of a finished branch: an old record, counted below
+      [ $fix = 1 ] || ! cut -f 1 <<<"$over" | grep -qxF -- "$un" || continue
       if ! jq -e --arg u "$u" 'any(.devices[][]; .udid == $u)' <<<"$all" >/dev/null; then
         echo "missing: $un ($n, $u)"; bad=1
         [ $fix = 1 ] && save 'map(select(.udid != $id))' --arg id "$u" && echo "dropped the record of $n"
@@ -240,15 +243,19 @@ case "$cmd" in
       [ -n "$u" ] || continue
       jq -e --arg u "$u" 'any(.[]; .udid == $u)' "$manifest" >/dev/null || { echo "unrecorded: $n ($u); delete it with xcrun simctl delete $u if no run uses it"; bad=1; }
     done < <(jq -r '.devices[][] | select(.name | startswith("tdd-team ")) | "\(.udid)\t\(.name)"' <<<"$all")
-    old=0
+    old=0 records=0
     while IFS=$'\t' read -r u why; do   # untidy, not a problem: the next clone cleans it up
-      [ -z "$u" ] || { old=1; echo "left over: $(jq -r --arg u "$u" '[.[] | select(.unit == $u)] | length' "$manifest") of $u, $why"; }
-    done < <(done_with)
+      [ -n "$u" ] || continue
+      n=0
+      while IFS= read -r id; do if exists "$id"; then n=$((n + 1)); else records=$((records + 1)); fi; done < <(jq -r --arg u "$u" '.[] | select(.unit == $u) | .udid' "$manifest")
+      [ $n = 0 ] || { old=1; echo "left over: $n of $u, $why"; }
+    done <<<"$over"
     # Xcode's own copies for a run on one simulator, which it leaves when that run is cut off
     left=$(find "${HOME:-/nonexistent}/Library/Developer/XCTestDevices" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
     if [ "$left" != 0 ] && ! pgrep -x xcodebuild >/dev/null 2>&1; then
       echo "left over: $left simulators Xcode made for test runs. While no test runs: xcrun simctl --set ~/Library/Developer/XCTestDevices delete all"
     fi
+    [ $records = 0 ] || echo "old records: $records simulators that are gone already, of branches that are merged or gone. They take no room; \"$here/devices\" clean drops them"
     [ $old = 0 ] || echo "delete them now: \"$here/devices\" clean"
     [ $bad = 0 ] && echo "doctor: no problems"
     exit $bad ;;
