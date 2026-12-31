@@ -32,6 +32,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$dd" ] || { dd="$PWD/DerivedData"; args=(${args[@]+"${args[@]}"} -derivedDataPath "$dd"); }
 case "$dd" in /*) ;; *) dd="$PWD/$dd" ;; esac
+# one simulator: Xcode would copy it for tests in parallel, which slows every mutant down and leaves copies behind
+one_sim=0 named=0
+for a in ${args[@]+"${args[@]}"}; do case "$a" in *Simulator*) one_sim=1 ;; -parallel-testing-enabled) named=1 ;; esac; done
+[ $one_sim = 0 ] || [ $named = 1 ] || case "$action" in test|test-without-building) args=("${args[@]}" -parallel-testing-enabled NO) ;; esac
 all_tests() { exec "$real" "${args[@]}"; }
 
 [ -n "${TDD_MUTATION_TESTS:-}" ] && [ -d "$state" ] && [ -n "$action" ] && [ $settings = 0 ] || all_tests

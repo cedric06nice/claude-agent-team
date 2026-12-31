@@ -93,6 +93,9 @@ has '<test><-scheme><Mac><-quiet><-only-testing:MacTests/CardSnapshotTests>' "$o
 out=$(XC_SAY='Executed 0 tests, with 0 failures' run suite:mac MacTests/Nope); [ $? -eq 1 ] && ok || ko "none of them ran: $out"
 out=$(run suite:mac -x); [ $? -eq 2 ] && ok || ko "no options: $out"
 out=$(run suite:script A/B); [ $? -ne 0 ] && ok || ko "only for xcodebuild test: $out"
+# neither a build for any device nor a run on the Mac takes a simulator
+jq '.commands.test_suites += {"vision": "xcodebuild build -scheme A -destination \u0027generic/platform=visionOS Simulator\u0027", "mac": "xcodebuild test -scheme A -destination platform=macOS", "both": "xcodebuild test -destination platform=macOS -destination \u0027platform=iOS Simulator,name=iPhone 16\u0027"}' "$tmp/pj.kept" >"$proj/.claude/paths.json"
+hasnt 'slot 1 of' "$(run suite:vision)" 'a build for any device'; hasnt 'slot 1 of' "$(run suite:mac)" 'a run on the Mac'; has 'slot 1 of' "$(run suite:both)" 'a simulator beside it counts'
 cp "$tmp/pj.kept" "$proj/.claude/paths.json"
 [ -z "$(ls -A "$TDD_DEVICE_SLOTS" 2>/dev/null)" ] && ok || ko "slot left behind: $(ls "$TDD_DEVICE_SLOTS")"
 
@@ -208,6 +211,9 @@ hasnt 'iPhone Duo' "$out" 'not on the one written in its file'
 has "executable: \"$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild\"" "$out" 'xcodebuild builds in the copy'
 x=$(cd "$tmp" && TDD_XCODEBUILD="$tmp/bin/xcodebuild" "$shell" "$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild" test-without-building -xctestrun 'a b'); [ "$x" = "<test-without-building><-xctestrun><a b><-derivedDataPath><$tmp/DerivedData>" ] && ok || ko "each mutant's build folder: $x"
 x=$(TDD_XCODEBUILD="$tmp/bin/xcodebuild" "$shell" "$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild" test -derivedDataPath d); [ "$x" = '<test><-derivedDataPath><d>' ] && ok || ko "one named already: $x"
+xt() { TDD_XCODEBUILD="$tmp/bin/xcodebuild" "$shell" "$repo/plugins/tdd-team/scripts/mutation-tools/xcodebuild" "$@" -derivedDataPath d; }
+has '<-parallel-testing-enabled><NO>' "$(xt test -destination 'platform=iOS Simulator,id=A')" 'no copies of the one simulator'
+hasnt '<NO>' "$(xt test -destination 'platform=iOS Simulator,id=A' -parallel-testing-enabled YES)" 'unless the project says so'; hasnt parallel "$(xt test -destination platform=macOS)" 'not on the Mac'; hasnt parallel "$(xt build -destination 'platform=iOS Simulator,id=A')" 'nor for a build'
 [ "$(cat "$w/muter.conf.yml")" = "$keep" ] && ok || ko 'the project file is not changed'
 hasnt 'IN-A-LINKED-WORKTREE' "$out" 'muter copies a linked worktree incompletely: it runs in a plain copy'
 has 'HAS-SOURCE' "$out" 'with the sources, uncommitted ones too'; hasnt 'HAS-BUILD' "$out" 'without build output'

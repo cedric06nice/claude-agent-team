@@ -188,6 +188,11 @@ case "$tpl" in
   *'{destination}'*|*'{device:'*|xcodebuild*) need=1 ;;
   *) need=$muter ;;
 esac
+# a build for any device of a platform, or a run on the Mac itself, starts no simulator
+case "$tpl" in *'{destination'*|*'{device:'*) ;; xcodebuild*)
+  n=$(grep -oE -- '-destination ' <<<"$tpl" | wc -l)
+  [ "$n" -eq 0 ] || [ "$n" -ne "$(grep -oE -- "-destination [\"']?(generic/platform=|platform=macOS)" <<<"$tpl" | wc -l)" ] || need=0 ;;
+esac
 [ -z "$group" ] || need=0
 recorded() { jq -r --arg u "$unit" '.[] | select(.unit == $u and .for == null) | .udid' "$common/tdd-team/devices.json" 2>/dev/null; }
 if [ "$need" -gt 0 ] && [ "$specs" -gt 0 ] && [ -n "$unit" ] && [ "$gitdir" != "$common" ]; then
@@ -581,7 +586,9 @@ fi
 if [ -n "$mutstate" ]; then
   if [ -s "$mutstate/broken" ]; then
     echo "device-run: no score: tests that do not belong to these files fail without any mutant:"
-    grep -E 'error:|failed|✘' "$mutstate/broken" | head -20
+    # a test that passed may have "failed" in its name
+    grep -vE "^Test [Cc]ase '.*' passed|✔" "$mutstate/broken" | grep -E 'error:|failed|✘' | head -20
+    [ ! -s "$mutstate/caught" ] || echo "device-run: before that, $(grep -c related "$mutstate/caught") mutants were caught by the test classes for these files: that holds. Those they missed cannot be judged until the tests above pass"
     exit 1
   fi
   if [ -s "$mutstate/all" ]; then echo "device-run: all tests ran for every mutant: the test classes for these files were not usable, $(cat "$mutstate/all")"
