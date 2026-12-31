@@ -3,6 +3,22 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.20.0] - 2026-12-31
+
+### Added
+
+- **agents:** Ask open questions before approval
+- **guard:** Refuse hidden comments in PR texts
+- **guard:** Take reference images of Mac tests
+- **device-run:** Run named tests of a suite
+- **gate:** Keep test proof when only docs change
+- **unit:** Keep working while a question is open
+- **devices:** Clean up after merged branches
+
+### Fixed
+
+- **audit:** Tell a property from its namesake
+
 ## [3.19.0] - 2026-12-29
 
 ### Added
