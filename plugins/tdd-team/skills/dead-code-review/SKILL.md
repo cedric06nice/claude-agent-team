@@ -19,7 +19,7 @@ It goes by name, so a name used anywhere in code counts as used: it misses some 
 - `SETONLY`: a stored property that gets a value nothing reads. It goes together with every place that sets it, and with what only served to work the value out. Two kinds stay: one that keeps something alive (an observer's token, a cancellable, a task, a delegate), and one that many places fill in with care, which is more likely a feature nobody finished: ask me which it is.
 - `NAMED`: no code refers to it, but the text at the place it gives holds the word. Read that line: a setting, a selector or a script that calls it by name keeps it; a sentence that happens to use the word does not, and then it is dead.
 - `MAYBE`: a protocol, a framework or a macro may use it (`makeUIView`, `placeSubviews`; a property of a type that is `Codable` or a stored model is saved by generated code). Drop it from the list unless you can name the protocol and it does not ask for it. One kind stays on the list: `set but never read` on a type that is only `Equatable` or `Hashable`. Comparing is then all that reads it, which is no use of its own: say so, and that two values which differ only there become equal once it is gone.
-- Written lately (`git log -1 --format=%ar -- <file>`) and not used yet: it may belong to work under way. Ask me.
+- Written lately (`git log -S'<name>' --reverse --format=%ar -- <file>`, its first line: when the name came into the file, not when the file last changed) and not used yet: it may belong to work under way. Ask me.
 
 Show me one table: name, place, why it is dead, what goes with it. Propose one batch of **at most 10 files**, one pull request. Wait for my yes. The tree must be clean first.
 

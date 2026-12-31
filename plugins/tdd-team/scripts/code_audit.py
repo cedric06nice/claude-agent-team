@@ -327,11 +327,16 @@ class Audit:
         wanted = {p.name for _, p in props}
         mine = {(f, p.at) for f, p in props}
         does = {}   # (name, in a test, read or set): how often
+        called = {fn.name for f, sc in self.files.items() if (f not in self.test_files) for fn in sc.fns}
+        holds = {p.name for f, p in props if {"->", "=>", "Function"} & {t.text for t in self.files[f].toks[p.at:p.at + 16]}}   # a closure is called too
+        called -= holds
         for f, sc in self.files.items():
             for i, t in enumerate(sc.toks):
                 if t.kind not in ("id", "name") or (f, i) in mine:
                     continue
                 name = t.text if t.text in wanted else t.text[1:] if sc.lang == "swift" and t.text[0] in "$_" and t.text[1:] in wanted else None
+                if name in called and names[f].text(i + 1) == "(":
+                    continue   # the function of that name
                 how = name and names[f].mention(i, name)
                 if how:
                     does[name, f in self.test_files, how] = True
