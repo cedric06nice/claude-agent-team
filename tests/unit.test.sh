@@ -237,6 +237,14 @@ person '<wake><message from="human" trust="peer">no, zero is the floor</message>
 plain Bash command "$U $A" me >/dev/null; is 2 $? 'only the message that arrived counts, not the thread around it'
 person '<wake><message trigger="true" from="human" trust="principal" id="m">no, zero is the floor</message></wake>'
 plain Bash command "$U $A" me >/dev/null; is 0 $? 'and it does'
+# both kinds of quotes in one answer, as the shell takes them; curly ones are the same words
+# shellcheck disable=SC1111,SC1112  # on purpose
+{
+B="answer c1 u1 q1 --source \"$L\" --words"
+person 'use "zero", don’t round'
+for x in "'use \"zero\", don'\\''t round'" "\"use \\\"zero\\\", don't round\"" "'use “zero”, don’t round'"; do out=$(plain Bash command "$U $B $x" me); is 0 $? "quotes: $x ($out)"; done
+plain Bash command "$U $B 'use zero, don'\\''t round'" me >/dev/null; is 2 $? 'without them they are other words'
+}
 jq -cn '{type: "user", timestamp: "2999-01-01T00:00:00Z", message: {content: "Summary: no, zero is the floor"}}' >"$tmp/transcript.jsonl"
 plain Bash command "$U $A" me >/dev/null; is 2 $? 'a summary of the conversation is not the person'
 rm "$tmp/transcript.jsonl"; plain Bash command "$U $A" me >/dev/null; is 2 $? 'no transcript, no answer'
@@ -348,6 +356,11 @@ lead Bash command "$C close c1" >/dev/null; mv "$rec" "$rec.off"; lead Write fil
 
 # --- a session that stops while its unit is still running ----------------------------------------------------------------
 stop_() { jq -cn --arg d "$wt" --arg s "${2:-me}" --argjson x "$1" '{session_id: $s, cwd: $d, hook_event_name: "Stop"} + $x' | (cd "$wt" && CLAUDE_PROJECT_DIR="$main" "$shell" "$T/unit-stop.sh" 2>&1); }
+# the pull request's text is shown for the yes, so what publishing refuses is said before it
+sum() { jq -cn --arg m "$1" '{last_assistant_message: $m}'; }
+out=$(stop_ "$(sum $'Ready.\nPR title: x\nBody: uses .claude/paths.json')"); is block "$(jq -r .decision <<<"$out")" "a path that names one: $out"; has 'the settings file' "$out" 'and what to write'
+hasnt 'the settings file' "$(stop_ "$(sum $'read .claude/paths.json\nPR title: x\nBody: the settings file')")" 'before that text it does not matter'
+is '' "$(stop_ "$(sum $'PR title: .claude' | jq -c '. + {stop_hook_active: true}')")" 'said once'
 record '.state = "running"'; u set c1 u1 running --step GREEN >/dev/null
 out=$(stop_ '{"background_tasks": [{"id": "x"}]}'); is '' "$out" 'its agents are still at work'
 out=$(stop_ '{}' someone); is '' "$out" "another session's stop says nothing about the unit"

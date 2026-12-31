@@ -13,6 +13,16 @@ cwd=$(jq -r '.cwd // empty' <<<"$input"); cd "${cwd:-.}" 2>/dev/null || exit 0
 gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 [ -f "$gd/tdd-team/unit-session" ] && [ "$(cat "$gd/tdd-team/unit-session")" = "$(jq -r '.session_id // empty' <<<"$input")" ] || exit 0
 [ "$(jq -r '.background_tasks // [] | length' <<<"$input")" = 0 ] || [ "$(jq -r .hook_event_name <<<"$input")" = SessionEnd ] || exit 0
+# The approval summary holds the pull request's text, which the person says yes to: what publishing would refuse is said now.
+if [ "$(jq -r '.hook_event_name == "Stop" and .stop_hook_active != true' <<<"$input")" = true ]; then
+  # shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+  . "$here/words-lib.sh"
+  text=$(jq -r '.last_assistant_message // empty | strings' <<<"$input" | awk 'tolower($0) ~ /(pr|pull request) title/ { on = 1 } on')
+  if [ -n "$text" ] && found=$(ai_ref "$text") && [ -n "$found" ]; then
+    jq -nc --arg f "$found" '{decision: "block", reason: "The text for the pull request or a found item names an assistant (\($f)); publishing refuses that, a path such as .claude/ too (write \"the settings file\"). Give the whole approval summary again without it."}'
+    exit 0
+  fi
+fi
 unit=$("$BASH" "$here/unit" running-here 2>/dev/null); [ -n "$unit" ] || exit 0
 if [ "$(jq -r '.hook_event_name == "SessionEnd" or .stop_hook_active == true' <<<"$input")" = true ]; then
   "$BASH" "$here/unit" ended-here >/dev/null 2>&1

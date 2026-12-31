@@ -278,7 +278,8 @@ case "$cmd" in
 
   clean)   # in its own worktree and by its own session, whose sandbox may delete here
     [ "$here_branch" = "$branch" ] && [ "$gitdir" != "$common" ] || die "$unit is cleaned by its own session, in the worktree on $branch"
-    [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")" = merged ] || die "$unit is not merged: nothing removed"
+    [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")" = merged ] \
+      || die "$unit is not recorded as merged yet, so nothing is removed. The session that leads campaign $id records the merge and cleans up here too: tell it that $unit is merged. This session has nothing to do"
     [ -z "$(git status --porcelain)" ] || die "this worktree has uncommitted work: nothing removed"
     # what is deleted here may be deleted outside the sandbox (campaign clean): only what was recorded in this very worktree
     tree=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
@@ -305,7 +306,7 @@ case "$cmd" in
     while IFS= read -r k; do
       r=$(jq -r --arg k "$k" '.checks[$k].result // empty' "$ev")
       name=$k; case "$k" in test_suites:*) name="suite ${k#test_suites:}" ;; diff_coverage) name="diff coverage" ;; esac
-      case "$r" in passed) ;; failed) no "$name failed on ${head:0:7}" ;; empty) no "$name checked no files on ${head:0:7}: the project's configuration leaves this folder out" ;; *) no "$name was not run on ${head:0:7}" ;; esac
+      case "$r" in passed|unaffected) ;; failed) no "$name failed on ${head:0:7}" ;; empty) no "$name checked no files on ${head:0:7}: the project's configuration leaves this folder out" ;; *) no "$name was not run on ${head:0:7}" ;; esac
     done < <(jq -r '(if .commands.coverage then "coverage" else "test" end),
       (((.commands.test_suites // {}) | objects) + ((.test_suites // {}) | objects) | keys[] | "test_suites:" + .),
       (if .commands.lint then "lint" else empty end), (if .commands.format_check then "format_check" else empty end),
