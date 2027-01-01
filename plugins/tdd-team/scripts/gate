@@ -4,6 +4,8 @@
 #   gate targeted        the tests the change touches (test-select), lint, format check, complexity
 #   gate tests           only the tests the change touches, for the agents that write tests and code while they work: one
 #                        call that waits and says what failed. It proves nothing: its results are in gates/<branch>/tests
+#                        In both, changed tests of a final suite (UI tests) run when their own files changed since the
+#                        last time, or when they failed and nothing else does
 #   gate tests --kept    for the test-reviewer: what the last gate tests said, failures too, when no file changed since;
 #                        else as gate tests
 #   gate full [--final]  lint, format check, complexity, all tests with coverage, the extra suites, diff coverage, then
@@ -470,6 +472,36 @@ not_affected() {   # not_affected GATE : it has nothing to say about this branch
   min=$(cfg '.coverage_min // empty')
   [ -n "$figure" ] && { [ -z "$min" ] || ! below "$figure" "$min"; }   # without a figure to go by, measure
 }
+# The changed tests of a final suite (UI tests) take minutes, and while a unit is still writing code they would run again
+# after every edit. So they run when their own files changed since the last time, which shows a new one failing first.
+# After that: one that passed waits for the final step, which runs the whole suite; one that failed runs again once
+# nothing else fails. What they last said is no proof of a commit, only the reason not to ask again.
+final_files() {   # the tests of the final suites and their helpers, by content
+  local f p globs=""
+  globs=$(cfg "$SUITES | .[] | select(.final == true) | .paths // [] | .[] | strings")
+  [ -n "$globs" ] || return 0
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] && any_of "$f" "$globs" && any_of "$f" "$(cfg '(.test // [])[] | strings')" && printf '%s %s\n' "$(git hash-object -- "$f")" "$f"
+  done < <(git ls-files -z --cached --others --exclude-standard) | git hash-object --stdin
+}
+final_seen="${dir%/tests}/final-seen.json" final_now=""
+final_waits() {   # final_waits KEY COMMAND : 0, and said, when this run does not need them
+  local last
+  [ -n "$final_now" ] || final_now=$(final_files)
+  last=$(jq -r --arg c "$2" --arg f "$final_now" '.[$c] | select(.files == $f) | .result' "$final_seen" 2>/dev/null)
+  case "$last" in
+    passed) say "$(label "$1"): not run again (they passed and their own files are the same; the final step runs them all)" ;;
+    failed) [ -n "$failed$blocked" ] || return 1
+      say "$(label "$1"): not run (they failed last time, and wait for the failures above)" ;;
+    *) return 1 ;;
+  esac
+}
+final_ran() {   # final_ran COMMAND RESULT
+  [ -n "$final_now" ] || return 0
+  { cat "$final_seen" 2>/dev/null || echo '{}'; } | jq --arg c "$1" --arg f "$final_now" --arg r "$2" '.[$c] = {files: $f, result: $r}' >"$final_seen.$$" 2>/dev/null \
+    && mv "$final_seen.$$" "$final_seen" && return
+  rm -f "$final_seen.$$"
+}
 log_name() { printf '%s.log' "$(tr -c 'a-z0-9_-' '-' <<<"$1" | sed 's/-*$//')"; }
 check() {   # check KEY : run one check, say how it went, keep the proof
   local k=$1 gate=$1 cmd log had b="" res=passed what names=""
@@ -492,6 +524,7 @@ check() {   # check KEY : run one check, say how it went, keep the proof
     else say "$what: not needed (this branch changed no file it reads)"; fi
     record "$gate" unaffected "$cmd"; return 0
   fi
+  case "$k" in targeted-final:*) ! final_waits "$k" "$cmd" || return 0 ;; esac
   echo "$k" >"$dir/at"
   if ! words "$k" "$cmd"; then say "$what: not run ($SPLIT_ERR: $cmd)"; block "$k"; return 0; fi
   run "$log" "$gate"
@@ -525,6 +558,8 @@ check() {   # check KEY : run one check, say how it went, keep the proof
   case "$res" in none|part) res=failed ;; esac
   if [ "$k" = "$full_test" ] && [ "$mode" = full ]; then covered; fi
   timed "$gate" $res $took
+  # one that was not even built has not been seen failing yet
+  case "$k" in targeted-final:*) { [ $res != passed ] && unbuilt "$log"; } || final_ran "$cmd" "$([ $res = passed ] && echo passed || echo failed)" ;; esac
   case "$k$res" in targeted*failed) ;; *) record "$gate" $res "$cmd" "$(jq -n --argjson s "$took" --arg n "$note" --arg f "$coverage" --arg t "${targets:-}" --arg r "$report" --arg p "$parts" --arg m "$(sum_of "$report")" --argjson c "$([ "$k" = "$full_test" ] && [ "$mode" = full ] && echo true || echo false)" \
     '{seconds: $s} + (if $n == "" then {} else {note: $n} end) + (if $c then {figure: $f, targets: $t, report: $r, sum: $m, parts: $p} else {} end)')" ;; esac
 }
@@ -648,7 +683,7 @@ else
   [ "$mode" != full ] || diff_coverage
   if [ $mutants = 1 ]; then
     if [ -n "$failed$blocked" ]; then say "MUTATION: not run yet (waits for the failures above)"; else mutation; fi
-  elif [ "$mode" = mutation ]; then say "MUTATION: none (paths.json has no commands.mutation)"; fi
+  elif [ "$mode" = mutation ]; then say "MUTATION: none ($(cfg 'if .mutation == false then "\"mutation\": false in paths.json turns it off" else "paths.json has no commands.mutation" end'))"; fi
   if [ ${#late[@]} -gt 0 ]; then
     for k in "${late[@]}"; do
       if [ -n "$failed$blocked" ]; then say "$(label "$k"): not run (waits for the failures above)"
