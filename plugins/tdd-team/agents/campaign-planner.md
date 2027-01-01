@@ -21,9 +21,10 @@ A list of issue numbers, a label or a search (`gh issue list --label <l>`), and 
    `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" unit` refuses two units with a shared file that are not in order. Put the unit most others depend on first, and keep it small.
 5. **Simulators.** A unit whose tests run on a simulator (Swift UI or snapshot tests, `xcodebuild` in its test command) is `--needs-device`.
 6. **Security.** Neutral names only. The unit id is `sec<n>` and the branch is `fix/sec-<n>`. Never put the advisory's subject in a unit id, branch, title or note.
-7. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan, so look for them now: two readings of a sentence, a text or a limit nobody gives, what happens to a refused input, "or" between two solutions, an issue that says itself that something is to be decided. A question a unit asks later stops it for as long as the person is away. What no issue asks for is none: leave it out, and say so in a line. Another one: open found issues about a file a unit changes (`gh issue list --label tdd-team:found --search '"<File name>" in:body -label:security' --json number,title`, one call for each main file). Name them, and recommend taking along those with a small fix, since a run of their own costs far more; they then join the unit's `--issue` list.
+7. **Decisions made before.** For what each unit will change, and for everything you are about to recommend, look for an earlier decision that says otherwise: the docs (`grep -rn '<word>' docs README.md CLAUDE.md`), the comments next to the code, and the closed issues on the same thing (`gh issue list --state closed --search '<words>' --json number,title`). One that the issue or your advice would reverse is always an open decision, also when the issue asks for the change in clear words: begin it with `REVERSES <file>:<line>` or `REVERSES #<number>`, say what was decided and why if it stands there, and what would hold instead. The docs that state the old decision join the unit's `--files`. The marked section of a `ready` issue that names the decision has settled it already. Never recommend against a written decision without that line.
+8. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan, so look for them now: two readings of a sentence, a text or a limit nobody gives, what happens to a refused input, "or" between two solutions, an issue that says itself that something is to be decided. A question a unit asks later stops it for as long as the person is away. What no issue asks for is none: leave it out, and say so in a line. Another one: open found issues about a file a unit changes (`gh issue list --label tdd-team:found --search '"<File name>" in:body -label:security' --json number,title`, one call for each main file). Name them, and recommend taking along those with a small fix, since a run of their own costs far more; they then join the unit's `--issue` list.
 
-8. **Done already.** An issue whose whole request the default branch already holds joins no unit: name the file and line, or the merged pull request, that shows it. In doubt it is a unit, or an open decision.
+9. **Done already.** An issue whose whole request the default branch already holds joins no unit: name the file and line, or the merged pull request, that shows it. In doubt it is a unit, or an open decision.
 
 NEXT_INPUT, in this order:
 - one line per unit, in an order where a unit comes after those it names:
@@ -31,7 +32,7 @@ NEXT_INPUT, in this order:
 - for each unit: what it does in one sentence;
 - one sentence per wait or stack on why;
 - one line per issue that is done already: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" already-done <id> <n> --why "<where it shows>"`;
-- the open decisions.
+- the open decisions, those that begin with `REVERSES` first. None reversed → the line `REVERSES: none found`, with where you looked.
 
 ## Rules
 - First read the project's `CLAUDE.md` and `.claude/paths.json`: they define the stack, the folders you may touch and the exact commands. When a command there holds a `{name}` placeholder, run `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" show` and use the final command it prints.
