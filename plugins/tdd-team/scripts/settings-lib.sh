@@ -89,6 +89,10 @@ SETTINGS_CHECK='
           | select((.key | test("^[A-Za-z0-9_.][^\u0027\n\t\\\\]*$") | not) or (.key | test("(^|/)[.]{1,2}(/|$)|^[.]claude(/|$|[*?\\[])|^[.][*?\\[]")) or (.value | type) != "array")] != [])
         then "affects must map files inside the project, never .claude, to the only tests that read them ({\"tools/validator/*\": [\"validator\"]})"
         elif ([.affects[][]] - $known) != [] then "affects names \(([.affects[][]] - $known)[0] | tojson), which is no suite: use \"test\", \"mutation\" or a name in test_suites" else empty end) else empty end),
+    (.campaign | objects
+      | (if has("answers") and (.answers | IN("agent", "person") | not) then "campaign.answers must be \"agent\" or \"person\"" else empty end),
+        (if has("rules") and ((.rules | type) != "array" or ([.rules[] | select(type != "string" or (test("[^\\s]") | not) or test("\n") or length > 400)] != []))
+          then "campaign.rules must be a list of sentences, 400 characters each at most (\"Fix small flaws in files the unit changes, do not file them\")" else empty end)),
     (if has("values") and ((.values | type) != "object") then "values must be an object" else empty end),
     ((.values | objects) // {} | to_entries[]
       | (select(.key | test("^[a-z][a-z0-9_]*$") | not) | "values.\(.key): names are lower case letters, digits and _"),

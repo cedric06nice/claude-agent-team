@@ -16,6 +16,9 @@
 #   campaign status|sync|doctor ID
 #   campaign clean ID UNIT                           after its merge: remove what the unit made; exit 3 when only its
 #                                                    own session can (no guard started this outside the sandbox)
+#   campaign already-done ID N --why TEXT            the plan: issue N needs no work, and where that shows
+#   campaign close-issue ID N --words TEXT --source WHERE   close it on GitHub, after the person's yes to that plan
+#   campaign pull                                    bring the main checkout up to date, forward only and only when it is clean
 #   campaign close ID                                forget a campaign whose units are all cleaned
 #   campaign take|restacked …                        for scripts/unit only
 #
@@ -23,7 +26,7 @@
 # needs another's work but not its files may --stack on it: it starts from that unit's finished commit, and is pushed
 # only once that one is merged and its own commits have moved onto the default branch (unit restack).
 # Files: <git common dir>/tdd-team/campaigns/ID/units.json (the record), state.md (rewritten on each change) and
-# UNIT/approval.json. States: planned → running → approval → published → merged → cleaned; approval and published
+# UNIT/approval.json, and done.json for the issues that need no work. An approval needs a check of that commit (unit checked). States: planned → running → approval → published → merged → cleaned; approval and published
 # may go back to running, which voids the approval; any may go to failed or stopped, and those back to running.
 # Security units keep their advisory id in units.json only: state.md shows "security", never the id.
 # Exit 0 done, 1 refused or error, 2 usage, 3 see clean. Written for bash 3.2 (macOS /bin/bash).
@@ -32,10 +35,11 @@ set -u
 export LC_ALL=C
 
 usage() {
-  echo "usage: campaign check | list | may-push [ID UNIT] | new ID [--replaces OLD] | lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
+  echo "usage: campaign check | list | pull | may-push [ID UNIT] | new ID [--replaces OLD] | lead|next|status|sync|doctor|close ID | clean ID UNIT" >&2
   echo "       | unit ID UNIT (--issue N[,N] | --advisory ID) --branch B --files P[,P] [--after U[,U]] [--stack U] [--needs-device] [--security]" >&2
   echo "       | set ID UNIT STATE [--note TEXT] [--pr N] | ready ID UNIT --head SHA --found N" >&2
   echo "       | approve ID UNIT --head SHA --found N --words TEXT --source WHERE" >&2
+  echo "       | already-done ID N --why TEXT | close-issue ID N --words TEXT --source WHERE" >&2
   exit 2
 }
 die() { echo "campaign: $*" >&2; exit 1; }
@@ -47,12 +51,13 @@ STATES="planned running approval published merged cleaned failed stopped"
 
 [ $# -ge 1 ] || usage
 cmd=$1; shift
-id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app="" replaces=""
+id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app="" replaces="" num="" why=""
 case "$cmd" in
-  check|list) [ $# -eq 0 ] || usage ;;
+  check|list|pull) [ $# -eq 0 ] || usage ;;
   may-push) if [ $# -gt 0 ]; then [ $# -eq 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2; fi ;;
   new) [ $# -ge 1 ] && name_ok "$1" || usage; id=$1; shift ;;
   lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
+  already-done|close-issue) [ $# -ge 2 ] && name_ok "$1" && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage; id=$1 num=$2; shift 2 ;;
   unit|set|ready|approve|clean|take|restacked)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2
     if [ "$cmd" = set ]; then
@@ -79,8 +84,9 @@ while [ $# -gt 0 ]; do
     set:--pr) [[ $2 =~ ^[1-9][0-9]*$ ]] || usage; pr=$2 ;;
     ready:--head|approve:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || die "--head takes the whole hash, 40 characters: git rev-parse HEAD"; head=$2 ;;
     ready:--found|approve:--found) [[ $2 =~ ^[0-9]{1,3}$ ]] || usage; found=$2 ;;
-    approve:--words) [ -n "$2" ] && [ ${#2} -le 4000 ] || usage; words=$2 ;;
-    approve:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
+    already-done:--why) [ -n "$2" ] && [ ${#2} -le 1000 ] && [[ $2 != *$'\n'* ]] || usage; why=$2 ;;
+    approve:--words|close-issue:--words) [ -n "$2" ] && [ ${#2} -le 4000 ] || usage; words=$2 ;;
+    approve:--source|close-issue:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
     take:--worktree) tree=$2 ;;
     take:--app-branch) app=$2 ;;
     *) usage ;;
@@ -91,6 +97,8 @@ case "$cmd" in
   unit) [ -n "$branch" ] && [ -n "$files" ] && { [ -n "$issue" ] || [ -n "$adv" ]; } || usage ;;
   ready) [ -n "$head" ] && [ -n "$found" ] || usage ;;
   approve) [ -n "$head" ] && [ -n "$found" ] && [ -n "$words" ] && [ -n "$src" ] || usage ;;
+  already-done) [ -n "$why" ] || usage ;;
+  close-issue) [ -n "$words" ] && [ -n "$src" ] || usage ;;
   take) [ -n "$tree" ] || usage ;;
 esac
 command -v jq >/dev/null 2>&1 || die "needs jq"
@@ -101,6 +109,7 @@ here=$(cd "$(dirname "$self")" && pwd -P)
 # shellcheck source=plugins/tdd-team/scripts/outside.sh
 . "$here/outside.sh"
 [ "$cmd" != clean ] || outside_join campaign clean "$id" "$unit"
+[ "$cmd" != pull ] || outside_join campaign pull
 
 if [ "$cmd" = check ]; then
   bad=0
@@ -136,6 +145,26 @@ if [ "$cmd" = may-push ] && [ -z "$id" ]; then   # which unit is this branch?
   done
   [ -n "$unit" ] || { echo "$branch belongs to no campaign"; exit 0; }
 fi
+default_branch() {
+  local d
+  d=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); d=${d#origin/}
+  [ -n "$d" ] || d=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/{sub("refs/heads/", "", $2); print $2; exit}')
+  echo "${d:-main}"
+}
+if [ "$cmd" = pull ]; then   # a fixed step, not a command somebody passes on: nothing of the person's can be lost
+  case "$common" in */.git) main=${common%/.git} ;; *) die "this repository has no main checkout" ;; esac
+  def=$(default_branch)
+  on=$(git -C "$main" symbolic-ref -q --short HEAD) || on="no branch"
+  [ "$on" = "$def" ] || die "the main checkout is on $on, not on $def: left as it is"
+  left=$(git -C "$main" status --porcelain --untracked-files=no) || die "cannot read $main"
+  [ -z "$left" ] || die "the main checkout has uncommitted work: left as it is"
+  git -C "$main" fetch -q origin "+refs/heads/$def:refs/remotes/origin/$def" 2>/dev/null || die "cannot fetch origin"
+  was=$(git -C "$main" rev-parse HEAD)
+  # no hook of the repository runs here, since this may be outside the sandbox
+  said=$(git -C "$main" -c core.hooksPath=/dev/null merge -q --ff-only "origin/$def" 2>&1) || die "the main checkout cannot move forward to origin/$def: $said"
+  echo "main checkout: $def, $(git -C "$main" rev-list --count "$was..HEAD") new commits"
+  exit 0
+fi
 cdir="$common/tdd-team/campaigns/$id"
 units="$cdir/units.json"
 if [ "$cmd" = new ]; then
@@ -166,6 +195,14 @@ change() { local f=$1; shift; save "map(if .unit == \$u then $f else . end)" --a
 void_approval() { rm -f "${cdir:?}/${unit:?}/approval.json"; }
 field() { jq -r --arg u "$1" --arg k "$2" '.[] | select(.unit == $u) | .[$k] // empty | tostring' "$units"; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+agent_answers() {   # agent_answers UNIT : what the campaign agent answered for it, which the person sees before the push
+  local f a
+  for f in "$cdir/$1"/questions/q*.json; do
+    a="$cdir/$1/answers/${f##*/}"; [ -f "$f" ] && [ -f "$a" ] || continue
+    jq -r --slurpfile a "$a" '$a[0] as $a | select($a.by == "agent" and .kind != "check")
+      | "- \(.id), answered by the campaign agent: \(.question) \(.options[] | select(.key == $a.choice) | .label) (from \($a.source): \($a.words))"' "$f"
+  done
+}
 write_state() {
   {
     echo "# Campaign $id"
@@ -184,14 +221,11 @@ write_state() {
         [ -f "$q" ] && [ ! -f "$d/answers/${q##*/}" ] || continue
         jq -r '"- \(.id): \(.question) (\([.options[] | "\(.key): \(.label)"] | join(", ")))"' "$q"
       done
+      agent_answers "${d##*/}"
+      h=$(field "${d##*/}" head); [ ! -f "$d/checks/$h.json" ] || jq -r '"- check of \(.commit[0:7]): \(.result). \(.words)"' "$d/checks/$h.json"
     done
+    [ ! -f "$cdir/done.json" ] || { echo; jq -r '.[] | "Issue #\(.issue) needs no work: \(.why)\(if .closed then " (closed)" else "" end)"' "$cdir/done.json"; }
   } >"$cdir/state.md"
-}
-default_branch() {
-  local d
-  d=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); d=${d#origin/}
-  [ -n "$d" ] || d=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/{sub("refs/heads/", "", $2); print $2; exit}')
-  echo "${d:-main}"
 }
 # `git branch -D` also rewrites .git/config, which the app's sandbox forbids, so it warns on every branch. A unit's
 # branch has no settings there (it is pushed without -u). Like git, never a branch some worktree has checked out.
@@ -311,12 +345,15 @@ case "$cmd" in
     checked=$("$BASH" "$here/unit" check "$id" "$unit" --head "$head" 2>&1) || { write_state; die "${checked#unit: }"; }
     void_approval
     change '.state = "approval" | .head = $h | .found = ($f | tonumber) | .approved = false | .ready_at = $t' --arg h "$head" --arg f "$found" --arg t "$(now)"
-    write_state; echo "$unit waits for approval at ${head:0:7} with $found found item(s)" ;;
+    write_state; echo "$unit waits for approval at ${head:0:7} with $found found item(s)"
+    [ -f "$cdir/$unit/checks/$head.json" ] || echo "next, in the campaign's session: the tdd-team:unit-checker agent for $id/$unit at $head"
+    agent_answers "$unit" ;;
 
   approve)
     [ "$(field "$unit" state)" = approval ] || die "$unit is not waiting for approval"
     [ "$(field "$unit" head)" = "$head" ] || die "$unit waits for approval of $(field "$unit" head | cut -c1-7), not ${head:0:7}"
     [ "$(field "$unit" found)" = "$found" ] || die "$unit has $(field "$unit" found) found item(s), not $found"
+    [ -f "$cdir/$unit/checks/$head.json" ] || die "nobody has checked $unit at ${head:0:7}: start the tdd-team:unit-checker agent, show the person what it says, then record their yes"
     mkdir -p "$cdir/$unit" && jq -n --arg u "$unit" --arg h "$head" --arg f "$found" --arg w "$words" --arg s "$src" --arg t "$(now)" \
       '{schema: 1, unit: $u, commit: $h, found: ($f | tonumber), words: $w, source: $s, approved_at: $t}' >"$cdir/$unit/approval.json.tmp" \
       && mv "$cdir/$unit/approval.json.tmp" "$cdir/$unit/approval.json" || die "cannot write the approval"
@@ -379,6 +416,22 @@ case "$cmd" in
     for f in "$cdir/$unit"/evidence/*.json; do [ ! -f "$f" ] || rm -f "${common:?}/tdd-team/evidence/${f##*/}"; done
     change '.state = "cleaned"'
     write_state; echo "$unit: cleaned" ;;
+
+  already-done)
+    [ "$(jq '[.[] | select(.state != "planned")] | length' "$units")" = 0 ] || die "$id is under way: issues that need no work belong to the plan the person says yes to"
+    ! jq -e --argjson n "$num" 'any(.[]; .issues | index($n))' "$units" >/dev/null || die "a unit works on #$num"
+    { cat "$cdir/done.json" 2>/dev/null || echo '[]'; } | jq --argjson n "$num" --arg w "$why" --arg t "$(now)" 'map(select(.issue != $n)) + [{issue: $n, why: $w, at: $t}]' >"$cdir/done.json.tmp" \
+      && mv "$cdir/done.json.tmp" "$cdir/done.json" || die "cannot write $cdir/done.json"
+    write_state; echo "#$num needs no work: show it with the plan, and close it after the yes" ;;
+
+  close-issue)
+    jq -e --argjson n "$num" 'any(.[]; .issue == $n)' "$cdir/done.json" >/dev/null 2>&1 || die "#$num is not among the issues the plan calls done: only those are closed here"
+    if [ "$(gh issue view "$num" --json state --jq .state 2>/dev/null)" != CLOSED ]; then
+      gh issue close "$num" --reason completed >/dev/null 2>&1 || die "GitHub did not close #$num"
+    fi
+    jq --argjson n "$num" --arg w "$words" --arg s "$src" 'map(if .issue == $n then . + {closed: true, words: $w, source: $s} else . end)' "$cdir/done.json" >"$cdir/done.json.tmp" \
+      && mv "$cdir/done.json.tmp" "$cdir/done.json" || die "cannot write $cdir/done.json"
+    write_state; echo "#$num closed" ;;
 
   close)
     open=$(jq -r '[.[] | select(.state | IN("cleaned", "planned") | not) | "\(.unit) (\(.state))"] | join(", ")' "$units")

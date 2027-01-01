@@ -14,12 +14,17 @@
 #   unit answer C U QID --words TEXT --source WHERE [--choice KEY]   record the person's answer, once
 #   unit decide C U --question TEXT [--recommended TEXT] --words TEXT --source WHERE   settled with the plan before the unit starts, or a change
 #                                                     asked for instead of a yes, while it waits for approval, or what to do about a unit that is blocked
+#   unit settle C U QID --choice KEY --words WHY --source WHERE [--quote TEXT]   the campaign agent answers an open question, never as
+#                                                     the person: WHERE is <file>:<line> on the default branch or #<issue> of this unit,
+#                                                     with the words that stand there, or rule:<n> of "campaign.rules". unit answer overrules it
+#   unit checked C U --head SHA --result passed|problems --words TEXT   what unit-checker found at a finished commit, once; problems
+#                                                     go to the unit's session as a question of kind check
 #   unit check C U --head SHA                         is that commit finished? sets ready, or blocked with why
 #   unit stopped-here --command X --rule Y --fix Z    for the guard: the unit of this worktree is blocked
 #   unit running-here | ended-here                    for the Stop hook: name the unit still running; it ended without a result
 #
-# Files, in <git common dir>/tdd-team/campaigns/C/U/: status.json, questions/q1.json, answers/q1.json,
-# evidence/<commit>.json. Each is written whole beside its place and moved there, so a reader never sees half of
+# Files, in <git common dir>/tdd-team/campaigns/C/U/: status.json, questions/q1.json, answers/q1.json ("by": "agent" when
+# it is not the person's), overruled/q1.json, checks/<commit>.json, evidence/<commit>.json. Each is written whole beside its place and moved there, so a reader never sees half of
 # one. An answer names its question's checksum: a question edited afterwards has no answer.
 # States: running, waiting (for an answer, or for another unit to merge), blocked (with a reason), ready (checked, never set by hand).
 # Finished means: commits beyond the default branch, nothing uncommitted, no open question, and a pass recorded
@@ -31,7 +36,7 @@
 set -u
 export LC_ALL=C
 
-usage() { echo "usage: unit start|status|catch-up|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | decide C U --question T [--recommended T] --words T --source WHERE | check C U --head SHA" >&2; exit 2; }
+usage() { echo "usage: unit start|status|catch-up|restack|clean C U | set C U running|waiting|blocked [--step T] [--reason T] | ask C U --kind K --question T --why T --option KEY=LABEL... [--recommended KEY] | answered C U QID | answer C U QID --words T --source WHERE [--choice KEY] | decide C U --question T [--recommended T] --words T --source WHERE | settle C U QID --choice KEY --words WHY --source <file>:<line>|#<issue>|rule:<n> [--quote TEXT] | checked C U --head SHA --result passed|problems --words TEXT | check C U --head SHA" >&2; exit 2; }
 die() { echo "unit: $*" >&2; exit 1; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] && [[ $1 != *..* ]]; }
 text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
@@ -40,16 +45,16 @@ text_ok() { [ -n "$1" ] && [ ${#1} -le 4000 ]; }
 cmd=$1; shift
 id="" unit="" qid="" state=""
 case "$cmd" in
-  start|catch-up|restack|clean|status|set|ask|answered|answer|decide|check)
+  start|catch-up|restack|clean|status|set|ask|answered|answer|settle|decide|checked|check)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2 ;;
   stopped-here|running-here|ended-here) ;;
   *) usage ;;
 esac
 case "$cmd" in
-  answered|answer) [ $# -ge 1 ] && [[ $1 =~ ^q[1-9][0-9]*$ ]] || usage; qid=$1; shift ;;
+  answered|answer|settle) [ $# -ge 1 ] && [[ $1 =~ ^q[1-9][0-9]*$ ]] || usage; qid=$1; shift ;;
   set) [ $# -ge 1 ] || usage; state=$1; shift; case "$state" in running|waiting|blocked) ;; *) usage ;; esac ;;
 esac
-step="" reason="" kind="" question="" why="" recommended="" words="" src="" choice="" head="" command="" rule="" fix=""
+step="" reason="" kind="" question="" why="" recommended="" words="" src="" choice="" head="" command="" rule="" fix="" quote="" result=""
 opts=()
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] && text_ok "$2" || usage
@@ -58,10 +63,11 @@ while [ $# -gt 0 ]; do
     ask:--kind) [[ $2 =~ ^[a-z][a-z-]{1,30}$ ]] || usage; kind=$2 ;;
     ask:--question) question=$2 ;; ask:--why) why=$2 ;; ask:--recommended) recommended=$2 ;;
     ask:--option) [[ $2 =~ ^[a-z0-9][a-z0-9-]{0,30}=. ]] || usage; opts[${#opts[@]}]=$2 ;;
-    answer:--words) words=$2 ;; answer:--choice) choice=$2 ;;
+    answer:--words|settle:--words|checked:--words) words=$2 ;; answer:--choice|settle:--choice) choice=$2 ;;
+    settle:--quote) quote=$2 ;; checked:--result) case "$2" in passed|problems) result=$2 ;; *) usage ;; esac ;;
     decide:--question) question=$2 ;; decide:--recommended) recommended=$2 ;; decide:--words) words=$2 ;;
-    answer:--source|decide:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
-    check:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2 ;;
+    answer:--source|decide:--source|settle:--source) [[ -n ${2//[[:space:]]/} && $2 != *$'\n'* ]] || usage; src=$2 ;;
+    check:--head|checked:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || usage; head=$2 ;;
     stopped-here:--command) command=$2 ;; stopped-here:--rule) rule=$2 ;; stopped-here:--fix) fix=$2 ;;
     *) usage ;;
   esac
@@ -76,6 +82,8 @@ case "$cmd" in
     [ -z "$recommended" ] || grep -qxF -- "$recommended" <<<"$keys" || usage ;;
   answer) [ -n "$words" ] && [ -n "$src" ] || usage ;;
   decide) [ -n "$question" ] && [ -n "$words" ] && [ -n "$src" ] || usage ;;
+  settle) [ -n "$words" ] && [ -n "$src" ] && [ -n "$choice" ] || usage ;;
+  checked) [ -n "$head" ] && [ -n "$words" ] && [ -n "$result" ] || usage ;;
   check) [ -n "$head" ] || usage ;;
   stopped-here) [ -n "$command" ] && [ -n "$rule" ] && [ -n "$fix" ] || usage ;;
 esac
@@ -164,7 +172,7 @@ case "$cmd" in
       "files it is planned to change: " + (.files | join(", ")), (if .needs_device then "its tests need simulators" else empty end)' "$units"
     for f in "$dir"/questions/q*.json; do   # settled with the plan: nothing the unit has to ask again
       [ -f "$f" ] && [ -f "$dir/answers/${f##*/}" ] || continue
-      jq -r --slurpfile a "$dir/answers/${f##*/}" '"settled by the person (\(.id)): \(.question)" + (if .kind == "plan" and .recommended then "\n  recommended to them: \(.recommended)" else "" end) + "\n  their words: \($a[0].words)" + (if $a[0].choice then " (\($a[0].choice))" else "" end)' "$f"
+      jq -r --slurpfile a "$dir/answers/${f##*/}" '"settled by the \(if $a[0].by == "agent" then "campaign agent, not the person" else "person" end) (\(.id)): \(.question)" + (if .kind == "plan" and .recommended then "\n  recommended to them: \(.recommended)" else "" end) + "\n  their words: \($a[0].words)" + (if $a[0].choice then " (\($a[0].choice))" else "" end)' "$f"
     done
     # the guard has copied what git ignores and the tests need, outside the sandbox; this names what is still missing
     lacks=$("$BASH" "$here/worktree-copy" 2>&1 >/dev/null </dev/null) || printf 'NOT READY, its tests may lack this (worktree_copy in paths.json):\n%s\n' "$lacks" ;;
@@ -226,7 +234,7 @@ case "$cmd" in
       [ -f "$f" ] || continue
       a="$dir/answers/${f##*/}"
       jq -r '"\(.id): \(.question)\n  why: \(.why)", (.recommended as $r | .options[] | "  \(.key): \(.label)" + (if .key == $r then " (recommended)" else "" end))' "$f"
-      if [ -f "$a" ]; then jq -r '"  answer: \(.words) (\(.source))"' "$a"; else echo "  no answer yet"; fi
+      if [ -f "$a" ]; then jq -r '"  answer\(if .by == "agent" then " of the campaign agent, not the person: \(.choice)," else ":" end) \(.words) (\(.source))"' "$a"; else echo "  no answer yet"; fi
     done ;;
 
   set)
@@ -249,7 +257,9 @@ case "$cmd" in
     [ -f "$q" ] || die "$unit never asked $qid"
     [ -f "$a" ] || { echo "$unit: $qid has no answer yet"; exit 4; }
     [ "$(jq -r .question_sha256 "$a")" = "$(sha "$q")" ] || die "$qid was changed after its answer: ask again"
-    jq -r '"choice: \(.choice // "none of the options")\nwords: \(.words)\nThe words win where the two differ."' "$a" ;;
+    jq -r 'if .question_kind == "check" then "The check before the approval found this. Not the person\u0027s words:\n\(.words)"
+      elif .by == "agent" then "choice: \(.choice)\nwhy: \(.words)\nfrom: \(.source)\(if .quote then ", \(.quote | tojson)" else "" end)\nThe campaign agent chose this, not the person, who may still change it. List it in the approval summary."
+      else "choice: \(.choice // "none of the options")\nwords: \(.words)\nThe words win where the two differ." end' "$a" ;;
 
   decide)
     now=$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")
@@ -272,11 +282,69 @@ case "$cmd" in
     q="$dir/questions/$qid.json"
     [ -f "$q" ] || die "$unit never asked $qid"
     [ -z "$choice" ] || jq -e --arg c "$choice" 'any(.options[]; .key == $c)' "$q" >/dev/null || die "$qid does not offer $choice"
+    if [ "$(jq -r '.by // empty' "$dir/answers/$qid.json" 2>/dev/null)" = agent ]; then   # the person overrules the campaign agent
+      [ "$(jq -r .kind "$q")" != check ] || die "$qid is what the check found, not a question: unit decide records what the person wants"
+      [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .state' "$units")" = running ] \
+        || die "$unit is finished or published with that answer: record what the person wants as a change (unit decide)"
+      mkdir -p "$dir/overruled" && mv "$dir/answers/$qid.json" "$dir/overruled/$qid.json" || die "cannot set the earlier answer aside"
+    fi
     jq -n --arg q "$qid" --arg h "$(sha "$q")" --arg t "$(now)" --arg c "$choice" --arg w "$words" --arg s "$src" \
       '{schema: 1, question: $q, question_sha256: $h, answered_at: $t, choice: (if $c == "" then null else $c end), words: $w, source: $s}' \
       | put_new "$dir/answers/$qid.json" || die "$qid already has an answer: ask a new question instead"
     if [ -z "$(open_questions)" ]; then status running "$(last_step)" ""; fi
+    [ ! -f "$dir/overruled/$qid.json" ] || { echo "$unit: $qid answered by the person, instead of the campaign agent. Tell its session: Question $qid of $id/$unit has another answer now: read it, and redo what followed from the old one."; exit 0; }
     echo "$unit: $qid answered" ;;
+
+  settle)   # the source is looked up here, so an answer nobody can trace never reaches a unit
+    q="$dir/questions/$qid.json"
+    [ -f "$q" ] || die "$unit never asked $qid"
+    [ ! -f "$dir/answers/$qid.json" ] || die "$qid already has an answer"
+    [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | .security' "$units")" != true ] || die "$unit is a security unit: the person answers its questions"
+    case "$(jq -r .kind "$q")" in behaviour|scope|limit) ;; *) die "$qid is about $(jq -r .kind "$q"): the person answers that" ;; esac
+    jq -e --arg c "$choice" 'any(.options[]; .key == $c)' "$q" >/dev/null || die "$qid does not offer $choice"
+    # shellcheck source=plugins/tdd-team/scripts/settings-lib.sh
+    . "$here/settings-lib.sh"
+    settings_load "$(git rev-parse --show-toplevel)" || die "$cfg_err"
+    [ "$(jq -r '.campaign.answers // "agent"' <<<"$cfg_json")" = agent ] || die "this project leaves every question to the person (\"campaign.answers\")"
+    plain() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+    if [[ $src =~ ^rule:([1-9][0-9]*)$ ]]; then
+      quote=$(jq -r --argjson n "${BASH_REMATCH[1]}" '.campaign.rules // [] | .[$n - 1] // empty' <<<"$cfg_json")
+      [ -n "$quote" ] || die "there is no $src: \"campaign.rules\" has $(jq '.campaign.rules // [] | length' <<<"$cfg_json")"
+    else
+      quote=$(plain <<<"$quote")
+      [ ${#quote} -ge 10 ] || die "--quote takes the words of $src that settle it, 10 characters or more"
+      if [[ $src =~ ^#([1-9][0-9]*)$ ]]; then
+        n=${BASH_REMATCH[1]}
+        jq -e --arg u "$unit" --argjson n "$n" 'any(.[]; .unit == $u and (.issues | index($n)))' "$units" >/dev/null || die "$src is no issue of $unit"
+        text=$(gh issue view "$n" --json title,body --jq '.title + "\n" + .body' 2>/dev/null | plain) && [ -n "$text" ] || die "cannot read $src"
+      elif [[ $src =~ ^([^:]+):([1-9][0-9]*)$ ]]; then
+        file=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
+        # as it is on the default branch: what the unit wrote itself settles nothing
+        base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
+        text=$(git show "$base:$file" 2>/dev/null) || die "$file is not on $base"
+        text=$(sed -n "$n,$((n + 5))p" <<<"$text" | plain)
+      else die "--source is <file>:<line>, #<issue> or rule:<n>"; fi
+      case "$text" in *"$quote"*) ;; *) die "$src does not say: $quote" ;; esac
+    fi
+    jq -n --arg q "$qid" --arg h "$(sha "$q")" --arg t "$(now)" --arg c "$choice" --arg w "$words" --arg s "$src" --arg qu "$quote" \
+      '{schema: 1, by: "agent", question: $q, question_sha256: $h, answered_at: $t, choice: $c, words: $w, source: $s, quote: $qu}' \
+      | put_new "$dir/answers/$qid.json" || die "$qid already has an answer"
+    if [ -z "$(open_questions)" ]; then status running "$(last_step)" ""; fi
+    echo "$unit: $qid answered by the campaign agent with $choice, from $src" ;;
+
+  checked)
+    [ "$(jq -r --arg u "$unit" '.[] | select(.unit == $u) | "\(.state) \(.head)"' "$units")" = "approval $head" ] || die "$unit does not wait for approval at ${head:0:7}"
+    mkdir -p "$dir/checks" || die "cannot write $dir"
+    jq -n --arg h "$head" --arg r "$result" --arg w "$words" --arg t "$(now)" '{schema: 1, commit: $h, result: $r, words: $w, checked_at: $t}' \
+      | put_new "$dir/checks/$head.json" || die "${head:0:7} was checked already: $(jq -r '"\(.result), \(.words)"' "$dir/checks/$head.json")"
+    if [ "$result" = passed ]; then echo "$unit: ${head:0:7} checked, ready for the person's approval"; exit 0; fi
+    file_question < <(jq -n --arg u "$unit" --arg t "$(now)" --arg c "$head" \
+      '{unit: $u, asked_at: $t, commit: $c, kind: "check", question: "What did the check of \($c[0:7]) find?", why: "checked before the approval", options: [], recommended: null}')
+    jq -n --arg q "q$n" --arg h "$(sha "$dir/questions/q$n.json")" --arg t "$(now)" --arg w "$words" \
+      '{schema: 1, by: "agent", question: $q, question_kind: "check", question_sha256: $h, answered_at: $t, choice: null, words: $w, source: "unit-checker"}' | put_new "$dir/answers/q$n.json" || die "q$n already has an answer"
+    if [ "$(cat "$dir"/checks/*.json | jq -s '[.[] | select(.result == "problems")] | length')" -ge 3 ]; then
+      echo "$unit: problems found for the third time (q$n). Do not send it back again: show the person what is wrong"
+    else echo "$unit: problems recorded as q$n. Now: campaign set $id $unit running, then tell its session: Changes asked on $id/$unit: q$n."; fi ;;
 
   clean)   # in its own worktree and by its own session, whose sandbox may delete here
     [ "$here_branch" = "$branch" ] && [ "$gitdir" != "$common" ] || die "$unit is cleaned by its own session, in the worktree on $branch"

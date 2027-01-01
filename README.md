@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace (`cedric06nice-tools`) with two plugins:
 
-- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 22 least-privilege agents.
+- **tdd-team**: an orchestrator that takes a GitHub issue from branch to pull request through strict TDD, parallel reviews and derived semantic versioning, using 24 least-privilege agents.
 - **reviewer-team**: a review lead and 9 least-privilege agents that validate every open pull request on its exact head sha, post questions and corrections for the tdd-team, and mark it ready to merge when nothing is open (or merge it, in repositories that opt in). Details: [plugins/reviewer-team/README.md](plugins/reviewer-team/README.md).
 
 The setup guide below goes from a bare Mac to a repository where the tdd-team opens PRs, CI cuts releases, and reviewer-team reviews (and optionally merges) every night. Steps 1 to 3 are needed once per Mac; steps 4 to 9 once per repository. Every command is meant to be copied as is, after setting the variables in step 4.
@@ -423,7 +423,7 @@ claude-agent-team/
 ├── plugins/tdd-team/
 │   ├── .claude-plugin/plugin.json       manifest: version, network hosts, icon
 │   ├── .claude-plugin/icon.png          the directory listing icon
-│   ├── agents/                          orchestrator, campaign planner + 21 agents
+│   ├── agents/                          orchestrator, campaign planner, decider and unit checker + 21 agents
 │   ├── scripts/tdd-changelog            writes CHANGELOG.md from git history
 │   ├── scripts/tdd-issue                files found problems as issues, or private security advisories on public repos
 │   ├── scripts/tdd-init                 writes .claude/paths.json + merges CLAUDE.md (/tdd-team:init)
@@ -694,8 +694,10 @@ Two modes, set by `release` in `.claude/paths.json`:
 | merge-guard | — | git read, rebase/reset only before first push, merge origin/*, `checkout --theirs/--ours` on version and notes files only, test, test_suites |
 | issue-filer | its issue file (`.tdd-team/issue.md`, never committed) | git read, `scripts/tdd-issue list`, `scripts/tdd-issue file <kind> [<severity>]` |
 | simulator-runner | — | `xcodebuild test` with an option allowlist (one `-scheme`, simulator `-destination`s only, `-only-testing`/`-skip-testing`, `-testPlan`, derived data and a new `-resultBundlePath` under `build/`; no build settings, `-xcconfig`, `-toolchain` or archives), `xcrun simctl list`, `xcrun simctl ui <udid|booted> appearance [dark|light]`, `xcrun simctl boot <udid>`, the xcresulttool reads plus `export attachments` into `build/`, `scripts/wait-result`, `scripts/artifact add` |
-| a session leading a campaign (`/tdd-team:campaign`) | nothing in the repository | git read, `gh issue view/list`, `scripts/campaign`, `scripts/preflight`, `scripts/unit status / answered / answer`, `scripts/settings`; answers and approvals only in words you wrote to it, after the question or the finished commit. Started from it, git-publisher, issue-filer and review-replier act only for an approved unit of its campaign, at the approved commit |
+| a session leading a campaign (`/tdd-team:campaign`) | nothing in the repository | git read, `gh issue view/list`, `scripts/campaign`, `scripts/preflight`, `scripts/unit status / answered / answer`, `scripts/settings`, and three fixed steps: `scripts/campaign pull` (the main checkout, forward only), `scripts/campaign close-issue` (an issue the approved plan calls done), `scripts/devices clean` (the plugin's own simulators of finished branches); answers and approvals in your name only in words you wrote to it, after the question or the finished commit. Started from it, git-publisher, issue-filer and review-replier act only for an approved unit of its campaign, at the approved commit |
 | campaign-planner | — | git read, `gh issue view/list`, `scripts/campaign check / status / doctor`, `scripts/tdd-issue list` |
+| campaign-decider | its one answer, through `scripts/unit settle`, which looks the source up | git read, `gh issue view/list`, `scripts/unit status`, `scripts/campaign status`, `scripts/settings` |
+| unit-checker | its one result for a commit, through `scripts/unit checked` | git read, `gh issue view/list`, `scripts/unit status`, `scripts/campaign status` |
 | a session working a unit (`/tdd-team:unit`) | — | git read, `scripts/unit`, `scripts/campaign ready / may-push / approve / set <id> <unit> published --pr <n>`; answers and approvals as above |
 | git-publisher | its PR body file (`.tdd-team/pr-body.md`, never committed) | git read, `git push origin <current-branch>`, or an approved unit's branch in a session leading a campaign (never the default branch), gh pr create/view/edit/list |
 | everyone else | — | git read, including `git tag --list` (+ `gh issue view` for the analyst and branch-preparer, `scripts/tdd-issue list` for the analyst, test, test_targeted, test_suites, `scripts/test-select` and `scripts/test-audit` for test-reviewer, and for the verifier `scripts/gate`, test, test_targeted, test_suites, coverage, lint, format_check, mutation, `scripts/test-select`, `scripts/diff-coverage`, `scripts/mutation-files`, `scripts/complexity`, `scripts/test-audit`, `scripts/tidy check`, `scripts/wait-result` and `scripts/artifact add`). Any agent may run `scripts/artifact list`; none may run its clean mode |

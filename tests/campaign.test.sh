@@ -26,6 +26,8 @@ cat >"$tmp/bin/gh" <<'EOS'
 #!/usr/bin/env bash
 case "$1 $2" in
   "auth status") [ -n "${GH_OUT:-}" ] && exit 1; echo "Logged in"; exit 0 ;;
+  "issue view") cat "$GH_DIR/issue-$3" 2>/dev/null || echo OPEN; exit 0 ;;
+  "issue close") echo CLOSED >"$GH_DIR/issue-$3"; exit 0 ;;
   "pr view") f="$GH_DIR/pr-${3//\//_}"; [ -f "$f" ] || exit 1
     case "$*" in *headRefOid*) cat "$f" ;; *) jq -r .state "$f" ;; esac ;;
   *) exit 9 ;;
@@ -78,10 +80,29 @@ run unit c1 sec1 --advisory GHSA-xxxx-yyyy-zzzz --branch fix/sec-1 --security --
 hasnt 'GHSA-xxxx' "$(run status c1)" 'advisory id never in state.md'
 
 out=$(run unit c1 two --issue 20,21 --branch feat/20-two --files src/two.ts); is 0 $? "two issues in one unit: $out"; has '#20, #21' "$(run status c1)" 'both shown'
+# --- issues that need no work: named in the plan, closed after the yes ---------------------------------------------------
+Y2=(--words 'yes, go' --source https://claude.ai/x)
+out=$(run already-done c1 30 --why 'src/shared.ts:2 has it'); is 0 $? "already done: $out"; has 'Issue #30 needs no work: src/shared.ts:2 has it' "$(run status c1)" 'shown with the plan'
+run already-done c1 12 --why x >/dev/null; is 1 $? 'not one a unit works on'; run already-done c1 31 >/dev/null; is 2 $? 'why is asked'
+out=$(run close-issue c1 31 "${Y2[@]}"); is 1 $? "one the plan does not name: $out"; [ ! -e "$tmp/issue-31" ] && ok || ko 'stays open'
+run close-issue c1 30 >/dev/null; is 2 $? 'the yes is recorded'
+out=$(run close-issue c1 30 "${Y2[@]}"); is 0 $? "closed: $out"; is CLOSED "$(cat "$tmp/issue-30")" 'on GitHub'; has '(closed)' "$(run status c1)" 'and in the record'
 # --- what may start -------------------------------------------------------------------------------------------------
 out=$(run next c1); has 'START u1' "$out" 'next: u1'; has 'START u2' "$out" 'next: u2'; hasnt 'START sec1' "$out" 'two at once'
 has 'WAIT u3: u1' "$out" 'u3 waits for the merge'; has 'WAIT u4: u1' "$out" 'u4 waits for commits to stack on'
 has 'c1/u1' "$out" 'with what to tell the thread'
+
+# --- the main checkout is brought up to date, forward only -----------------------------------------------------------------
+git clone -q "$tmp/origin.git" "$tmp/else" 2>/dev/null; echo n >"$tmp/else/src/n.ts"; git -C "$tmp/else" add -A; git -C "$tmp/else" commit -qm n; git -C "$tmp/else" push -q origin main
+was=$(git -C "$proj" rev-parse HEAD)
+echo x >>"$proj/src/shared.ts"; out=$(run pull); is 1 $? "over uncommitted work: $out"; is "$was" "$(git -C "$proj" rev-parse HEAD)" 'nothing moves'; git -C "$proj" checkout -q -- src
+mkdir -p "$proj/.git/hooks"; printf '#!/bin/sh\ntouch "%s/hooked"\n' "$tmp" >"$proj/.git/hooks/post-merge"; chmod +x "$proj/.git/hooks/post-merge"
+out=$(run pull); is 0 $? "pull: $out"; has '1 new commits' "$out" 'says how many'; [ -f "$proj/src/n.ts" ] && ok || ko 'the files are there'; [ ! -e "$tmp/hooked" ] && ok || ko 'no hook ran'; rm "$proj/.git/hooks/post-merge"
+out=$(run pull); is 0 $? "again: $out"; has '0 new' "$out" 'nothing new'
+run pull now >/dev/null; is 2 $? 'pull takes no words'
+git -C "$proj" switch -q -c aside; out=$(run pull); is 1 $? "another branch: $out"; git -C "$proj" switch -q main; git -C "$proj" branch -q -D aside
+git -C "$proj" commit -q --allow-empty -m own; echo m >"$tmp/else/src/m.ts"; git -C "$tmp/else" add -A; git -C "$tmp/else" commit -qm m; git -C "$tmp/else" push -q origin main
+out=$(run pull); is 1 $? "a commit of its own: never a merge: $out"; git -C "$proj" reset -q --hard origin/main
 
 wt() { git -C "$proj" worktree add -q --detach "$proj/.claude/worktrees/$1" origin/main; echo "$proj/.claude/worktrees/$1"; }
 w1=$(wt a); w2=$(wt b)
@@ -101,12 +122,14 @@ commit() { mkdir -p "$1/$(dirname "$2")"; echo "$3" >"$1/$2"; git -C "$1" add -A
 verified() { mkdir -p "$proj/.git/tdd-team/evidence"; echo '{"checks": {"test": {"result": "passed"}}}' >"$proj/.git/tdd-team/evidence/$(git -C "$1" rev-parse HEAD).json"; }
 head() { git -C "$1" rev-parse HEAD; }
 L=https://claude.ai/x
-yes() { CWD=$1 run approve c1 "$2" --head "$(head "$1")" --found "$3" --words yes --source "$L"; }
+checked() { unit "$1" checked c1 "$2" --head "$(head "$1")" --result passed --words fine; }   # unit-checker's record
+yes() { checked "$1" "$2" >/dev/null; CWD=$1 run approve c1 "$2" --head "$(head "$1")" --found "$3" --words yes --source "$L"; }
 commit "$w1" src/cart/a.ts 1
 out=$(CWD=$w1 run ready c1 u1 --head "$(head "$w1")" --found 2); is 1 $? "not verified: $out"; is running "$(f u1 state)" 'still running'
 verified "$w1"; out=$(CWD=$w1 run ready c1 u1 --head "$(head "$w1")" --found 2); is 0 $? "ready: $out"; is approval "$(f u1 state)" 'waits for approval'
 out=$(CWD=$w1 run may-push); is 1 $? "no approval, no push: $out"
 run set c1 u1 published --pr 1 >/dev/null; is 1 $? 'nor published'
+out=$(CWD=$w1 run approve c1 u1 --head "$(head "$w1")" --found 2 --words yes --source "$L"); is 1 $? "nobody checked it: $out"; has 'tdd-team:unit-checker' "$out" 'says who does'
 out=$(yes "$w1" u1 3); is 1 $? "another found count: $out"
 out=$(CWD=$w1 run ready c1 u1 --head "$(head "$w1" | cut -c1-7)" --found 2); is 1 $? "a short hash: $out"; has '40 characters' "$out" 'says what it takes'
 out=$(CWD=$w1 run approve c1 u1 --head "$(head "$w1")" --found 2); is 2 $? "an approval holds the words: $out"
