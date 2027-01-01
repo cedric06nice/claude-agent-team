@@ -137,8 +137,9 @@ moves=""
 find_moves() {   # find_moves : old TAB new, of each file moved since $mb, committed or not. Works on a copy of the index
   local t
   t=$(mktemp -d "${TMPDIR:-/tmp}/tdd-moves.XXXXXX") || return 0
-  moves=$(cd "$root" && cp "$(git rev-parse --git-path index)" "$t/index" 2>/dev/null && export GIT_INDEX_FILE="$t/index" \
-    && git add -N -- "${files[@]}" 2>/dev/null; git -c core.quotePath=false diff --no-ext-diff -M -l0 --diff-filter=R --name-status "$mb" -- 2>/dev/null | cut -f 2,3)
+  moves=$(cd "$root" && cp "$(git rev-parse --git-path index)" "$t/index" 2>/dev/null || exit 0
+    GIT_INDEX_FILE="$t/index" git add -N -- "${files[@]}" 2>/dev/null
+    GIT_INDEX_FILE="$t/index" git -c core.quotePath=false diff --no-ext-diff -M -l0 --diff-filter=R --name-status "$mb" -- 2>/dev/null | cut -f 2,3)
   rm -rf -- "${t:?}"
 }
 changed_ranges() {
