@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # tdd-team guard — PreToolUse hook enforcing least privilege per agent.
 # Applies only inside tdd-team agents; the main session and other agents pass through, except the session that took
-# a campaign unit (unit start), which leaves the work to its agents, and the one that leads a campaign.
+# a campaign unit (unit start), which leaves the work to its agents, and the one that leads a campaign. Of any other
+# session, one call is checked: issue-ready answer, which records what the person said about an issue.
 # Rules come from the project's .claude/paths.json. Exit 2 blocks the tool call.
 #
 # Commands are split into words the way the shell would, and refused if the shell would do
@@ -56,6 +57,9 @@ if [ -z "$agent" ]; then
   if [ -n "${swapped:-}" ] && [ ! -f "$common/tdd-team/campaigns/$leads/units.json" ]; then leads=$swapped; fi
   if [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ]; then agent=unit-session
   elif [ "$leader" = "$session" ] && [ -f "$common/tdd-team/campaigns/$leads/units.json" ]; then agent=conductor; fi
+  # any other session is held to one rule, for one call: what it records as the person's answer about an issue
+  ready_re="/scripts/issue-ready\"?[[:space:]]+answer([[:space:]]|$)"
+  if [ -z "$agent" ] && [[ $said =~ $ready_re ]]; then agent=issue-session; fi
   [ -n "$agent" ] || exit 0
 fi
 role=${agent##*:}
@@ -64,7 +68,7 @@ case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
   committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
-  simulator-runner|campaign-planner|campaign-decider|unit-checker|unit-session|conductor) ;;
+  simulator-runner|campaign-planner|campaign-decider|unit-checker|issue-checker|issue-session|unit-session|conductor) ;;
   *) exit 0 ;;
 esac
 
@@ -249,6 +253,11 @@ if [ "$tool" != Bash ]; then
     deny "review-replier writes only the reply file: $reply_file"
   fi
   case "$role" in campaign-planner|campaign-decider|unit-checker) deny "$role writes no files" ;; esac
+  if [ "$role" = issue-checker ]; then
+    draft=${fp#"$own/ready/"}
+    if [ "$draft" != "$fp" ] && [[ $draft =~ ^[1-9][0-9]{0,8}[.]json$ ]] && [ ! -L "$own/ready" ]; then allow_own "$fp"; fi
+    deny "issue-checker writes only its draft of an issue: $own/ready/<number>.json"
+  fi
   if [ "$role" = issue-filer ]; then
     [ "$fp" != "$issue_file" ] || allow_own "$fp"
     deny "issue-filer writes only the issue file: $issue_file"
@@ -412,7 +421,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|take-reference|tidy|unit|complexity|test-audit|project-map|gate) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|take-reference|tidy|unit|complexity|test-audit|project-map|gate|issue-ready) return 0 ;;
   esac
   return 1
 }
@@ -841,7 +850,7 @@ if [ "${W[0]}" = git ]; then
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
     committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
-    campaign-planner|campaign-decider|unit-checker|unit-session|conductor)
+    campaign-planner|campaign-decider|unit-checker|issue-checker|unit-session|conductor)
       git_read ;;
   esac
 fi
@@ -983,7 +992,7 @@ search_ls() {
   allow
 }
 case "$role" in
-  requirements-analyst|campaign-planner|campaign-decider|unit-checker|unit-session|conductor)   # what is where, and how a pull request stands: read-only
+  requirements-analyst|campaign-planner|campaign-decider|unit-checker|issue-checker|unit-session|conductor)   # what is where, and how a pull request stands: read-only
     if [ "${W[*]}" = "git worktree list" ]; then allow; fi
     if gh_cmd "pr view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3
       [ "$(npos)" -le 1 ] || deny "gh pr view [<number|branch>] only"; allow; fi
@@ -994,12 +1003,12 @@ case "$role" in
 esac
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|campaign-decider|unit-checker|unit-session|conductor)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|campaign-decider|unit-checker|issue-checker|unit-session|conductor)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
       ls) search_ls ;;
-      jq) case "$role" in requirements-analyst|campaign-planner|campaign-decider|unit-checker|test-reviewer|unit-session|conductor) search_jq ;; esac ;;
+      jq) case "$role" in requirements-analyst|campaign-planner|campaign-decider|unit-checker|issue-checker|test-reviewer|unit-session|conductor) search_jq ;; esac ;;
     esac ;;
 esac
 
@@ -1121,7 +1130,7 @@ case "${W[0]}" in
     fi
     allow ;;
   project-map)   # read-only: the modules, or the files of one folder
-    case "$role" in requirements-analyst|campaign-planner|campaign-decider|unit-checker|test-reviewer|unit-session|conductor) ;; *) deny "$role does not run project-map" ;; esac
+    case "$role" in requirements-analyst|campaign-planner|campaign-decider|unit-checker|issue-checker|test-reviewer|unit-session|conductor) ;; *) deny "$role does not run project-map" ;; esac
     [ "${#W[@]}" -le 2 ] && [[ ${W[1]:-} != -* ]] || deny "only 'project-map' or 'project-map <folder>'"
     [ "${#W[@]}" -eq 1 ] || inside "${W[1]}" || deny "project-map stays inside the project: ${W[1]}"
     allow ;;
@@ -1261,6 +1270,25 @@ case "${W[0]}" in
         allow ;;
     esac
     deny "$role may not run 'unit ${W[1]:-}': the session of a unit reports for it" ;;
+  issue-ready)
+    case "$role:${W[1]:-}" in
+      issue-checker:read) [ "${#W[@]}" -eq 3 ] || deny "only 'issue-ready read <number>'"; allow ;;
+      campaign-planner:list|conductor:list|conductor:read|conductor:save|conductor:questions) allow ;;
+      conductor:answer|issue-session:answer)   # one yes may settle several questions: it was written after the last of them
+        since=""
+        for ((k = 2; k < ${#W[@]}; k++)); do
+          [[ ${W[$k]} =~ ^([1-9][0-9]{0,8}): ]] || break
+          at=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/ready/${BASH_REMATCH[1]}.json" 2>/dev/null)
+          [ -n "$at" ] || deny "nothing was asked about #${BASH_REMATCH[1]}"
+          [[ ! $at > $since ]] || since=$at
+        done
+        [ -n "$since" ] || deny "name the questions first: issue-ready answer <number>:<question>=<option> … --words …"
+        n=0; for a in "${W[@]}"; do [ "$a" != --words ] || n=$((n + 1)); done
+        [ "$n" -eq 1 ] || deny "give --words once"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own words, exactly as they wrote them in this session after the question. A choice on a card does not count: ask them to write it in one line"
+        allow ;;
+    esac
+    deny "$role may not run 'issue-ready ${W[1]:-}': /tdd-team:ready gets issues ready, in a session with the person" ;;
   preflight)
     [ "$role" = conductor ] || deny "only the conductor runs the preflight"
     [ "${#W[@]}" -eq 1 ] || { [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --quick ]; } || deny "only 'preflight' or 'preflight --quick'"
@@ -1502,11 +1530,14 @@ if [ -n "$led" ]; then
 fi
 
 case "$role" in
-  requirements-analyst|campaign-planner|campaign-decider|unit-checker|unit-session|conductor)
+  requirements-analyst|campaign-planner|campaign-decider|unit-checker|issue-checker|unit-session|conductor)
     # what earlier runs recorded: read-only
     if [ "${W[0]}" = tdd-issue ]; then
       [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
       deny "only 'tdd-issue list'"
+    fi
+    if [ "$role" = issue-checker ] && gh_cmd "issue view"; then   # its own issue it reads with issue-ready, which leaves strangers' comments out
+      [[ " ${W[*]} " != *comments* && " ${W[*]} " != *" -c"* ]] || slip "comments come from \"$plugin_root/scripts/issue-ready\" read <number>, which says whose they are"
     fi
     if gh_cmd "issue view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3; allow; fi
     if gh_cmd "issue list"; then

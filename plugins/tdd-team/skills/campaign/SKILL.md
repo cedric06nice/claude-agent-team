@@ -20,7 +20,7 @@ Run this in a session on the person's computer, in a worktree of its own (in the
 ## 2. One yes
 When the plan and the preflight are both there, and not before, show the person in one message:
 - one table: unit, issues, what it does, order (starts now, waits for, stacks on), simulators, with the planner's reason for each wait or stack;
-- the open decisions, each with your recommendation;
+- the open decisions, each with your recommendation. When the planner names several issues that are not `ready`, say once that `/tdd-team:ready <numbers>` settles such questions before a campaign; never wait for it;
 - the issues that are done already (the planner's `already-done` lines, recorded with the plan), each with where it shows: the yes also closes them;
 - once, unless `"${CLAUDE_PLUGIN_ROOT}/scripts/settings" json` has `campaign.answers` as `person`: "During the work I answer a question myself when the issue, the code, the docs or one of your rules settles it. Every such answer is listed before you approve a push, and you can change it until then." With their rules (`campaign.rules`), numbered, when there are any;
 - every preflight gap with its fix, never one at a time. With a gap, ask for the fixes instead of the yes, and run it again until it says `PREFLIGHT: passed`;

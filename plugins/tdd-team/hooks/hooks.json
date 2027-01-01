@@ -80,7 +80,7 @@
         ]
       },
       {
-        "matcher": "^tdd-team:(requirements-analyst|architect|campaign-planner)$",
+        "matcher": "^tdd-team:(requirements-analyst|architect|campaign-planner|issue-checker)$",
         "hooks": [
           {
             "type": "command",

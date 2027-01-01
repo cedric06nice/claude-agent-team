@@ -76,7 +76,7 @@ all=$(cat "$gitdir"/tdd-team/runs/*/events.jsonl 2>/dev/null | jq -Rnc '
   [inputs | fromjson? | objects | select(.t | type == "number")]
   | group_by(.session)
   | map(sort_by(.t)
-      | ([.[] | select(.role | IN("requirements-analyst", "branch-preparer", "campaign-planner", "campaign-decider", "unit-checker", "review-reader") | not) | .branch] | unique) as $worked
+      | ([.[] | select(.role | IN("requirements-analyst", "branch-preparer", "campaign-planner", "campaign-decider", "unit-checker", "issue-checker", "review-reader") | not) | .branch] | unique) as $worked
       # walk backwards: a base-branch event belongs to the feature branch that follows it, if one does
       | reduce reverse[] as $e ({next: null, out: []};
           if $e.base == true or (.next != null and ($worked | index([$e.branch])) == null) then .out += [$e + {for: (.next // $e.branch)}]

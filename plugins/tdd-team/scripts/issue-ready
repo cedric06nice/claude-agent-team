@@ -1,0 +1,406 @@
+#!/usr/bin/env bash
+# issue-ready — which open issues can be built as they are written, what the others still need from the person, and the
+# label that says so. Used by /tdd-team:ready; a campaign reads the result.
+#
+#   issue-ready list [--json] [N...]      every open issue (or those), one line each: its state and why
+#   issue-ready read N                    one issue as the issue-checker agent reads it: its text, what was decided before,
+#                                         and the comments of people who can write to the repository
+#   issue-ready save N                    the agent's draft (.tdd-team/ready/N.json) goes on the issue: ready, or what to ask
+#   issue-ready questions [N...]          the questions that are open here, to show the person
+#   issue-ready answer N:Q=KEY... --words TEXT          the person's choices, several at once
+#   issue-ready answer N:Q --text TEXT [--criterion TEXT]... --words TEXT    an answer that is none of the options
+#
+# States in list: ready; answer (the person has open questions, recorded here); check (the agent has to read it: new, or
+# something changed); in-work (an open pull request or a campaign has it); security (never handled here).
+#
+# On the issue there is one marked section, below the person's own text, which is never touched: what changes, when it is
+# done, what was settled, what is open. Its first line is <!-- tdd-team:ready v1 {...} --> with the state, checksums of the
+# issue's text and of the section, the files it is about and the commit they were read at. Labels: ready, needs-answer.
+#
+# Ready ends by itself. It holds only while the title, the text, the section and those files are what they were, nobody
+# who can write commented since, the label is still there, and the last edit was not by an author without write access.
+# Such an author's issue is never ready before the person took it on, in the words it has now.
+# An answer counts only in words the person wrote after the question was asked: the guard compares them.
+#
+# Files: <git common dir>/tdd-team/ready/N.json (the check, its questions and answers) and N.read.json.
+# Exit 0 done, 1 refused or failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2015,SC2016  # "check && check || stop" chains; jq and GraphQL programs in single quotes
+set -uo pipefail
+export LC_ALL=C GIT_LITERAL_PATHSPECS=1
+
+usage() {
+  echo "usage: issue-ready list [--json] [N...] | read N | save N | questions [N...]" >&2
+  echo "       | answer N:Q=KEY... --words TEXT | answer N:Q --text TEXT [--criterion TEXT]... --words TEXT" >&2
+  exit 2
+}
+die() { echo "issue-ready: $*" >&2; exit 1; }
+num() { [[ $1 =~ ^[1-9][0-9]{0,8}$ ]]; }
+
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+json="" words="" text="" crit=() args=()
+case "$cmd" in
+  list) if [ "${1:-}" = --json ]; then json=1; shift; fi ;;
+  read|save) [ $# -eq 1 ] || usage ;;
+  questions) ;;
+  answer)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --words|--text|--criterion)
+          [ $# -ge 2 ] && [[ -n ${2//[[:space:]]/} ]] && [ ${#2} -le 4000 ] || usage
+          case "$1" in --words) words=$2 ;; --text) text=$2 ;; *) crit[${#crit[@]}]=$2 ;; esac
+          shift 2 ;;
+        *) [[ $1 =~ ^[1-9][0-9]{0,8}:(q[1-9][0-9]?|done|split|take)(=[a-z]{1,8})?$ ]] || usage; args[${#args[@]}]=$1; shift ;;
+      esac
+    done
+    [ ${#args[@]} -gt 0 ] && [ -n "$words" ] || usage
+    if [ -n "$text" ]; then [ ${#args[@]} -eq 1 ] && [[ ${args[0]} =~ :q[0-9]+$ ]] || usage
+    else [ ${#crit[@]} -eq 0 ] || usage; for a in "${args[@]}"; do [[ $a == *=* ]] || usage; done; fi ;;
+  *) usage ;;
+esac
+[ "$cmd" = answer ] || for a in "$@"; do num "$a" || usage; done
+
+command -v jq >/dev/null 2>&1 || die "jq is required"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "$(cd "$(dirname "$self")" && pwd -P)/words-lib.sh"
+top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+cd "$top" || die "cannot enter $top"
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+store="$common/tdd-team/ready"
+mkdir -p "$store" || die "cannot write $store"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/issue-ready.XXXXXX") || die "cannot create a temporary folder"
+trap 'rm -rf "${tmp:?}"' EXIT
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+put() { cat >"$1.$$.tmp" && jq -e . "$1.$$.tmp" >/dev/null 2>&1 && mv "$1.$$.tmp" "$1" || { rm -f "$1.$$.tmp"; die "cannot write $1"; }; }
+plain() { tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'; }
+
+# gh prints hints on stderr even when it succeeds: keep its stderr for failures only
+gh() {
+  local rc
+  command gh "$@" 2>"$tmp/gh.err"; rc=$?
+  [ "$rc" -eq 0 ] || cat "$tmp/gh.err" >&2
+  return "$rc"
+}
+
+# --- the issue, as GitHub has it ---------------------------------------------------------------------------------------
+# writer: may write to the repository. trusted: the text was last edited by someone who may: besides the author, GitHub
+# lets nobody else edit an issue.
+JQ_LIB='
+  def lines: gsub("\r\n"; "\n") | split("\n") | map(sub("[ \t\r]+$"; "")) | map(select(. != "")) | join("\n");
+  def writer: IN("OWNER", "MEMBER", "COLLABORATOR");
+  def parts: (.body // "" | gsub("\r\n"; "\n")) as $b
+    | ($b | split("<!-- tdd-team:ready v1 ")) as $p
+    | if ($p | length) == 1 then {own: $b, mark: null, section: "", broken: ($b | contains("<!-- /tdd-team:ready -->"))}
+      else ($p[1:] | join("") | split("<!-- /tdd-team:ready -->")) as $q | ($q[0] | split("\n")) as $l
+        | ($l[0] | rtrimstr(" -->") | (fromjson? // null)) as $m
+        | {own: (($p[0] | sub("\\s+$"; "")) + (($q[1:] | join("")) | sub("^\\s+$"; ""))), mark: $m, section: ($l[1:] | join("\n")),
+           broken: (($p | length) != 2 or ($q | length) != 2 or ($m | type) != "object")} end;
+  def trusted: .viewerDidAuthor == true or (.authorAssociation | writer)
+    or (.editor != null and .editor.login != (.author.login // ""));
+  def issue($me): parts as $p | . + $p + {trusted: trusted, mine: (.viewerDidAuthor == true or (.authorAssociation | writer)),
+    labels: [.labels.nodes[].name], prs: [.closedByPullRequestsReferences.nodes[]? | select(.state == "OPEN") | .number],
+    said: [.comments.nodes[] | {at: .createdAt, by: (.author.login // "ghost"), me: ((.author.login // "") == $me),
+      writer: ((.author.login // "") == $me or (.authorAssociation | writer)), body}]};'
+FIELDS='number title body state author{login} authorAssociation viewerDidAuthor editor{login} labels(first:50){nodes{name}}
+  closedByPullRequestsReferences(first:10,includeClosedPrs:false){nodes{number state}}'
+repo=""
+find_repo() {
+  [ -z "$repo" ] || return 0
+  repo=$(gh repo view --json owner,name --jq '.owner.login + " " + .name') && [[ $repo == ?*" "?* ]] || die "cannot read the repository"
+}
+fetch_all() {   # fetch_all → $tmp/all.json, a list
+  find_repo
+  gh api graphql --paginate -f owner="${repo% *}" -f name="${repo#* }" -f query='query($owner:String!,$name:String!,$endCursor:String){viewer{login}
+    repository(owner:$owner,name:$name){issues(first:50,after:$endCursor,states:OPEN,orderBy:{field:CREATED_AT,direction:ASC}){
+      pageInfo{hasNextPage endCursor} nodes{'"$FIELDS"' comments(last:30){nodes{createdAt author{login} authorAssociation body}}}}}}' >"$tmp/raw" \
+    || die "cannot list the issues"
+  jq -cs "$JQ_LIB"' .[0].data.viewer.login as $me | [.[].data.repository.issues.nodes[] | issue($me)]' "$tmp/raw" >"$tmp/all.json" \
+    || die "unexpected answer from GitHub"
+}
+fetch() {   # fetch N → $tmp/one.json
+  find_repo
+  gh api graphql -F number="$1" -f owner="${repo% *}" -f name="${repo#* }" -f query='query($owner:String!,$name:String!,$number:Int!){viewer{login}
+    repository(owner:$owner,name:$name){issue(number:$number){'"$FIELDS"' comments(last:100){nodes{createdAt author{login} authorAssociation body}}}}}' >"$tmp/raw" \
+    || die "cannot read #$1"
+  jq -ce "$JQ_LIB"' .data.viewer.login as $me | .data.repository.issue | select(. != null) | issue($me)' "$tmp/raw" >"$tmp/one.json" \
+    || die "cannot read #$1"
+}
+sum() { git hash-object --stdin | cut -c1-16; }
+text_sum() { jq -j "$JQ_LIB"' .title + "\n" + (.own | lines)' "$1" | sum; }   # text_sum FILE : of the title and the person's own text
+section_sum() { jq -j "$JQ_LIB"' .section | lines' "$1" | sum; }
+
+# --- the code it was checked against -------------------------------------------------------------------------------------
+def=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || def=origin/main
+elsewhere() {   # elsewhere : why the code here is not the default branch's, or nothing
+  git rev-parse -q --verify "$def^{commit}" >/dev/null || { echo "there is no $def here"; return; }
+  # settings are this computer's, and no issue is about them alone. This one pathspec is not a literal one
+  GIT_LITERAL_PATHSPECS=0 git diff --quiet "$def" -- . ':(exclude).claude' 2>/dev/null || echo "the code here is not $def: switch to the default branch, commit or set aside what is open, and run git merge --ff-only $def"
+}
+moved() {   # moved COMMIT FILE... : which of those files are not what they were, or nothing
+  local c=$1; shift
+  [[ $c =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$c^{commit}" 2>/dev/null || { echo "the commit it was checked at is not here"; return; }
+  [ $# -eq 0 ] || git diff --name-only --no-renames "$c" "$def" -- "$@" | head -3 | paste -sd ',' - | sed 's/,/, /g'
+}
+in_campaign() {   # in_campaign N : the unit that works on it
+  local f u
+  for f in "$common"/tdd-team/campaigns/*/units.json; do
+    [ -f "$f" ] || continue
+    u=$(jq -r --argjson n "$1" '[.[] | select((.issues // [] | index($n)) and .state != "cleaned")][0].unit // empty' "$f")
+    [ -z "$u" ] || { f=${f%/units.json}; echo "campaign ${f##*/}/$u"; return; }
+  done
+}
+OPEN='[.questions[] | select(.id as $q | $r.answers | has($q) | not)]'   # with $r, the record
+judge() {   # judge FILE → STATE and WHY of one issue
+  local f=$1 n rec w files=()
+  n=$(jq -r .number "$f"); rec="$store/$n.json" STATE=check WHY=""
+  if jq -e '.labels | any(. == "security" or . == "tdd-team:security")' "$f" >/dev/null \
+    || { [ "$(jq -r '.state' "$rec" 2>/dev/null)" = security ] && [ "$(jq -r .text "$rec")" = "$(text_sum "$f")" ]; }; then
+    STATE=security WHY="a security problem is handled in a private advisory"; return; fi
+  w=$(jq -r '.prs | map("#\(.)") | join(", ")' "$f")
+  [ -z "$w" ] || { STATE=in-work WHY="pull request $w"; return; }
+  w=$(in_campaign "$n"); [ -z "$w" ] || { STATE=in-work WHY=$w; return; }
+  if jq -e .broken "$f" >/dev/null; then WHY="its marked section is damaged: take it out by hand, whole"; return; fi
+  if jq -e '.mark == null' "$f" >/dev/null; then
+    WHY=new; ! jq -e '.labels | index("ready")' "$f" >/dev/null || WHY="labelled ready, but never checked"; return; fi
+  jq -e .trusted "$f" >/dev/null || { WHY="its author edited it last, without write access"; return; }
+  [ "$(jq -r '.mark.text' "$f")" = "$(text_sum "$f")" ] || { WHY="its text changed"; return; }
+  [ "$(jq -r '.mark.section' "$f")" = "$(section_sum "$f")" ] || { WHY="its marked section was edited"; return; }
+  w=$(jq -r '.mark.at as $t | [.said[] | select(.writer and .at > ($t // ""))][-1].by // empty' "$f")
+  [ -z "$w" ] || { WHY="a new comment by $w"; return; }
+  while IFS= read -r w; do files[${#files[@]}]=$w; done < <(jq -r '.mark.files[]?' "$f")
+  w=$(moved "$(jq -r '.mark.commit // ""' "$f")" ${files[@]+"${files[@]}"})
+  [ -z "$w" ] || { WHY="the code changed since: $w"; return; }
+  if [ "$(jq -r .mark.state "$f")" = ready ]; then
+    if jq -e '.labels | index("ready")' "$f" >/dev/null; then STATE=ready WHY="checked $(jq -r '.mark.at[0:10]' "$f")"; else WHY="the label was taken off"; fi
+    return
+  fi
+  w=0; [ "$(jq -r .text "$rec" 2>/dev/null)" != "$(text_sum "$f")" ] || w=$(jq -r ". as \$r | $OPEN | length" "$rec")
+  if [ "$w" -gt 0 ]; then STATE=answer WHY="$w open"; else WHY="to check again with what was answered"; [ -f "$rec" ] || WHY="asked on another computer"; fi
+}
+
+# --- the marked section ----------------------------------------------------------------------------------------------------
+render() {   # render RECORD STATE : its text, without the marker lines
+  jq -r --arg st "$2" '. as $r
+    | ([.questions[] | . as $q | $r.answers[$q.id] // empty | . as $a | {q: $q, a: $a, o: ([$q.options[] | select(.key == $a.choice)][0])}]) as $done
+    | ([.questions[] | select(.id as $q | $r.answers | has($q) | not)]) as $open
+    | (.criteria + [$done[] | (.o.criteria // [])[], (.a.criteria // [])[]]) as $crit
+    | (if $st == "ready" then "## Ready to build" else "## Needs an answer" end),
+      "",
+      "**What changes:** \(.summary)",
+      (if $crit != [] then "", "**Done when:**", ($crit[] | "- \(.)") else empty end),
+      (if (.settled + $done) != [] then "", "**Settled:**", (.settled[] | "- \(.question) \(.answer) (\(.source))"),
+        ($done[] | "- \(.q.question) \(.o.label // .a.text)") else empty end),
+      (if $open != [] then "", "**Open:**", ($open[] | "- \(.question)", (.options[] | "  - \(.label)\(if .recommended then " (recommended)" else "" end)")) else empty end)' "$1"
+}
+labels() {   # labels N ADD REMOVE ARGS... : gh issue edit, with both labels made when the repository lacks them
+  local n=$1 add=$2 rem=$3; shift 3
+  gh issue edit "$n" "$@" ${add:+--add-label "$add"} --remove-label "$rem" >/dev/null 2>&1 && return
+  gh label create ready --color 0E8A16 --description "Checked: can be built as it is written" >/dev/null 2>&1 || true
+  gh label create needs-answer --color FBCA04 --description "Has open questions for the owner" >/dev/null 2>&1 || true
+  gh issue edit "$n" "$@" ${add:+--add-label "$add"} --remove-label "$rem" >/dev/null
+}
+publish() {   # publish N : the issue as its record says; 1 when GitHub has another text by now, or refuses
+  local n=$1 rec="$store/$1.json" open crit st mark other made t b
+  find_repo
+  (fetch "$n") || return 1   # a subshell: one issue that fails does not stop the others
+  [ "$(jq -r .state "$tmp/one.json")" = OPEN ] || { echo "#$n is closed"; rm -f "$rec"; return 0; }
+  [ "$(text_sum "$tmp/one.json")" = "$(jq -r .text "$rec")" ] && ! jq -e .broken "$tmp/one.json" >/dev/null \
+    || { echo "#$n changed on GitHub since it was checked: check it again" >&2; return 1; }
+
+  case "$(jq -r '.answers | if .take.choice == "no" then "refused" elif .done.choice == "close" then "done" elif .split.choice == "split" then "split" else "" end' "$rec")" in
+    refused)
+      labels "$n" "" needs-answer || true
+      gh issue close "$n" --reason "not planned" >/dev/null || return 1
+      rm -f "$rec"; echo "#$n closed: not taken on"; return 0 ;;
+    done)
+      labels "$n" "" needs-answer || true
+      gh issue close "$n" --reason completed >/dev/null || return 1
+      echo "#$n closed: done already, at $(jq -r .done "$rec")"; rm -f "$rec"; return 0 ;;
+    split)
+      b=(); while IFS= read -r t; do b[${#b[@]}]=--label; b[${#b[@]}]=$t; done < <(jq -r '.labels[] | select(IN("ready", "needs-answer") or startswith("tdd-team:") | not)' "$tmp/one.json")
+      while [ "$(jq '(.made | length) < (.split | length)' "$rec")" = true ]; do   # what was made is recorded, so a second try goes on
+        t=$(jq -r '.split[.made | length].title' "$rec")
+        jq -r --arg n "$n" '.split[.made | length].body + "\n\nPart of #\($n)."' "$rec" >"$tmp/part"
+        made=$(gh issue create --title "$t" --body-file "$tmp/part" ${b[@]+"${b[@]}"}) || return 1
+        made=$(grep -Eo '/issues/[0-9]+' <<<"$made" | tail -1); made=${made##*/}; num "$made" || { echo "no number for the new issue: $t" >&2; return 1; }
+        jq --argjson m "$made" '.made += [$m]' "$rec" | put "$rec"
+      done
+      made=$(jq -r '.made | map("#\(.)") | join(", ")' "$rec")
+      labels "$n" "" needs-answer || true
+      gh issue close "$n" --reason "not planned" --comment "Split into $made." >/dev/null || return 1
+      rm -f "$rec"; echo "#$n split into $made and closed. Check those next"; return 0 ;;
+  esac
+
+  open=$(jq -r ". as \$r | $OPEN | length" "$rec")
+  crit=$(jq -r '. as $r | (.criteria | length) + ([.questions[] | . as $q | $r.answers[$q.id] // empty | . as $a | ($a.criteria // [])[], ($q.options[] | select(.key == $a.choice) | (.criteria // [])[])] | length)' "$rec")
+  # the agent thought it was done and the person says no: nobody has written down yet what is missing
+  st=needs-answer other=ready; if [ "$open" = 0 ] && [ "$crit" -gt 0 ] && [ "$(jq -r '.done // ""' "$rec")" = "" ]; then st=ready other=needs-answer; fi
+  render "$rec" "$st" >"$tmp/section" || return 1
+  mark=$(jq -c --arg st "$st" --arg s "$(jq -Rsj "$JQ_LIB lines" "$tmp/section" | sum)" \
+    '{state: $st, text, section: $s, commit, at, files} + (if .answers.take.choice == "yes" or .taken then {taken: .text} else {} end)' "$rec") || return 1
+  { jq -r '.own | sub("\\s+$"; "")' "$tmp/one.json"; printf '\n<!-- tdd-team:ready v1 %s -->\n' "$mark"; cat "$tmp/section"; printf '<!-- /tdd-team:ready -->\n'; } >"$tmp/body"
+  [ "$(wc -c <"$tmp/body")" -le 60000 ] || { echo "#$n would be longer than GitHub takes" >&2; return 1; }
+  labels "$n" "$st" "$other" --body-file "$tmp/body" || { echo "GitHub did not take the change to #$n" >&2; return 1; }
+  if [ $st = ready ]; then echo "#$n ready"
+  elif [ "$open" = 0 ]; then echo "#$n: nothing open, but nothing says yet when it is done: check it again"
+  else echo "#$n needs an answer: $open open"; fi
+}
+ask() {   # ask N : its open questions, to show as they are
+  jq -r ". as \$r | $OPEN"' | if . == [] then empty else "#\($r.issue) \($r.title)", (.[] | "  \($r.issue):\(.id)  \(.question)", "      why: \(.why)",
+    (.options[] | "      \(.key) = \(.label)\(if .recommended then "  (recommended)" else "" end)")), "" end' "$store/$1.json"
+}
+
+case "$cmd" in
+  list)
+    git fetch -q origin 2>/dev/null || echo "issue-ready: cannot fetch origin, so the code compared may be old" >&2
+    fetch_all
+    for a in "$@"; do jq -e --argjson n "$a" 'any(.[]; .number == $n)' "$tmp/all.json" >/dev/null || echo "#$a is not an open issue" >&2; done
+    : >"$tmp/out"
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >"$tmp/i.json"
+      if [ $# -gt 0 ]; then case " $* " in *" $(jq -r .number "$tmp/i.json") "*) ;; *) continue ;; esac; fi
+      judge "$tmp/i.json"
+      jq -c --arg s "$STATE" --arg w "$WHY" '{number, title, state: $s, why: $w, files: (if $s == "ready" then .mark.files else [] end),
+        labels: (.labels - ["ready", "needs-answer"])}' "$tmp/i.json" >>"$tmp/out"
+    done < <(jq -c '.[]' "$tmp/all.json")
+    w=$(elsewhere)
+    if [ -n "$json" ]; then jq -s --arg w "$w" '{note: (if $w == "" then null else $w end), issues: .}' "$tmp/out"; exit 0; fi
+    jq -r '"#\(.number) \(.state) (\(.why)): \(.title)"' "$tmp/out"
+    jq -rs 'if . == [] then "no open issue" else "total: " + (group_by(.state) | map("\(length) \(.[0].state)") | join(", ")) end' "$tmp/out"
+    [ -z "$w" ] || echo "NOTE: $w" ;;
+
+  read)
+    n=$1
+    w=$(elsewhere); [ -z "$w" ] || die "$w"
+    fetch "$n"
+    [ "$(jq -r .state "$tmp/one.json")" = OPEN ] || die "#$n is closed"
+    ! jq -e .broken "$tmp/one.json" >/dev/null || die "the marked section of #$n is damaged: the person takes it out by hand, whole"
+    t=$(text_sum "$tmp/one.json")
+    jq --arg t "$t" --arg c "$(git rev-parse "$def")" --arg at "$(now)" '{issue: .number, title, text: $t, commit: $c, at: $at, mine, own,
+      author: (.author.login // "ghost"), taken: (.mine or (.trusted and .mark.taken == $t)),
+      earlier: (if .trusted then .section else "" end), said: [.said[] | select(.me) | .body]}' "$tmp/one.json" | put "$store/$n.read.json"
+    jq -r '"#\(.number) \(.title)",
+      "opened by \(.author.login // "ghost")\(if .mine then "" else ", who cannot write to this repository" end)\(if .labels != [] then ", labels: " + (.labels | join(", ")) else "" end)",
+      "--- its text", .own,
+      (if .section != "" and .trusted then "--- settled and asked at the last check", .section else empty end),
+      (.said[] | select(.writer) | "--- comment by \(if .me then "the person" else .by end), \(.at[0:10])", .body),
+      ([.said[] | select(.writer | not)] | length | if . > 0 then "--- \(.) comments by people without write access, left out: they decide nothing" else empty end)' "$tmp/one.json" ;;
+
+  save)
+    n=$1 draft="$top/.tdd-team/ready/$1.json" seen="$store/$1.read.json"
+    [ -f "$draft" ] && [ ! -L "$draft" ] && [ ! -L "${draft%/*}" ] && [ ! -L "$top/.tdd-team" ] || die "no draft of #$n: $draft"
+    [ -f "$seen" ] || die "#$n was not read with 'issue-ready read' first"
+    jq -e 'type == "object"' "$draft" >/dev/null 2>&1 || die "$draft is not a JSON object"
+    if jq -e '.security == true' "$draft" >/dev/null; then
+      jq '{issue, title, text, state: "security"}' "$seen" | put "$store/$n.json"
+      rm -f "$draft" "$seen"
+      echo "#$n is a security problem: nothing was written to GitHub, whose issues everyone with access can read. Handle it in a private advisory (Security, Advisories)"; exit 0
+    fi
+    bad=$(jq -r '
+      # text(NAME; MAX) : what is wrong with a text, by its name and length, so that one look mends it
+      def text($n; $max): if type != "string" or (test("\\S") | not) then "\($n) is missing" elif test("\n") then "\($n) has to be one line"
+        elif length > $max then "\($n) has \(length) characters, at most \($max)" else empty end;
+      def each($n; $min; $max; f): if type != "array" then "\($n) has to be a list" elif length < $min or length > $max then "\($n) has \(length) entries, \($min) to \($max) are fine"
+        else to_entries[] | .key as $k | .value | f | "\($n)[\($k)]\(.)" end;
+      def object(f): if type != "object" then " has to be an object" else f end;
+      # a name after @ outside code calls a person: @Test, @State
+      def calls: gsub("```[^`]*```"; "") | gsub("`[^`]*`"; "") | test("(^|[^A-Za-z0-9_.])@[A-Za-z0-9]");
+      (keys - ["summary", "criteria", "files", "settled", "questions", "done", "split", "security"] | if . != [] then "unknown: \(.[0])" else empty end),
+      (.summary | text("summary"; 600)),
+      (.criteria // [] | each("criteria"; 0; 20; text(""; 600))),
+      (.files | each("files"; 1; 15; text(""; 300), (strings | select(test("^[-:/]|(^|/)[.]{1,2}(/|$)|[<>]")) | " is no path from the top of the project"))),
+      (.settled // [] | each("settled"; 0; 15; object((.question | text(".question"; 600)), (.answer | text(".answer"; 600)), (.source | text(".source"; 300)), (.quote | text(".quote"; 600))))),
+      (.questions // [] | each("questions"; 0; 8; object((.question | text(".question"; 600)), (.why | text(".why"; 800)),
+        (.options | each(".options"; 2; 5; object((.label | text(".label"; 400)), (.criteria // [] | each(".criteria"; 0; 8; text(""; 600)))))),
+        (if ([.options | arrays | .[] | objects | select(.recommended == true)] | length) != 1 then ".options: exactly one is recommended" else empty end)))),
+      (if has("done") then .done | text("done"; 300) else empty end),
+      (if has("split") then .split | each("split"; 2; 8; object((.title | text(".title"; 100)), (.body | if type != "string" or (test("\\S") | not) or length > 6000 then ".body is missing or longer than 6000 characters" else empty end))) else empty end),
+      (if has("done") and (((.questions // []) + (.split // [])) != []) then "done: then there is nothing else to ask" else empty end),
+      (if (has("done") | not) and (.criteria // []) == [] and (.questions // []) == [] then "criteria: at least one" else empty end),
+      (if [.. | strings] | any(contains("<!--") or contains("-->")) then "no hidden comments" else empty end),
+      (if [del(.files) | .. | strings] | any(calls) then "a name after @ calls a person on GitHub: put code such as @State in backticks" else empty end)' "$draft" 2>&1 | head -1)
+    [ -z "$bad" ] || die "the draft of #$n: $bad"
+    commit=$(jq -r .commit "$seen")
+    # the text becomes public. An issue that is about such a tool may name it, and a path that is in the project is only its name
+    if [ -z "$(ai_ref "$(jq -r '.title + "\n" + .own' "$seen")")" ]; then
+      t=$(jq -r '[.. | strings] | join("\n")' "$draft")
+      while IFS= read -r f; do
+        f=${f%"${f##*[!.:/]}"}
+        [ -z "$f" ] || ! git cat-file -e "$commit:$f" 2>/dev/null || t=${t//"$f"/}
+      done < <(grep -Eo '[A-Za-z0-9_./+-]*[Cc][Ll][Aa][Uu][Dd][Ee][A-Za-z0-9_./+-]*' <<<"$t" | awk '{ print length, $0 }' | sort -rnu | cut -d' ' -f2-)
+      found=$(ai_ref "$t"); [ -z "$found" ] || die "the draft of #$n mentions an AI tool ($found; so does a path that is not in the project): rephrase it"
+    fi
+    while IFS= read -r f; do
+      git cat-file -e "$commit:${f%/}" 2>/dev/null || die "the draft of #$n: files: $f is not on $def. Name files that are there, or the folder a new one goes in"
+    done < <(jq -r '.files[]' "$draft")
+    source_text() {   # source_text SOURCE : what stands there
+      local t="" a
+      if [[ $1 =~ ^#([1-9][0-9]*)$ ]]; then
+        find_repo
+        a=$(gh api "repos/${repo% *}/${repo#* }/issues/${BASH_REMATCH[1]}") || return 1
+        # a stranger's issue settles nothing
+        t=$(jq -r 'select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) | .title + "\n" + (.body // "")' <<<"$a")
+      elif [[ $1 =~ ^([^:]+):([1-9][0-9]*)$ ]]; then
+        a=${BASH_REMATCH[2]}; t=$(git show "$commit:${BASH_REMATCH[1]}" 2>/dev/null) || return 1
+        t=$(sed -n "$a,$((a + 5))p" <<<"$t")
+      elif [ "$1" = text ]; then ! jq -e .mine "$seen" >/dev/null || t=$(jq -r '.title + "\n" + .own' "$seen")
+      elif [ "$1" = comment ]; then t=$(jq -r '.said | join("\n")' "$seen")
+      elif [ "$1" = earlier ]; then t=$(jq -r .earlier "$seen")
+      else return 1; fi
+      [ -n "$t" ] && printf '%s\n' "$t" | plain
+    }
+    while IFS= read -r s; do
+      src=$(jq -r .source <<<"$s") q=$(jq -r .quote <<<"$s" | plain)
+      [ ${#q} -ge 10 ] || die "the draft of #$n: the quote of $src is too short to settle anything"
+      t=$(source_text "$src") || die "the draft of #$n: cannot read $src (<file>:<line>, #<number>, text, comment or earlier)"
+      case "$t" in *"$q"*) ;; *) die "the draft of #$n: $src does not say: $q" ;; esac
+    done < <(jq -c '.settled // [] | .[]' "$draft")
+    d=$(jq -r '.done // empty' "$draft")
+    [ -z "$d" ] || { [[ $d =~ ^(#[1-9][0-9]*|[^:]+:[1-9][0-9]*)$ ]] && source_text "$d" >/dev/null; } || die "the draft of #$n: done: nothing stands at $d"
+
+    jq -n --slurpfile d "$draft" --slurpfile s "$seen" --arg t "$(now)" '$d[0] as $d | $s[0] as $s
+      | {issue: $s.issue, title: $s.title, text: $s.text, commit: $s.commit, at: $s.at, asked_at: $t, state: "checked", taken: ($s.taken and ($s.mine | not)),
+         summary: $d.summary, criteria: ($d.criteria // []), files: $d.files, settled: ($d.settled // []), done: $d.done, split: ($d.split // []), made: [], answers: {},
+         questions: (
+          (if $s.taken then [] else [{id: "take", question: "Take this on?", why: "\($s.author) opened it and cannot write to this repository.",
+            options: [{key: "yes", label: "Yes, as it is written now", recommended: true}, {key: "no", label: "No, close it as not planned"}]}] end)
+          + (if $d.done then [{id: "done", question: "Is this done already?", why: "It shows at \($d.done).",
+            options: [{key: "close", label: "Yes, close it", recommended: true}, {key: "open", label: "No, something is still missing"}]}] else [] end)
+          + (if $d.split then [{id: "split", question: "Split it?", why: "Too big for one pull request. The parts: \($d.split | map(.title) | join("; ")).",
+            options: [{key: "split", label: "Yes, one issue for each part, and close this one", recommended: true}, {key: "whole", label: "No, keep it whole"}]}] else [] end)
+          + [($d.questions // []) | to_entries[] | {id: "q\(.key + 1)", question: .value.question, why: .value.why,
+              options: [.value.options | to_entries[] | {key: ("abcde"[.key:.key + 1]), label: .value.label, recommended: (.value.recommended == true), criteria: (.value.criteria // [])}]}])}' | put "$store/$n.json"
+    publish "$n" || { rm -f "$store/$n.json"; exit 1; }   # nothing was asked: the draft stays, for another save
+    rm -f "$draft" "$seen" ;;
+
+  questions)
+    if [ $# -eq 0 ]; then
+      for f in "$store"/*.json; do n=${f##*/}; n=${n%.json}; if num "$n" && jq -e '.state == "checked"' "$f" >/dev/null 2>&1; then args[${#args[@]}]=$n; fi; done
+    else for n in "$@"; do [ "$(jq -r .state "$store/$n.json" 2>/dev/null)" = checked ] || die "no questions of #$n are recorded here"; args[${#args[@]}]=$n; done; fi
+    : >"$tmp/q"
+    [ ${#args[@]} -eq 0 ] || while IFS= read -r n; do ask "$n"; done < <(printf '%s\n' "${args[@]}" | sort -n) >"$tmp/q"
+    if [ -s "$tmp/q" ]; then cat "$tmp/q"; else echo "no open question"; fi ;;
+
+  answer)
+    issues=""
+    for a in "${args[@]}"; do   # all of them first: a wrong one changes nothing
+      n=${a%%:*} q=${a#*:} k=""; [[ $q != *=* ]] || { k=${q#*=} q=${q%%=*}; }
+      [ "$(jq -r .state "$store/$n.json" 2>/dev/null)" = checked ] || die "no questions of #$n are recorded here"
+      jq -e --arg q "$q" --arg k "$k" 'any(.questions[]; .id == $q and ($k == "" or any(.options[]; .key == $k)))' "$store/$n.json" >/dev/null || die "#$n has no question or option $q${k:+=$k}"
+      case " $issues " in *" $n "*) ;; *) issues="$issues $n" ;; esac
+    done
+    if [ -n "$text" ]; then
+      bad=$(printf '%s\n' "$text" ${crit[@]+"${crit[@]}"} | jq -Rrs 'if contains("<!--") or contains("-->") then "no hidden comments"
+        elif gsub("`[^`]*`"; "") | test("(^|[^A-Za-z0-9_.])@[A-Za-z0-9]") then "put code such as @State in backticks" else empty end')
+      [ -z "$bad" ] || die "$bad"
+    fi
+    for a in "${args[@]}"; do
+      n=${a%%:*} q=${a#*:} k=""; [[ $q != *=* ]] || { k=${q#*=} q=${q%%=*}; }
+      jq --arg q "$q" --arg k "$k" --arg t "$text" --arg w "$words" --arg at "$(now)" '.answers[$q] = ({words: $w, at: $at}
+        + (if $k != "" then {choice: $k} else {text: $t, criteria: $ARGS.positional} end))' "$store/$n.json" --args ${crit[@]+"${crit[@]}"} | put "$store/$n.json"
+    done
+    rc=0; for n in $issues; do publish "$n" || rc=1; done
+    exit $rc ;;
+esac
+exit 0
