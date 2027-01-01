@@ -794,5 +794,15 @@ echo "test.skip('works', () => { expect(1).toBe(1) })" >"$proj/test/knot.test.ts
 expect_out 'reviews: complexity' 'review: 1 of 1 functions over 8: /tdd-team:cyclomatic-complexity-review'
 expect_out 'reviews: tests' 'SKIPPED 1, NAME 1: /tdd-team:tests-review'
 
+# --- "mutation": false: no tool, no configuration, no offer; --force keeps the choice ----------------------------
+for s in swift flutter typescript; do
+  fresh; mkdir -p "$proj/.claude"; echo "{\"mutation\": false, \"stack\": \"$s\"}" >"$proj/.claude/paths.json"
+  run --install-mutation --force; expect_code "no mutation, $s" 0 $?
+  expect_same "no mutation, $s: nothing but the refusal" 1 "$(grep -ci 'mutat' "$tmp/out")"; expect_out "no mutation, $s: says why" 'turned off here'
+  expect_same "no mutation, $s: kept by --force" '[false,null]' "$(jq -c '[.mutation, .commands.mutation]' "$proj/.claude/paths.json")"
+  expect_absent "no mutation, $s: no Stryker configuration" "$proj/stryker.config.json"; expect_lacks "no mutation, $s: CLAUDE.md" "$(md)" 'utation'
+  run; expect_lacks "no mutation, $s: a rerun offers nothing" "$(cat "$tmp/out")" 'utation'
+done
+
 echo "tdd-init tests: $pass passed, $fail failed ($("$shell" -c 'echo "bash $BASH_VERSION"'))"
 [ "$fail" -eq 0 ]

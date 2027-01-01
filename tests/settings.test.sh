@@ -113,6 +113,12 @@ echo '{"stack": "swift", "coverage_mins": {"Packages/Core/Sources/": 90, "App": 
 echo '{"stack": "swift", "mutation_mac": ["App/Core", "App/Price.swift"]}' | shared
 is 'App/Price.swift' "$(get '.mutation_mac[1]')" 'folders and single files'
 
+for v in '"off"' 0 null '{}'; do echo "{\"stack\": \"swift\", \"mutation\": $v}" | shared; has 'mutation must be false' "$(run json)" "mutation: $v"; done
+M='"commands": {"mutation": "muter run", "lint": "l"}, "mutation_packages": ["P"], "mutation_mac": ["A"], "mutation_device": "iPhone 17", "mutation_min": 70'
+echo "{\"stack\": \"swift\", \"mutation\": false, $M}" | shared
+is '{"stack":"swift","mutation":false,"commands":{"lint":"l"}}' "$(run json | jq -c 'del(.complexity_max, .campaign)')" 'mutation testing turned off: no reader sees any of its settings'
+echo "{\"stack\": \"swift\", \"devices\": [\"iPhone 17\"], \"mutation\": true, $M}" | shared; is 'muter run' "$(get .commands.mutation)" 'true is the same as leaving it out'
+
 # --- the local file --------------------------------------------------------------------------------------
 shared <<'J'
 {"stack": "swift", "coverage_min": 75, "coverage_changed_min": 80, "values": {"scheme": "MyApp"}, "devices": ["iPhone 17"],
@@ -218,6 +224,8 @@ has 'paths.local.json' "$out" 'and names it'
 no_local
 echo '{"stack": "typescript", "commands": {"test": "{tool:fakebun} test"}}' | shared
 is "<$tmp/bin/fakebun><test>" "$(cd "$proj" && TDD_DEVICE_SLOTS="$tmp/slots" "$shell" "$T/device-run" test | tail -1)" 'device-run runs the resolved command'
+
+echo '{"stack": "swift"}' | shared; mine <<<'{"mutation": false}'; has 'mutation can only be set in paths.json' "$(run json)" 'turned off for everyone, never by one computer'
 
 echo "settings tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

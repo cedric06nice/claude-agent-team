@@ -11,6 +11,7 @@ Run this in a plain `claude` session, not under `claude --agent orchestrator` (`
 
 ## 1. Pick the files
 `"${CLAUDE_PLUGIN_ROOT}/scripts/code-audit" mutation $ARGUMENTS` lists the source files no recorded mutation run has covered, those with the most decisions first. No `.claude/paths.json` → tell me to run `/tdd-team:init` first, and stop. `AUDIT: nothing found` → say so and stop. An `UNREAD` file was not scanned: name it.
+- `turned off` → the project chose no mutation testing (`"mutation": false` in `.claude/paths.json`). Say so, and that removing that line brings it back, and stop.
 - `no mutation tool` → tell me `/tdd-team:init` sets it up, and stop.
 - The last word says how a file is mutated: `package` and `mac` take seconds per mutant, `app` runs the simulator for each one and can take an hour per file. Say so. Offer the fast ones first, and name the `app` files that hold logic only and could move to `mutation_mac` ("Mutation testing" in the plugin repository's README).
 

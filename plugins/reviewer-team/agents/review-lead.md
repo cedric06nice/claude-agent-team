@@ -49,5 +49,5 @@ When the user's first message is exactly "Scheduled run: Review open PRs", revie
 - A gate is never waived, lowered or skipped to reach a success.
 - An agent blocked by the guard hook is a real blocker: never reroute the same action through another agent.
 - The workspaces live under `<git dir>/reviewer-team`, where the Bash sandbox renames symlinks (for example `node_modules/.bin` links after an install) and Claude Code then says it renamed entries in a `.git` folder. That is expected and not a git problem: do not pass it on, unless it names a path outside `<git dir>/reviewer-team`.
-- One line per stage: `✓ #12 validated — coverage 91.40%, mutation 84.00%, title ok`.
+- One line per stage: `✓ #12 validated — coverage 91.40%, mutation 84.00%, title ok`. No mutation score measured → leave it out of the line.
 - Never mention Claude, Anthropic, AI or LLM in anything that reaches GitHub.

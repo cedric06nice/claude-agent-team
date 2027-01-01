@@ -71,6 +71,9 @@ class Audit:
 
     # --- mutation ---------------------------------------------------------------
     def mutation(self, evidence):
+        if self.cfg.get("mutation") is False:
+            print("AUDIT: turned off (\"mutation\": false in .claude/paths.json)")
+            return 0
         if not (self.cfg.get("commands") or {}).get("mutation"):
             print("AUDIT: no mutation tool (commands.mutation in .claude/paths.json)")
             return 0
