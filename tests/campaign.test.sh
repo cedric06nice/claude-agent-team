@@ -26,14 +26,15 @@ cat >"$tmp/bin/gh" <<'EOS'
 #!/usr/bin/env bash
 case "$1 $2" in
   "auth status") [ -n "${GH_OUT:-}" ] && exit 1; echo "Logged in"; exit 0 ;;
-  "issue view") cat "$GH_DIR/issue-$3" 2>/dev/null || echo OPEN; exit 0 ;;
-  "issue close") echo CLOSED >"$GH_DIR/issue-$3"; exit 0 ;;
+  # kept in the shared git folder, which the sandbox below lets a session write
+  "issue view") cat "$GH_ISSUES/issue-$3" 2>/dev/null || echo OPEN ;;
+  "issue close") echo CLOSED >"$GH_ISSUES/issue-$3" ;;
   "pr view") f="$GH_DIR/pr-${3//\//_}"; [ -f "$f" ] || exit 1
     case "$*" in *headRefOid*) cat "$f" ;; *) jq -r .state "$f" ;; esac ;;
   *) exit 9 ;;
 esac
 EOS
-chmod +x "$tmp/bin/gh"; export PATH="$tmp/bin:$PATH" GH_DIR="$tmp"
+chmod +x "$tmp/bin/gh"; export PATH="$tmp/bin:$PATH" GH_DIR="$tmp" GH_ISSUES="$tmp/app/.git"
 
 git init -q --bare -b main "$tmp/origin.git"
 proj="$tmp/app"
@@ -84,9 +85,9 @@ out=$(run unit c1 two --issue 20,21 --branch feat/20-two --files src/two.ts); is
 Y2=(--words 'yes, go' --source https://claude.ai/x)
 out=$(run already-done c1 30 --why 'src/shared.ts:2 has it'); is 0 $? "already done: $out"; has 'Issue #30 needs no work: src/shared.ts:2 has it' "$(run status c1)" 'shown with the plan'
 run already-done c1 12 --why x >/dev/null; is 1 $? 'not one a unit works on'; run already-done c1 31 >/dev/null; is 2 $? 'why is asked'
-out=$(run close-issue c1 31 "${Y2[@]}"); is 1 $? "one the plan does not name: $out"; [ ! -e "$tmp/issue-31" ] && ok || ko 'stays open'
+out=$(run close-issue c1 31 "${Y2[@]}"); is 1 $? "one the plan does not name: $out"; [ ! -e "$GH_ISSUES/issue-31" ] && ok || ko 'stays open'
 run close-issue c1 30 >/dev/null; is 2 $? 'the yes is recorded'
-out=$(run close-issue c1 30 "${Y2[@]}"); is 0 $? "closed: $out"; is CLOSED "$(cat "$tmp/issue-30")" 'on GitHub'; has '(closed)' "$(run status c1)" 'and in the record'
+out=$(run close-issue c1 30 "${Y2[@]}"); is 0 $? "closed: $out"; is CLOSED "$(cat "$GH_ISSUES/issue-30")" 'on GitHub'; has '(closed)' "$(run status c1)" 'and in the record'
 # --- what may start -------------------------------------------------------------------------------------------------
 out=$(run next c1); has 'START u1' "$out" 'next: u1'; has 'START u2' "$out" 'next: u2'; hasnt 'START sec1' "$out" 'two at once'
 has 'WAIT u3: u1' "$out" 'u3 waits for the merge'; has 'WAIT u4: u1' "$out" 'u4 waits for commits to stack on'
