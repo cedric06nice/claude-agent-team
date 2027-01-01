@@ -98,6 +98,7 @@ for area in mutation architecture concurrency dead-code; do
   case "$found" in
     "") cannot "$area: $(head -n 1 <<<"$out")"; continue ;;
     "nothing found"*) ok "$area: nothing found${found#nothing found}"; continue ;;
+    "turned off"*) continue ;;   # the project wants no mutation testing: nothing to say about it
     "no mutation tool"*) work "$area: $found"; echo "  run: /tdd-team:init"; continue ;;
   esac
   # a name only a framework may call is no reason to run a review

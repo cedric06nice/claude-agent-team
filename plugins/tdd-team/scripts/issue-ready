@@ -4,10 +4,12 @@
 #
 #   issue-ready list [--json] [N...]      every open issue (or those), one line each: its state and why
 #   issue-ready read N                    one issue as the issue-checker agent reads it: its text, what was decided before,
-#                                         and the comments of people who can write to the repository
+#                                         and the comments of people who can write to the repository. A closed one too, to
+#                                         see what was decided in it: it cannot be saved
 #   issue-ready save N                    the agent's draft (.tdd-team/ready/N.json) goes on the issue: ready, or what to ask
 #   issue-ready questions [N...]          the questions that are open here, to show the person
 #   issue-ready answer N:Q=KEY... --words TEXT          the person's choices, several at once
+#   issue-ready answer N:Q=KEY --criterion TEXT... --words TEXT    one choice, and what they want besides
 #   issue-ready answer N:Q --text TEXT [--criterion TEXT]... --words TEXT    an answer that is none of the options
 #
 # States in list: ready; answer (the person has open questions, recorded here); check (the agent has to read it: new, or
@@ -30,7 +32,7 @@ export LC_ALL=C GIT_LITERAL_PATHSPECS=1
 
 usage() {
   echo "usage: issue-ready list [--json] [N...] | read N | save N | questions [N...]" >&2
-  echo "       | answer N:Q=KEY... --words TEXT | answer N:Q --text TEXT [--criterion TEXT]... --words TEXT" >&2
+  echo "       | answer N:Q=KEY... --words TEXT | answer N:Q=KEY --criterion TEXT... --words TEXT | answer N:Q --text TEXT [--criterion TEXT]... --words TEXT" >&2
   exit 2
 }
 die() { echo "issue-ready: $*" >&2; exit 1; }
@@ -55,7 +57,7 @@ case "$cmd" in
     done
     [ ${#args[@]} -gt 0 ] && [ -n "$words" ] || usage
     if [ -n "$text" ]; then [ ${#args[@]} -eq 1 ] && [[ ${args[0]} =~ :q[0-9]+$ ]] || usage
-    else [ ${#crit[@]} -eq 0 ] || usage; for a in "${args[@]}"; do [[ $a == *=* ]] || usage; done; fi ;;
+    else [ ${#crit[@]} -eq 0 ] || { [ ${#args[@]} -eq 1 ] && [[ ${args[0]} =~ :q[0-9]+= ]]; } || usage; for a in "${args[@]}"; do [[ $a == *=* ]] || usage; done; fi ;;
   *) usage ;;
 esac
 [ "$cmd" = answer ] || for a in "$@"; do num "$a" || usage; done
@@ -143,10 +145,11 @@ moved() {   # moved COMMIT FILE... : which of those files are not what they were
   [ $# -eq 0 ] || git diff --name-only --no-renames "$c" "$def" -- "$@" | head -3 | paste -sd ',' - | sed 's/,/, /g'
 }
 in_campaign() {   # in_campaign N : the unit that works on it
-  local f u
+  local f u w
   for f in "$common"/tdd-team/campaigns/*/units.json; do
     [ -f "$f" ] || continue
-    u=$(jq -r --argjson n "$1" '[.[] | select((.issues // [] | index($n)) and .state != "cleaned")][0].unit // empty' "$f")
+    w=0; [[ ! $f =~ /daily-[0-9]+-[0-9]+/units[.]json$ ]] || w=1   # what a daily run gave up is free again: it keeps its own list
+    u=$(jq -r --argjson n "$1" --argjson d "$w" '[.[] | select((.issues // [] | index($n)) and .state != "cleaned" and ($d == 0 or .state != "failed"))][0].unit // empty' "$f")
     [ -z "$u" ] || { f=${f%/units.json}; echo "campaign ${f##*/}/$u"; return; }
   done
 }
@@ -185,12 +188,13 @@ render() {   # render RECORD STATE : its text, without the marker lines
     | ([.questions[] | . as $q | $r.answers[$q.id] // empty | . as $a | {q: $q, a: $a, o: ([$q.options[] | select(.key == $a.choice)][0])}]) as $done
     | ([.questions[] | select(.id as $q | $r.answers | has($q) | not)]) as $open
     | (.criteria + [$done[] | (.o.criteria // [])[], (.a.criteria // [])[]]) as $crit
+    | {text: "this issue", comment: "a comment here", earlier: "settled here before"} as $here
     | (if $st == "ready" then "## Ready to build" else "## Needs an answer" end),
       "",
       "**What changes:** \(.summary)",
       (if $crit != [] then "", "**Done when:**", ($crit[] | "- \(.)") else empty end),
-      (if (.settled + $done) != [] then "", "**Settled:**", (.settled[] | "- \(.question) \(.answer) (\(.source))"),
-        ($done[] | "- \(.q.question) \(.o.label // .a.text)") else empty end),
+      (if (.settled + $done) != [] then "", "**Settled:**", (.settled[] | "- \(.question) \(.answer) (\($here[.source] // .source))"),
+        ($done[] | "- \(.q.question) \(.o.label // .a.text) (decided by the owner)") else empty end),
       (if $open != [] then "", "**Open:**", ($open[] | "- \(.question)", (.options[] | "  - \(.label)\(if .recommended then " (recommended)" else "" end)")) else empty end)' "$1"
 }
 labels() {   # labels N ADD REMOVE ARGS... : gh issue edit, with both labels made when the repository lacks them
@@ -261,7 +265,7 @@ case "$cmd" in
       printf '%s\n' "$line" >"$tmp/i.json"
       if [ $# -gt 0 ]; then case " $* " in *" $(jq -r .number "$tmp/i.json") "*) ;; *) continue ;; esac; fi
       judge "$tmp/i.json"
-      jq -c --arg s "$STATE" --arg w "$WHY" '{number, title, state: $s, why: $w, files: (if $s == "ready" then .mark.files else [] end),
+      jq -c --arg s "$STATE" --arg w "$WHY" '{number, title, state: $s, why: $w, was: .mark.state, at: (.mark.at // ""), files: (if $s == "ready" then .mark.files else [] end),
         labels: (.labels - ["ready", "needs-answer"])}' "$tmp/i.json" >>"$tmp/out"
     done < <(jq -c '.[]' "$tmp/all.json")
     w=$(elsewhere)
@@ -274,12 +278,13 @@ case "$cmd" in
     n=$1
     w=$(elsewhere); [ -z "$w" ] || die "$w"
     fetch "$n"
-    [ "$(jq -r .state "$tmp/one.json")" = OPEN ] || die "#$n is closed"
-    ! jq -e .broken "$tmp/one.json" >/dev/null || die "the marked section of #$n is damaged: the person takes it out by hand, whole"
+    closed=""; [ "$(jq -r .state "$tmp/one.json")" = OPEN ] || closed=1
+    [ -n "$closed" ] || ! jq -e .broken "$tmp/one.json" >/dev/null || die "the marked section of #$n is damaged: the person takes it out by hand, whole"
     t=$(text_sum "$tmp/one.json")
-    jq --arg t "$t" --arg c "$(git rev-parse "$def")" --arg at "$(now)" '{issue: .number, title, text: $t, commit: $c, at: $at, mine, own,
+    if [ -n "$closed" ]; then rm -f "$store/$n.read.json"; echo "#$n is closed: for what was decided in it, not to be checked"
+    else jq --arg t "$t" --arg c "$(git rev-parse "$def")" --arg at "$(now)" '{issue: .number, title, text: $t, commit: $c, at: $at, mine, own,
       author: (.author.login // "ghost"), taken: (.mine or (.trusted and .mark.taken == $t)),
-      earlier: (if .trusted then .section else "" end), said: [.said[] | select(.me) | .body]}' "$tmp/one.json" | put "$store/$n.read.json"
+      earlier: (if .trusted then .section else "" end), said: [.said[] | select(.me) | .body]}' "$tmp/one.json" | put "$store/$n.read.json"; fi
     jq -r '"#\(.number) \(.title)",
       "opened by \(.author.login // "ghost")\(if .mine then "" else ", who cannot write to this repository" end)\(if .labels != [] then ", labels: " + (.labels | join(", ")) else "" end)",
       "--- its text", .own,
@@ -390,7 +395,7 @@ case "$cmd" in
       jq -e --arg q "$q" --arg k "$k" 'any(.questions[]; .id == $q and ($k == "" or any(.options[]; .key == $k)))' "$store/$n.json" >/dev/null || die "#$n has no question or option $q${k:+=$k}"
       case " $issues " in *" $n "*) ;; *) issues="$issues $n" ;; esac
     done
-    if [ -n "$text" ]; then
+    if [ -n "$text" ] || [ ${#crit[@]} -gt 0 ]; then
       bad=$(printf '%s\n' "$text" ${crit[@]+"${crit[@]}"} | jq -Rrs 'if contains("<!--") or contains("-->") then "no hidden comments"
         elif gsub("`[^`]*`"; "") | test("(^|[^A-Za-z0-9_.])@[A-Za-z0-9]") then "put code such as @State in backticks" else empty end')
       [ -z "$bad" ] || die "$bad"
@@ -398,7 +403,7 @@ case "$cmd" in
     for a in "${args[@]}"; do
       n=${a%%:*} q=${a#*:} k=""; [[ $q != *=* ]] || { k=${q#*=} q=${q%%=*}; }
       jq --arg q "$q" --arg k "$k" --arg t "$text" --arg w "$words" --arg at "$(now)" '.answers[$q] = ({words: $w, at: $at}
-        + (if $k != "" then {choice: $k} else {text: $t, criteria: $ARGS.positional} end))' "$store/$n.json" --args ${crit[@]+"${crit[@]}"} | put "$store/$n.json"
+        + (if $k != "" then {choice: $k} else {text: $t} end) + {criteria: $ARGS.positional})' "$store/$n.json" --args ${crit[@]+"${crit[@]}"} | put "$store/$n.json"
     done
     rc=0; for n in $issues; do publish "$n" || rc=1; done
     exit $rc ;;

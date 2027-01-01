@@ -37,7 +37,7 @@ if [ -z "$agent" ]; then
   session=$(jq -r '.session_id // empty' <<<"$input")
   [ -n "$session" ] || exit 0
   said=$(jq -r '.tool_input.command // empty' <<<"$input")
-  start_re="/scripts/unit\"? start " lead_re="/scripts/campaign\"? (new|lead) ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
+  start_re="/scripts/(unit\"? start |daily\"? begin)" lead_re="/scripts/campaign\"? (new|lead) ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
   swap_re="/scripts/campaign\"? new ([a-z0-9][a-z0-9._-]*) --replaces ([a-z0-9][a-z0-9._-]*)[[:space:]]*$"
   # only a linked worktree can be a unit's
   if [ "$gd" != "$common" ] && [[ $said =~ $start_re ]]; then
@@ -57,8 +57,9 @@ if [ -z "$agent" ]; then
   if [ -n "${swapped:-}" ] && [ ! -f "$common/tdd-team/campaigns/$leads/units.json" ]; then leads=$swapped; fi
   if [ "$(cat "$gd/tdd-team/unit-session" 2>/dev/null)" = "$session" ]; then agent=unit-session
   elif [ "$leader" = "$session" ] && [ -f "$common/tdd-team/campaigns/$leads/units.json" ]; then agent=conductor; fi
-  # any other session is held to one rule, for one call: what it records as the person's answer about an issue
-  ready_re="/scripts/issue-ready\"?[[:space:]]+answer([[:space:]]|$)"
+  # any other session is held to one rule, for two calls: what it records as the person's answer about an issue, or as
+  # their standing yes to the daily run
+  ready_re="/scripts/(issue-ready\"?[[:space:]]+answer|daily\"?[[:space:]]+allow)([[:space:]]|$)"
   if [ -z "$agent" ] && [[ $said =~ $ready_re ]]; then agent=issue-session; fi
   [ -n "$agent" ] || exit 0
 fi
@@ -421,7 +422,7 @@ SPLIT_ERR=""
 plugin_root=$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P)
 plugin_script() {   # plugin_script NAME : NAME is one of this plugin's command scripts
   case "$1" in
-    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|take-reference|tidy|unit|complexity|test-audit|project-map|gate|issue-ready) return 0 ;;
+    tdd-changelog|tdd-init|tdd-issue|tdd-release|tdd-report|tdd-review|test-select|diff-coverage|mutation-files|wait-result|artifact|devices|device-run|campaign|preflight|settings|drop-file|take-reference|tidy|unit|complexity|test-audit|project-map|gate|issue-ready|daily) return 0 ;;
   esac
   return 1
 }
@@ -1211,14 +1212,14 @@ case "${W[0]}" in
           [ "$(settings_mutation_group "$f")" = "$(settings_mutation_group "${W[$((k + 1))]}")" ] \
             || deny "${W[$((k + 1))]} and $f need a run each, because a package is mutated by its own tests, and mutation_mac by the app's on the Mac: \"$plugin_root/scripts/mutation-files\" --runs prints the commands"
         done
-        [ -n "$(cfgcmd mutation)" ] || deny "paths.json has no commands.mutation"
+        [ -n "$(cfgcmd mutation)" ] || deny "mutation testing is off here: paths.json has no commands.mutation, or \"mutation\": false"
         allow_outside "${W[@]}" ;;
       *) deny "only 'device-run [--timeout <min>] test | coverage | test_targeted <ids> | suite:<name> [<ids>] | mutation [--changed] <files>'" ;;
     esac ;;
   campaign)
     sub=${W[1]:-}
     case "$role:$sub" in
-      *:take|*:restacked) deny "campaign $sub is run by unit start and unit restack only" ;;
+      *:take|*:restacked|*:leave) deny "campaign $sub is run by unit start, unit restack and daily only" ;;
       conductor:approve|unit-session:approve)
         since=$(jq -r --arg u "${W[3]:-}" '.[] | select(.unit == $u) | .ready_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/units.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} is not waiting for approval"
@@ -1273,7 +1274,7 @@ case "${W[0]}" in
   issue-ready)
     case "$role:${W[1]:-}" in
       issue-checker:read) [ "${#W[@]}" -eq 3 ] || deny "only 'issue-ready read <number>'"; allow ;;
-      campaign-planner:list|conductor:list|conductor:read|conductor:save|conductor:questions) allow ;;
+      campaign-planner:list|unit-session:list|unit-session:save|conductor:list|conductor:read|conductor:save|conductor:questions) allow ;;
       conductor:answer|issue-session:answer)   # one yes may settle several questions: it was written after the last of them
         since=""
         for ((k = 2; k < ${#W[@]}; k++)); do
@@ -1289,6 +1290,19 @@ case "${W[0]}" in
         allow ;;
     esac
     deny "$role may not run 'issue-ready ${W[1]:-}': /tdd-team:ready gets issues ready, in a session with the person" ;;
+  daily)   # the run that pushes without asking: its yes is the person's own sentence, and the run never sets its own limits
+    case "$role:${W[1]:-}" in
+      *:allow)
+        since=$(jq -r '.proposed_at // empty' "$(git_common "$root")/tdd-team/daily/terms.json" 2>/dev/null)
+        [ -n "$since" ] || deny "nothing was proposed yet: daily propose first, and show the person what it prints"
+        [ "${#W[@]}" -eq 4 ] && [ "${W[2]}" = --words ] || deny "only 'daily allow --words <their exact words>'"
+        said_by_person "${W[3]}" "$since" || deny "--words must be the person's own sentence, exactly as they typed it in this session after the limits were shown. A choice on a card, a scheduled prompt or a message from another session does not count"
+        allow ;;
+      unit-session:begin|unit-session:take) copy_ignored; allow ;;
+      unit-session:next|unit-session:approve|unit-session:park) start_outside devices delete; allow ;;   # when it leaves a branch, its simulators go
+      unit-session:redo|unit-session:status|unit-session:stop|conductor:status) allow ;;
+    esac
+    deny "$role may not run 'daily ${W[1]:-}'" ;;
   preflight)
     [ "$role" = conductor ] || deny "only the conductor runs the preflight"
     [ "${#W[@]}" -eq 1 ] || { [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = --quick ]; } || deny "only 'preflight' or 'preflight --quick'"

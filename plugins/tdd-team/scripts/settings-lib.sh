@@ -17,6 +17,7 @@
 #
 # The local file may set devices, mutation_device, campaign, values and tools, and may raise a quality gate. It can never lower
 # one, nor change a command, a folder or the release mode.
+# "mutation": false (paths.json only) turns mutation testing off: every mutation setting is then left out of cfg_json.
 # Written for bash 3.2 (macOS /bin/bash).
 # shellcheck disable=SC2016,SC2034  # jq programs use $names; the cfg_* results are read by the sourcing script
 
@@ -61,6 +62,7 @@ SETTINGS_LOCAL_CHECK='
 SETTINGS_CHECK='
   if type != "object" then "it is not a JSON object" else
     (if has("boy_scout") and ((.boy_scout | type) != "boolean") then "boy_scout must be true or false" else empty end),
+    (if has("mutation") and ((.mutation | type) != "boolean") then "mutation must be false (no mutation testing at all) or true; the command goes in commands.mutation" else empty end),
     (if has("complexity_max") and ((.complexity_max | type) != "number" or .complexity_max < 1 or .complexity_max != (.complexity_max | floor)) then "complexity_max must be a whole number, 1 or more" else empty end),
     (if has("unit_max_files") and ((.unit_max_files | type) != "number" or .unit_max_files < 0 or .unit_max_files != (.unit_max_files | floor)) then "unit_max_files must be a whole number of files, or 0 for no limit" else empty end),
     (if has("modules") and ((.modules | type) != "array" or (.modules | map(type != "string" or . == "") | any)) then "modules must be a list of folder globs (\"App/Features/*\")" else empty end),
@@ -140,6 +142,10 @@ settings_load() {
       + (if $l.values or .values then {values: ((.values // {}) + ($l.values // {}))} else {} end)
       + (if $l.tools then {tools: $l.tools} else {} end)' <<<"$cfg_json")
   fi
+
+  # "mutation": false: no reader of the settings sees a mutation setting any more, so none of them has a case for it
+  cfg_json=$(jq 'if .mutation == false then del(.mutation_packages, .mutation_mac, .mutation_device, .mutation_min)
+    | (if (.commands | type) == "object" then del(.commands.mutation) else . end) else . end' <<<"$cfg_json")
 
   if jq -e 'has("mutation_device") and ((.devices | arrays | length) // 0) == 0' <<<"$cfg_json" >/dev/null; then
     cfg_err="${cfg_local:-$file}: mutation_device needs a \"devices\" list, which gives each branch its own simulators"; return 1

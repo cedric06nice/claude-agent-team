@@ -46,6 +46,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/tdd-review.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/tdd-issue.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/issue-ready.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/daily.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/reviewer-guard.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-gh.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/review-merge.test.sh ${{ matrix.shell }}
@@ -59,6 +60,7 @@ jobs:
       - run: ${{ matrix.shell }} tests/diff-coverage.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/complexity.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/code-audit.test.sh ${{ matrix.shell }}
+      - run: ${{ matrix.shell }} tests/project-map.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/project-review.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/wait-result.test.sh ${{ matrix.shell }}
       - run: ${{ matrix.shell }} tests/artifact.test.sh ${{ matrix.shell }}

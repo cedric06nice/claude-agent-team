@@ -11,9 +11,9 @@ Issue numbers, a few at most. For one that was checked before, also why it is ch
 
 ## Steps, for each issue
 1. `"${CLAUDE_PLUGIN_ROOT}/scripts/issue-ready" read <n>` prints its text, what was settled at the last check, and the comments that count. Refused because of the checkout → stop, and hand back what it says.
-2. Read the code it is about, and the docs that describe it (`find`, `grep`). What holds much data is counted, never printed whole. Then answer:
+2. Read the code it is about, and the docs that describe it (`find`, `grep -rn 'word' src --include='*.ts'`, the pattern after `--include=` in quotes too). What holds much data is counted, never printed whole. Then answer:
    - **Is the problem still there?** Already built or fixed on this code → `done`, with the line that shows it.
-   - **Was the opposite decided before?** Search the docs, the comments next to the code, `git log --oneline -- <file>` and the closed issues and pull requests on the same thing (`gh issue list --state closed --search '<words>' --json number,title`). An issue that reverses a written decision is never ready by itself: ask, and name the decision and where it stands.
+   - **Was the opposite decided before?** Search the docs, the comments next to the code, `git log --oneline -- <file>` and the closed issues and pull requests on the same thing (`gh issue list --state closed --search '<words>' --json number,title`). What was said in a closed issue: the `read` of step 1 works for it too. An issue that reverses a written decision is never ready by itself: ask, and name the decision and where it stands.
    - **Is the expected result clear?** Two readings of a sentence, a text, a limit or a default nobody gives, what happens on empty, wrong or refused input, an "or" between two solutions.
    - **Can a test tell that it is done?** Every criterion names something a test or a look at the screen can check.
    - **Is it one pull request?** More production files than `unit_max_files` of `.claude/paths.json` (15 without it), or parts that are useful by themselves → `split`.

@@ -49,6 +49,7 @@ Every script is plain bash (written for bash 3.2) in `scripts/`, readable as com
 | `campaign` | the conductor; a unit's session (`ready`, `may-push`, `approve`); planner reads (`check`, `status`, `doctor`) | the campaign record: units, their order, states and approvals, and the clean-up after a merge; `pull` brings the main checkout up to date (forward only, never over uncommitted work), `close-issue` closes an issue the approved plan calls done; `check` needs git 2.20+, `gh auth` and jq | GitHub API (`gh auth status`, `gh pr view`, `gh issue close`), git remote (`pull`) | `<git common dir>/tdd-team/campaigns/<id>/`; `pull` moves the main checkout; `clean` deletes the merged unit's branch and simulators, and the files it recorded in its worktree |
 | `issue-ready` | `/tdd-team:ready`; issue-checker (`read`), campaign-planner (`list`) | says which open issues can be built as written, and puts the check's result on them: one marked section and the label `ready` or `needs-answer`; on your answer also closes an issue, or makes one for each part of a big one | git remote (`list`), GitHub API (`gh api graphql`, `gh issue edit`, `close`, `create`, `gh label create`) | `<git common dir>/tdd-team/ready/` |
 | `unit` | a unit's session; the conductor (`decide`, `answer`, `status`); campaign-decider (`settle`); unit-checker (`checked`) | takes a unit in its worktree, its status, questions and answers, the check that its commit is finished, the move onto a default branch that went on before the full check (`catch-up`), and that of a stacked one (`restack`) | git remote (`start`, `catch-up`, `restack`), GitHub API (`settle`: `gh issue view`) | `<git common dir>/tdd-team/campaigns/<id>/<unit>/`, the unit's own branch |
+| `daily` | `/tdd-team:daily`: you (`propose`, `allow`, `stop`, `status`), and the run itself | the run that works ready issues one by one: your standing yes, the next issue no open pull request is related to, what may be pushed, what is parked or kept back, when the run ends | git remote (`git fetch`), GitHub API (`gh pr list`, `gh pr view`, and what `issue-ready list` and `campaign` read) | `<git common dir>/tdd-team/daily/`; puts its own worktree on another branch, and sets uncommitted work of a parked issue aside in `git stash` |
 | `install-commands` | you, optional | links the commands above into a folder inside your home folder (default `~/.local/bin`), `--uninstall` removes them | none | symlinks in that folder |
 
 ## Settings: shared, local and calculated
@@ -199,7 +200,7 @@ UI tests get a suite marked `"final": true`, whose `paths` say which tests are i
 ```
 
 - The verifier runs a final suite whole, once, after everything else has passed, on the last commit before approval, and again only when that commit changes. The guard refuses it to every other agent.
-- While the work goes on, only a UI test the branch itself changed runs: test-select lists it as `FINAL_TEST` with a `FINAL_COMMAND`. A changed source file never selects a UI test, and a UI test closes no `GAP`.
+- While the work goes on, only a UI test the branch itself changed runs, and only when its own files changed since its last run: after a pass it waits for the final suite, after a failure it runs again once nothing else fails: test-select lists it as `FINAL_TEST` with a `FINAL_COMMAND`. A changed source file never selects a UI test, and a UI test closes no `GAP`.
 - Another runner, such as Playwright, needs its own targeted form in the suite: `"e2e": { "command": "bunx playwright test", "test_targeted": "bunx playwright test {tests}", "paths": ["e2e/*"], "final": true }`. Name those files so that `bun test` does not pick them up (`menu.e2e.ts`, with Playwright's `testMatch` set to it). Swift always uses `commands.test_targeted`.
 - Coverage comes from `commands.test` alone, so UI tests no longer count towards `coverage_min`. If the figure drops below it, the missing unit tests are the fix.
 - Mutation testing runs its own test command for every mutant: keep UI tests out of it too (Muter: `-skip-testing:MyAppUITests` in `muter.conf.yml`, or a test plan without them).
@@ -223,6 +224,7 @@ Two branches testing on the same simulator at once fail in confusing ways. List 
 - `"$TDD/scripts/devices" clone` (on the branch) makes a new simulator of each listed device for that branch, same model and iOS version, named `tdd-team <branch> <device>`. In a linked worktree `device-run` does it on the first run. Nothing is copied, so a simulator you have open is never shut down. Those of a branch that is merged or gone are deleted when the next branch gets its own; `devices clean` does it at once, `devices delete` for one branch. A branch open in a worktree is never touched. `devices doctor` reports missing base devices, records of clones that are gone, clones of merged branches, `tdd-team` clones nobody recorded, and the copies Xcode left behind from test runs that were cut off (it never deletes any).
 - With a `devices` list, agents run tests only as `scripts/device-run test | coverage | test_targeted <ids> | suite:<name> [<ids>]`. A suite with test ids runs its own command with only those tests, also ones it skips. It fills in the branch's simulators (the listed devices by name when the branch has none), waits for its turn, runs the command without a shell, and shuts down only the branch's own simulators afterwards. The limit, `campaign.max_simulators` (else one per 8 GiB of memory), counts simulators: two worktrees testing on two devices each use 4, and the ones you have open count too. A run always goes ahead when no other one is going, even above the limit.
 - `"mutation_device": "iPhone 17"` picks the simulator Muter runs on, written as in `devices`; without it, Muter uses the branch's first simulator. A device of the list shares the branch's simulator with the tests. Any other device gets a simulator of its own for the branch, made on the first mutation run and used by nothing else. If the device is not installed, preflight and the run say so; they never fall back to another one. It goes in `paths.json` for everyone or in `paths.local.json` for one computer, and needs a `devices` list. It only changes runs that use a simulator.
+- `"mutation": false` turns mutation testing off for the project ([more](../../README.md#mutation-testing)).
 - `"mutation_packages": ["Packages/Core"]` mutates the files of those Swift packages with `swift test` in the package, on the Mac, without a simulator: one mutant then costs that package's tests instead of the whole app's. See [Mutation testing](../../README.md#mutation-testing) in the main README.
 - `"mutation_mac": ["MyApp/Services"]` mutates those app files with the app's own tests on the Mac, configured in `muter.mac.conf.yml`, without a simulator. The run is refused unless that file gives the app a name and entitlements of its own, so that it cannot open your data. See the same section.
 - **Other platforms.** A suite may be a build: `"test_suites": { "visionos": { "command": "xcodebuild build -scheme MyApp -destination 'generic/platform=visionOS Simulator' -derivedDataPath build/DerivedData -quiet", "paths": ["MyApp/Platform/*"] } }`. Every Full verify then compiles that platform, and a targeted verify does when a file of `paths` changed. Without it no check compiles code that is only built there.
@@ -235,7 +237,7 @@ Two branches testing on the same simulator at once fail in confusing ways. List 
 A question that comes up during the work stops it until you are back. `/tdd-team:ready` asks it before. In a plain session on your computer, on an up-to-date default branch: `/tdd-team:ready` for every open issue, or `/tdd-team:ready 12 13`.
 
 1. **Check.** `issue-checker` reads each issue against the code, the docs and earlier decisions: is the problem still there, is the expected result clear, can a test tell when it is done, does it reverse something decided before, is it one pull request? What the docs, the code or your own words settle is not asked; the script looks each quote up.
-2. **Ask.** You get all the questions in one message, each with its options and a recommendation: "12:q1 b, the rest as recommended" answers them.
+2. **Ask.** You get all the questions in one message, each with its options and a recommendation: "12:q1 b, the rest as recommended" answers them. A choice may come with something besides: "12:q1 b, and keep the old name".
 3. **Complete.** Your answers and the acceptance criteria go on the issue in one marked section below your own text, which stays as it was. The issue is labelled `ready` once nothing is open, `needs-answer` until then, so you can stop and go on later with `/tdd-team:ready questions`.
 
 An issue that is done already, or too big for one pull request, comes as a question too: your yes closes it, or makes one issue for each part. An issue with an open pull request or in a campaign is left alone.
@@ -262,6 +264,36 @@ A campaign works several issues at once: one unit, one worktree, one branch, one
 `campaign list` names every campaign on record with its units, their states and files. `campaign status <id>` prints one row per unit with its issue, branch, state, order and PR, and each unit's own status below. `campaign doctor <id>` lists what needs attention.
 
 **What stays manual:** the first folder-trust prompt, adding the folder in the app, macOS permission prompts, a permission prompt inside a session, the merges, and a computer that is awake with the app open.
+
+### The daily campaign: ready issues without you
+
+`/tdd-team:daily` works the issues marked ready one after the other in a single session, each up to its opened pull request, and asks nothing on the way. You merge on GitHub while it goes on. It needs [issues that are ready](#issues-ready-to-build).
+
+**Switch it on** in a session of your own: `/tdd-team:daily`. It shows the limits, and you type one sentence, for example: "Run the daily campaign here: push each checked branch and open its pull request without asking me, for 30 days." That is your standing yes. The guard takes it only from what you typed in that session, never from a card, a scheduled prompt or another session. `/tdd-team:daily stop` takes it back at once; `/tdd-team:daily status` shows what it did and what waits for you.
+
+**Schedule it** as a task of the Claude app with the prompt `Use the tdd-team:daily skill: run`. On the task's page, Edit, only you can set two things it needs: **Worktree** on (in the main checkout it refuses to start) and the permission mode **Auto** (otherwise it waits at the first permission prompt). It runs only while the computer is awake and the app is open.
+
+**Rules that say "never push"** in your `CLAUDE.md` files still hold for its agents. When you want the run to push, add the exception there yourself; the setup names the lines and never edits them.
+
+| The issue | What happens |
+| --- | --- |
+| is ready, and no open pull request touches the files it is about | worked, checked by `unit-checker`, pushed, pull request opened |
+| is about a file or folder an open pull request changes, or names no file while one is open | waits for your merge |
+| is finished, but conflicts with an open pull request after all (`git merge-tree`) | kept back, not pushed; finished again and pushed once that one is merged |
+| has a question that neither it, the code, the docs nor your rules settle | parked with the question. Comment the answer on the issue and run `/tdd-team:ready <n>`; the next run takes it again |
+| fails its checks, or the unit check three times | parked with the reason, its work kept on its branch |
+| is about security | never taken |
+
+Merges are noticed before every issue, so what they free is taken in the same run. An issue whose files a merge changed is read again by `issue-checker` first. **The run ends** when no ready issue is left, when all of them wait for an open pull request, or at a limit. A merge after that is seen by the next scheduled run: schedule it every few hours rather than once a day.
+
+| Limit | Default | Option of `daily propose` |
+| --- | --- | --- |
+| issues in one run, which keeps its session short and cheap | 5 | `--issues` (0 = none) |
+| its pull requests open at once | 5 | `--prs` (0 = none) |
+| failures in a row, questions not counted | 2 | `--failures` |
+| days until the yes ends | 30 | `--days` |
+
+It files the problems it found as issues, without the label `ready`, so it never makes work for itself. It never merges, forces a push or pushes the default branch. Reference images it made are listed in the pull request: look at them before you merge. With `"release": "branch"` every pull request writes the version and the release notes, so some will be kept back until another is merged; `"release": "ci"` avoids that.
 
 ### What the campaign answers itself
 

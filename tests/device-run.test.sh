@@ -339,6 +339,14 @@ has 'mutation-tools/xcodebuild"' "$c" 'and its builds go with the copy'
 sed -i.bak 8s/nine/9/ "$w/MyApp/L.swift"; sed -i.bak '7s/$/x/' "$w/MyApp/L.swift"; sed -i.bak 3s/four/4/ "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"
 out=$(lines MyApp/L.swift); [ $? -eq 0 ] && ok || ko "no mutant there: $out"; has 'no mutants on the changed lines (muter found 6' "$out" 'nothing to run'; hasnt '<run' "$(cat "$MUTER_LOG")" 'and nothing is run'
 git -C "$w" checkout -q -- MyApp; sed -i.bak 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"; out=$(lines MyApp/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'lines that only went away'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for them'
+# a moved file is no new one: nothing to run for the move alone, committed or not, and only the edited lines after it
+git -C "$w" checkout -q -- MyApp; mkdir -p "$w/MyApp/Sub"; mv "$w/MyApp/L.swift" "$w/MyApp/Sub/L.swift"
+out=$(MUTER_FILE=MyApp/Sub/L.swift lines MyApp/Sub/L.swift); has 'no mutants on the changed lines (no line of code' "$out" 'moved, git not told'; [ ! -s "$MUTER_LOG" ] && ok || ko 'muter was started for a move'
+[ "$(git -C "$w" status --porcelain | wc -l | tr -d ' ')" = 2 ] && ok || ko "the index is as it was: $(git -C "$w" status --porcelain)"
+sed -i.bak 4s/4/four/ "$w/MyApp/Sub/L.swift"; rm "$w/MyApp/Sub/L.swift.bak"; out=$(MUTER_FILE=MyApp/Sub/L.swift lines MyApp/Sub/L.swift); has '[2,3]' "$out" 'moved and edited: that line'; has '2 of 6 mutants' "$out" 'not all of it'
+git -C "$w" add -A; git -C "$w" commit -qm move; out=$(MUTER_FILE=MyApp/Sub/L.swift lines MyApp/Sub/L.swift); has '2 of 6 mutants' "$out" 'the same once committed'; git -C "$w" reset -q --hard HEAD~1; rm -rf "$w/MyApp/Sub"
+cp "$w/MyApp/L.swift" "$w/MyApp/K.swift"; out=$(MUTER_FILE=MyApp/K.swift lines MyApp/K.swift); has '6 of 6 mutants' "$out" 'a copy is new code'; rm "$w/MyApp/K.swift"
+sed -i.bak 1d "$w/MyApp/L.swift"; rm "$w/MyApp/L.swift.bak"
 echo n >"$w/MyApp/N.swift"; out=$(MUTER_FILE=MyApp/N.swift lines MyApp/N.swift); has '6 of 6 mutants' "$out" 'a new file, not in git yet: every line'
 echo x >>"$w/MyApp/L.swift"
 out=$(MUTER_SEES=0 lines MyApp/L.swift); has 'whole files, not only the changed lines' "$out" 'a file muter leaves out by its name'; has '<run>' "$(cat "$MUTER_LOG")" 'is run whole'
@@ -463,7 +471,10 @@ cat >"$rel/xcodebuild" <<'X'
 some=all; for a in "$@"; do case "$a" in -only-testing:MyAppTests/*) some=related ;; esac; done
 echo "$some ${MUTER_ACTIVE_MUTANT:--} $*" >>"$XC_LOG"
 case " $* " in *' -showBuildSettings '*) exit ;; *' -enableCodeCoverage '*) mkdir -p DerivedData/Build; echo x >DerivedData/Build/Coverage.profdata; echo "$PWD/r.xcresult" ;; esac
-case " ${XC_FAIL:-} " in *" $some:${MUTER_ACTIVE_MUTANT:--} "*) echo "Test run with 9 tests failed after 1 second with 1 issue. ($some)"; exit 65 ;; *" hang:$some:${MUTER_ACTIVE_MUTANT:--} "*) sleep 60 ;; esac
+case " ${XC_FAIL:-} " in *" $some:${MUTER_ACTIVE_MUTANT:--} "*) echo "Test run with 9 tests failed after 1 second with 1 issue. ($some)"; exit 65 ;; *" hang:$some:${MUTER_ACTIVE_MUTANT:--} "*) sleep 60 ;;
+  *" slow:$some:${MUTER_ACTIVE_MUTANT:--} "*) echo "Test case 'ShopTests.adds()' failed on 'My Mac' (0.1 seconds)"; sleep 60; exit 65 ;;
+  *" named:$some:${MUTER_ACTIVE_MUTANT:--} "*) echo "Test case 'ShopTests.saysItFailed()' passed on 'My Mac' (0.1 seconds)"; echo '✔ Test "a run that failed after 2 seconds" passed after 0.1 seconds.'; sleep 2 ;;
+  *" again:$some:${MUTER_ACTIVE_MUTANT:--} "*) echo "Test case 'ShopTests.adds()' failed on 'My Mac' (0.1 seconds)"; sleep 2; echo "Test case 'ShopTests.adds()' passed on 'My Mac' (0.1 seconds)" ;; esac
 echo "passed ($some)"
 X
 cat >"$rel/muter" <<'X'
@@ -496,6 +507,10 @@ has HAS-PROFILE "$(XCCOV=1 related)" 'no coverage from them: all run, coverage k
 has 'no test class belongs to these files' "$(related MyApp/Lone.swift)" 'a file without tests of its own'; hasnt related "$(ran)" 'runs all of them'
 out=$(XC_ARGS='-only-testing:MyAppTests -skip-testing:MyAppTests/Slow' related); hasnt 'all tests ran' "$out" 'a target the project chose'; hasnt '-only-testing:MyAppTests ' "$(grep ^related "$XC_LOG")" 'is narrowed'; has '-skip-testing:MyAppTests/Slow' "$(grep ^related "$XC_LOG")" 'what it leaves out stays out'
 has 'none of them is among the tests' "$(XC_ARGS='-only-testing Other' related)" 'another target'
+# the run of a mutant ends at its first failing test
+has '1 mutant killed' "$(SECONDS=0; XC_FAIL='slow:related:1' related; echo "took $SECONDS" >"$tmp/took")" 'a failing test, and the rest of a long run'; [ "$(cut -d ' ' -f 2 "$tmp/took")" -lt 25 ] && ok || ko "the rest was waited for: $(cat "$tmp/took")"; [ "$(ran)" = 'all -,related -,related -,related 1,related 2,all 2,related 3,all 3' ] && ok || ko "and no other tests: $(ran)"
+out=$(XC_FAIL='named:related:1' related); has '1 mutant survived' "$out" 'a test that passed, with failed in its name, is no failure'
+out=$(XC_ARGS='-retry-tests-on-failure' XC_FAIL='again:related:1' related); has '1 mutant survived' "$out" 'a test that may try again is left to do so'
 sed -i.bak 's/Timeout: 9/Timeout: 1/' "$w/muter.conf.yml"; rm "$w/muter.conf.yml.bak"; out=$(XC_FAIL='hang:related:1' related); grep -q 'related 1' "$XC_LOG" && [ "$(ran)" = 'all -,related -,related -,related 1,related 2,all 2,related 3,all 3' ] && ok || ko "a mutant that never ends is ended and caught: $(ran)"
 rm "$w/MyApp/Shop.swift" "$w/MyApp/Lone.swift" "$w/MyAppTests/ShopTests.swift"; git -C "$w" checkout -q -- .; clean 'all of these'
 

@@ -8,7 +8,7 @@
 # With tests in TDD_MUTATION_TESTS (Target/Class, one per line) and a folder in TDD_MUTATION_STATE, those run first:
 #   coverage run   only them. What they do not reach counts as covered, or muter would leave its mutants out in silence
 #   baseline       only them
-#   a mutant       them, and only when they all pass, every test: a mutant is never reported as missed by a part of them
+#   a mutant       them, up to the first that fails, and only when they all pass, every test: a mutant is never reported as missed by a part of them
 # A test that fails under all of them but not under the related ones says nothing until all of them passed once without a
 # mutant, so that run is made then. When it fails, "broken" is left in the folder: the mutants cannot be judged.
 # When the related tests cannot be run (a target the test plan does not have), "all" is left there and all run every time.
@@ -78,6 +78,31 @@ if [ $coverage = 1 ]; then
   cat "$state/coverage.log"; exit 0
 fi
 
+# One failing test is the whole answer about a mutant, so its run ends there: the rest would take minutes and change nothing.
+# Not when the project lets a failing test try again. "failed" is in the name of tests that passed too, so only these lines.
+first_failure="^Test [Cc]ase '.*' failed( |\$)|^[^[:alnum:]]*Test .* failed after [0-9.]+ seconds?( with [0-9]+ issues?)?[.]?\$"
+again=0
+for a in ${args[@]+"${args[@]}"}; do case "$a" in -retry-tests-on-failure|-run-tests-until-failure|-test-iterations|-test-repetition-relaunch-enabled) again=1 ;; esac; done
+# shellcheck disable=SC2329  # mutant hands it to timed
+until_failure() {   # until_failure LOG COMMAND... : the command, ended at its first failing test
+  local log=$1 pid rc n=0; shift
+  "$@" & pid=$!
+  trap 'run_stop "$pid"; exit 143' TERM INT HUP
+  while ! pid_gone "$pid"; do
+    n=$((n + 1))
+    if [ $((n % 5)) = 0 ] && grep -qE "$first_failure" "$log" 2>/dev/null; then
+      run_stop "$pid" 10; wait "$pid" 2>/dev/null
+      echo "** TEST FAILED ** (ended at the first failing test)"; return 65
+    fi
+    sleep 0.2
+  done
+  wait "$pid"; rc=$?
+  return "$rc"
+}
+mutant() {   # mutant LOG LIMIT COMMAND... : timed, ended at the first failing test
+  local log=$1 limit=$2; shift 2
+  if [ $again = 1 ]; then timed "$log" "$limit" "$@"; else timed "$log" "$limit" until_failure "$log" "$@"; fi
+}
 # timed LOG LIMIT COMMAND... : runs it into LOG; its exit code, or 124 when it was ended after LIMIT seconds. Sets took
 timed() {
   local log=$1 limit=$2 from=$SECONDS rc; shift 2
@@ -103,9 +128,9 @@ if [ -z "${MUTER_ACTIVE_MUTANT:-}" ]; then   # the baseline
 fi
 
 if [ -e "$state/broken" ]; then echo "xcodebuild: error: the tests fail without any mutant"; exit 70; fi
-timed "$log" "$(limit_of related.time 900)" "$real" "${some[@]}"; rc=$?
+mutant "$log" "$(limit_of related.time 900)" "$real" "${some[@]}"; rc=$?
 if [ $rc != 0 ]; then echo related >>"$state/caught"; cat "$log"; exit $rc; fi
-timed "$log" "$(limit_of all.time 1800)" "$real" "${args[@]}"; rc=$?
+mutant "$log" "$(limit_of all.time 1800)" "$real" "${args[@]}"; rc=$?
 echo all >>"$state/caught"
 if [ $rc = 0 ]; then [ -e "$state/all.time" ] || echo $took >"$state/all.time"; cat "$log"; exit 0; fi
 if [ ! -e "$state/sound" ]; then

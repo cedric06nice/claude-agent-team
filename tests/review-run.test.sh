@@ -110,14 +110,16 @@ jq '.stack = "swift"' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$
 git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null
 git -C "$proj" fetch -q origin
 rr 3 install; expect_eq 'install: swift has nothing to install' 0 $?
-jq 'del(.commands.lint)' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
+jq 'del(.commands.lint) | .mutation = false | .mutation_mac = ["src"]' "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
 git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null
 git -C "$proj" fetch -q origin
 rr 3 lint; expect_eq 'lint not configured: exit 3' 3 $?
+rr 3 mutation src/a.ts; expect_eq 'mutation turned off: exit 3' 3 $?
+case "$(out)$(err)" in *'turned off in .claude/paths.json'*) ok ;; *) ko "and says so: $(out)$(err)" ;; esac
 
 # --- calculated values and simulators, filled in by the tdd-team plugin -------------------------------------
 cp "$repo/plugins/tdd-team/scripts/settings-lib.sh" "$tmp/tddroot/scripts/"
-jq '.values = {"scheme": "App"} | .devices = ["iPhone 17,OS=27.3", "iPhone Duo"] | .commands.test = "{tool:faketest} {scheme} {destinations}" | .commands.coverage = "fakecov {destination}" | .commands.lint = "fakelint {nope}"' \
+jq 'del(.mutation, .mutation_mac) | .values = {"scheme": "App"} | .devices = ["iPhone 17,OS=27.3", "iPhone Duo"] | .commands.test = "{tool:faketest} {scheme} {destinations}" | .commands.coverage = "fakecov {destination}" | .commands.lint = "fakelint {nope}"' \
   "$tmp/seed/.claude/paths.json" >"$tmp/p" && mv "$tmp/p" "$tmp/seed/.claude/paths.json"
 git -C "$tmp/seed" commit -qam 'cfg' && git -C "$tmp/seed" push -q origin main 2>/dev/null
 git -C "$proj" fetch -q origin

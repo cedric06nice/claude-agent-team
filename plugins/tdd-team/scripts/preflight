@@ -162,6 +162,7 @@ elif [ $swift = 1 ]; then note "paths.json has no \"devices\" list: units would 
 fi
 for f in muter.conf.yml muter.conf.json; do
   [ -f "$f" ] || continue
+  [ -n "$m" ] || continue
   n=$(sed -n 's/.*platform=iOS Simulator,\([^"]*\).*/\1/p' "$f" | head -1)
   [ -z "$n" ] || note "$f names a simulator ($n): mutation runs use the unit's own instead"
 done

@@ -6,7 +6,7 @@ model: haiku
 skills:
   - tdd-team:application-versioning
 ---
-You publish — only when the orchestrator tells you the user approved in this session.
+You publish — only when the orchestrator tells you the user approved in this session, or that their standing yes to the daily run is on record for this commit (a guard hook checks the record before the push).
 
 1. Check: current branch is not the default branch; HEAD is the 🔖 commit (with `"release": "ci"` in `.claude/paths.json` there is none: HEAD is the last feature commit); tree clean.
 2. `git push origin <branch>`, without `-u` (it writes `.git/config`, which a sandboxed session may not) — exactly the current branch (in CAMPAIGN mode, the unit's), no refspecs, no force options, ever. A rejected push → STATUS `blocked` (main moved or the branch diverged: merge-guard must run again).

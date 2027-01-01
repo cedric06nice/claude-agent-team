@@ -57,5 +57,11 @@ out=$(r); is 1 $? 'a file it cannot follow'; has '??    functions: complexity: n
 rm -r test; out=$(r); is 3 $? 'no tests at all'; has 'tests: none found' "$out" 'says so'; git checkout -q -- test
 is "$before" "$(git status --porcelain; git rev-parse HEAD)" 'it changed nothing'
 
+# "mutation": false: the setting alone is enough, the command and its details may stay
+jq '.mutation = false' "$tmp/keep" >.claude/paths.json
+out=$(r); hasnt mutation "$out" 'a project without mutation testing hears nothing about it'
+has 'AUDIT: turned off' "$("$shell" "$T/code-audit" mutation 2>&1)" 'and the scan says why'
+cp "$tmp/keep" .claude/paths.json
+
 echo "project-review: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

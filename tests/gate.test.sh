@@ -168,10 +168,30 @@ echo 'export const lonely = 1' >src/lonely.ts; out=$(gate targeted); is 3 $? 'a 
 out=$(gate targeted); is 3 $? 'a function over the limit'; has 'OVER src/a.ts:3 knot 9' "$out" 'named'; git checkout -q src/a.ts
 settings 'del(.commands.test_targeted)'; gate targeted >/dev/null; has 'unit-tests' "$(cat "$LOG")" 'no targeted command: all tests'
 
+# the changed tests of a final suite: when their own files changed, or when they failed and nothing else does
+settings '.test += ["ui/*"] | .commands.test_suites.ui = {"command": "ui run", "final": true, "paths": ["ui/*"], "test_targeted": "ui {tests}"}'
+mkdir -p ui; echo 'test("home")' >ui/home.test.ts; echo 1 >"$OUT/one.rc"; echo 1 >"$OUT/ui.rc"
+out=$(gate tests); is 3 $? "both red: $out"; has 'ui ui/home.test.ts' "$(cat "$LOG")" 'a new one is seen failing, whatever else fails'
+echo '// 1' >>src/a.ts; : >"$LOG"; out=$(gate tests); hasnt 'ui ui' "$(cat "$LOG")" 'not again while unit tests fail'; has 'FINAL_TESTS: not run (they failed last time' "$out" 'and it says why'
+echo 'test("more")' >>ui/home.test.ts; : >"$LOG"; gate tests >/dev/null; has 'ui ui/home.test.ts' "$(cat "$LOG")" 'its own file changed: again'
+echo 'src/a.ts(1,1): error: Build failed' >"$OUT/ui"; echo '// built' >>ui/home.test.ts; gate tests >/dev/null; : >"$LOG"; gate tests >/dev/null; rm "$OUT/ui"
+echo 0 >"$OUT/one.rc"; echo '// 2' >>src/a.ts; : >"$LOG"; out=$(gate tests); is 3 $? 'the others pass'; has 'ui ui/home.test.ts' "$(cat "$LOG")" 'one that failed runs then'; has 'FINAL_TESTS: failed' "$out" 'and still counts'
+echo 0 >"$OUT/ui.rc"; echo '// 3' >>src/a.ts; : >"$LOG"; out=$(gate tests); is 0 $? "green: $out"; has 'ui ui/home.test.ts' "$(cat "$LOG")" 'until it passes'
+echo '// 4' >>src/a.ts; : >"$LOG"; out=$(gate tests); hasnt 'ui ui' "$(cat "$LOG")" 'not after that, whatever the code does'; has 'the final step runs them all' "$out" 'says where it is checked'
+: >"$LOG"; gate targeted >/dev/null; hasnt 'ui ui' "$(cat "$LOG")" 'nor in the verifier'"'"'s targeted run'
+echo 'x' >ui/helper.ts; : >"$LOG"; gate tests >/dev/null; has 'ui ui/helper.ts ui/home.test.ts' "$(cat "$LOG")" 'one more file'
+echo 'y' >ui/helper.ts; : >"$LOG"; gate tests >/dev/null; has 'ui ui/helper.ts' "$(cat "$LOG")" 'a helper counts as their own file'
+git checkout -q src/a.ts; git add -A; git commit -qm ui; : >"$LOG"; gate full --final >/dev/null; has 'ui run' "$(cat "$LOG")" 'the final step runs the whole suite'
+git rm -rqf ui; git commit -qm 'no ui'; rm -f "$OUT/one.rc" "$OUT/ui.rc"
+
 # --- final ------------------------------------------------------------------------------------------------------------
 settings .; out=$(gate final); is 0 $? 'final'; is 'ui run' "$(cat "$LOG")" 'only the final suites'
 fresh; echo x >x; out=$(gate final); is 6 $? 'final on uncommitted files'; is '' "$(cat "$LOG")" 'runs nothing'; rm x
 
+# --- turned off ---------------------------------------------------------------------------------------------------------
+settings '.mutation = false | .commands.mutation = "mutate --files" | .mutation_min = 70'
+: >"$LOG"; out=$(gate full); is 0 $? "mutation off: $out"; hasnt MUTATION "$out" 'a full run says nothing about it'; hasnt mutate "$(cat "$LOG")" 'nor starts it'
+has 'MUTATION: none ("mutation": false' "$(gate mutation)" 'asked for it, the gate says why there is none'
 # --- mutation -----------------------------------------------------------------------------------------------------------
 settings '.commands.mutation = "mutate --files" | .mutation_min = 70'
 cat >"$OUT/mutate" <<'S'

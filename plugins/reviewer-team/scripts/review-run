@@ -76,6 +76,7 @@ case "$gate" in
         *) echo "review-run: nothing to install for this stack"; exit 0 ;;
       esac
     fi
+    [ "$gate" != mutation ] || ! jq -e '.mutation == false' <<<"$cfg" >/dev/null || skip "mutation testing is turned off in .claude/paths.json (\"mutation\": false)"
     [ -n "$v" ] || skip "$gate is not configured in .claude/paths.json"
     [ "$gate" != mutation ] || ! jq -e '((.mutation_packages // []) + (.mutation_mac // [])) != []' <<<"$cfg" >/dev/null || tdd_release >/dev/null \
       || die "mutation_packages and mutation_mac need the tdd-team plugin, which reads them"

@@ -272,6 +272,7 @@ set_key() {
   printf '%s\n' "$out" >"$1"
 }
 set_release() { set_key "$1" release "$2"; }
+mutation_on() { ! jq -e '.mutation == false' "$cfg" >/dev/null 2>&1; }   # "mutation": false: the project wants no mutation testing
 [ -z "$release" ] && [ -f "$cfg" ] && release=$(release_of)
 want=$(cat "$tpl/$stack/.claude/paths.json") || die "no template for $stack"
 if [ "$release" = ci ]; then   # the template as init writes it for CI releases
@@ -279,6 +280,10 @@ if [ "$release" = ci ]; then   # the template as init writes it for CI releases
   printf '%s\n' "$want" >"$wtmp"
   set_release "$wtmp" ci || die "the $stack template has no stack line"
   want=$(cat "$wtmp"); rm -f "$wtmp"
+fi
+if ! mutation_on; then   # --force keeps that choice
+  want=$(awk '/^[[:space:]]*"stack"[[:space:]]*:/ { i = $0; sub(/[^[:space:]].*$/, "", i); print i "\"mutation\": false," } /^[[:space:]]*"mutation"[[:space:]]*:/ { next } { print }' <<<"$want" \
+    | awk 'NR > 1 { if ($0 ~ /^[[:space:]]*}/) sub(/,$/, "", last); print last } { last = $0 } END { print last }')
 fi
 projs="" json_proj=""
 if [ "$stack" = swift ]; then
@@ -407,7 +412,9 @@ ignore_here .claude/paths.local.json .claude/paths.local.json "this computer's o
 # --- mutation testing ----------------------------------------------------------------
 # paths.json → commands.mutation runs on the branch's changed source files (verifier). Init writes the
 # tool's config where the template needs one and says how to add the tool. It installs nothing, except
-# muter with --install-mutation, which the init skill passes only after the user's yes.
+# muter with --install-mutation, which the init skill passes only after the user's yes. "mutation": false in
+# paths.json: none of it.
+if mutation_on; then
 case "$stack" in
   typescript)
     # Stryker's command runner on bun test; "tsconfigFile": "" skips its tsconfig rewrite, which
@@ -454,6 +461,7 @@ case "$stack" in
     fi ;;
 esac
 [ "$install_mut" = 1 ] && [ "$stack" != swift ] && say "--install-mutation installs muter for Swift only: add the $stack mutation tool yourself"
+elif [ "$install_mut" = 1 ]; then say "mutation testing is turned off here (\"mutation\": false in $cfg), so nothing was installed"; fi
 
 # --- Swift simulator ------------------------------------------------------------------
 # snapshot references and coverage depend on the exact simulator, so the test destination names the
@@ -532,10 +540,11 @@ tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
 
 # The template, made for this repo: its name, its stack's versioning line, its last release.
 render() {
-  awk -v name="$name" -v mine="- **$mine**" -v tag="$tag" -v app="${projs:-MyApp}" -v json="$json_proj" '
+  awk -v name="$name" -v off="$(mutation_on || echo 1)" -v mine="- **$mine**" -v tag="$tag" -v app="${projs:-MyApp}" -v json="$json_proj" '
     /^<!-- Copy to the repository root/ { skip_blank = 1; next }
     skip_blank && /^$/ { skip_blank = 0; next }
     { skip_blank = 0 }
+    off && /^Mutation testing / { next }
     /^<!-- Keep only your stack -->$/ { next }
     /^- \*\*(Flutter|Swift \/ Xcode|TypeScript \/ Bun)\*\*/ && index($0, mine) != 1 { next }
     /^# <Project name>$/ { print "# " name; next }
@@ -681,7 +690,7 @@ if command -v python3 >/dev/null 2>&1; then
   audit=$("$BASH" "$tpl/../../scripts/test-audit" 2>/dev/null)
   case "$audit" in *"AUDIT: nothing found"*|"") ;; *AUDIT:*)
     say "review: tests: $(sed -n 's/^TESTS: //p' <<<"$audit"); worth a look: $(sed -n 's/^AUDIT: //p' <<<"$audit"): /tdd-team:tests-review puts them in order" ;; esac
-  case "$over$audit" in *[1-9]*) say "review: /tdd-team:project-review runs every quick scan (layers, concurrency, dead code, mutation testing too) and says where to start" ;; esac
+  case "$over$audit" in *[1-9]*) say "review: /tdd-team:project-review runs every quick scan (layers, concurrency, dead code$(mutation_on && echo ", mutation testing")) and says where to start" ;; esac
 fi
 
 while IFS=$'\t' read -r what fix; do

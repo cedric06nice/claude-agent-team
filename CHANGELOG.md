@@ -3,6 +3,20 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.23.0] - 2027-01-01
+
+### Added
+
+- **daily:** Work ready issues one by one alone
+- **mutation:** Setting to turn it off
+
+### Fixed
+
+- **ready:** Read closed issues, extra criteria
+- **campaign:** Name reversed decisions, half fixes
+- **gate:** Run UI tests only when they changed
+- **mutation:** Stop early, count only changed lines
+
 ## [3.22.0] - 2027-01-01
 
 ### Added
