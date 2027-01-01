@@ -64,7 +64,7 @@ case "$role" in
   orchestrator|requirements-analyst|architect|branch-preparer|test-writer|test-reviewer|implementer|\
   verifier|code-reviewer|architecture-guard|security-reviewer|comment-cleaner|refactorer|doc-writer|\
   committer|merge-guard|version-manager|git-publisher|review-reader|review-replier|issue-filer|\
-  simulator-runner|campaign-planner|unit-session|conductor) ;;
+  simulator-runner|campaign-planner|campaign-decider|unit-checker|unit-session|conductor) ;;
   *) exit 0 ;;
 esac
 
@@ -211,6 +211,27 @@ tidy_open() {
     && [ "$(jq -r '.head // empty' "$gitdir/tdd-team/tidy.json" 2>/dev/null)" = "$(in_git rev-parse HEAD)" ]
 }
 
+# A rebase or merge of the work branch that stopped on a conflict stays open while the owners of the files solve it.
+# Until merge-guard goes on, only the files in conflict may be written: anything else would slip into someone's commit.
+paused_branch() {   # the work branch that is being integrated, or nothing
+  local b=""
+  [ -n "$gitdir" ] || return 0
+  if [ -f "$gitdir/rebase-merge/head-name" ]; then b=$(cat "$gitdir/rebase-merge/head-name")
+  elif [ -f "$gitdir/MERGE_HEAD" ]; then b=$(in_git symbolic-ref -q HEAD); fi
+  case "$b" in refs/heads/?*) printf '%s\n' "${b#refs/heads/}" ;; esac
+}
+in_conflict() {   # in_conflict FILE : git still waits for its solution
+  local f
+  while IFS= read -r -d '' f; do [ "$f" != "$1" ] || return 0; done < <(in_git diff -z --name-only --diff-filter=U)
+  return 1
+}
+unsolved() {   # the files in conflict that still hold a marker
+  local f
+  while IFS= read -r -d '' f; do
+    [ -L "$root/$f" ] || ! grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$root/$f" 2>/dev/null || printf '%s\n' "$f"
+  done < <(in_git diff -z --name-only --diff-filter=U)
+}
+
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
   fp=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input")
@@ -227,7 +248,7 @@ if [ "$tool" != Bash ]; then
     [ "$fp" != "$reply_file" ] || allow_own "$fp"
     deny "review-replier writes only the reply file: $reply_file"
   fi
-  [ "$role" != campaign-planner ] || deny "$role writes no files"
+  case "$role" in campaign-planner|campaign-decider|unit-checker) deny "$role writes no files" ;; esac
   if [ "$role" = issue-filer ]; then
     [ "$fp" != "$issue_file" ] || allow_own "$fp"
     deny "issue-filer writes only the issue file: $issue_file"
@@ -266,6 +287,11 @@ if [ "$tool" != Bash ]; then
         wdef=$(in_git symbolic-ref --short refs/remotes/origin/HEAD || true)
         wdef=${wdef#origin/}; wdef=${wdef:-main}
         wcur=$(in_git branch --show-current || true)
+        paused=$(paused_branch)
+        if [ -n "$paused" ]; then
+          in_conflict "$rel" || deny "bringing $paused up to date stopped on a conflict: until merge-guard has finished it, only the files in conflict may be changed, not $rel"
+          wcur=$paused
+        fi
         [ -n "$wcur" ] || deny "HEAD is detached: switch to the work branch before writing $rel"
         [ "$wcur" != "$wdef" ] || deny "on the default branch $wdef: switch to the work branch before writing $rel"
       fi ;;
@@ -433,6 +459,8 @@ if [ "${W[0]}" = git ] && [ "${W[1]:-}" = -C ] && [ ${#W[@]} -gt 3 ] && [[ ${W[2
 while [ "${W[0]}" = git ] && [ "${W[1]:-}" = -c ] && [ ${#W[@]} -gt 3 ]; do
   case "${W[2]}" in core.quotepath=false|core.quotePath=false|core.pager=cat|color.ui=false|color.ui=never) W=(git "${W[@]:3}") ;; *) break ;; esac
 done
+# going on after a conflict keeps the commit's message: no editor can open here
+if [[ "${W[*]}" =~ ^git\ -c\ core[.]editor=true\ (rebase|merge)\ --continue$ ]]; then W=(git "${W[@]:3}"); fi
 
 w0=${W[0]}
 if plugin_script "${w0##*/}"; then
@@ -813,7 +841,7 @@ if [ "${W[0]}" = git ]; then
   case "$role" in
     requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
     committer|version-manager|merge-guard|git-publisher|review-reader|review-replier|issue-filer|\
-    campaign-planner|unit-session|conductor)
+    campaign-planner|campaign-decider|unit-checker|unit-session|conductor)
       git_read ;;
   esac
 fi
@@ -955,7 +983,7 @@ search_ls() {
   allow
 }
 case "$role" in
-  requirements-analyst|campaign-planner|unit-session|conductor)   # what is where, and how a pull request stands: read-only
+  requirements-analyst|campaign-planner|campaign-decider|unit-checker|unit-session|conductor)   # what is where, and how a pull request stands: read-only
     if [ "${W[*]}" = "git worktree list" ]; then allow; fi
     if gh_cmd "pr view"; then FLAGS=(-c --comments); VALS=(--json -q --jq -t --template); need 3
       [ "$(npos)" -le 1 ] || deny "gh pr view [<number|branch>] only"; allow; fi
@@ -966,12 +994,12 @@ case "$role" in
 esac
 case "$role" in
   requirements-analyst|branch-preparer|test-writer|test-reviewer|implementer|refactorer|verifier|\
-  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|unit-session|conductor)
+  committer|merge-guard|version-manager|git-publisher|issue-filer|simulator-runner|campaign-planner|campaign-decider|unit-checker|unit-session|conductor)
     case "${W[0]}" in
       find) search_find ;;
       grep) search_grep ;;
       ls) search_ls ;;
-      jq) case "$role" in requirements-analyst|campaign-planner|test-reviewer|unit-session|conductor) search_jq ;; esac ;;
+      jq) case "$role" in requirements-analyst|campaign-planner|campaign-decider|unit-checker|test-reviewer|unit-session|conductor) search_jq ;; esac ;;
     esac ;;
 esac
 
@@ -1093,7 +1121,7 @@ case "${W[0]}" in
     fi
     allow ;;
   project-map)   # read-only: the modules, or the files of one folder
-    case "$role" in requirements-analyst|campaign-planner|test-reviewer|unit-session|conductor) ;; *) deny "$role does not run project-map" ;; esac
+    case "$role" in requirements-analyst|campaign-planner|campaign-decider|unit-checker|test-reviewer|unit-session|conductor) ;; *) deny "$role does not run project-map" ;; esac
     [ "${#W[@]}" -le 2 ] && [[ ${W[1]:-} != -* ]] || deny "only 'project-map' or 'project-map <folder>'"
     [ "${#W[@]}" -eq 1 ] || inside "${W[1]}" || deny "project-map stays inside the project: ${W[1]}"
     allow ;;
@@ -1124,6 +1152,8 @@ case "${W[0]}" in
     allow ;;
   devices)
     # read-only views for every role; clone, delete and doctor --fix change simulators: not for agents
+    case "$role:${W[1]:-}" in conductor:clean)   # only simulators the plugin made and recorded, of branches that are merged or gone
+      [ "${#W[@]}" -eq 2 ] || deny "only 'devices clean'"; allow_outside "${W[@]}" ;; esac
     case "${W[1]:-}" in
       list|doctor) [ "${#W[@]}" -eq 2 ] || deny "only 'devices list' or 'devices doctor'"
         [ "${W[1]}" = list ] || allow_outside "${W[@]}"; allow ;;
@@ -1193,12 +1223,21 @@ case "${W[0]}" in
         [ "${#W[@]}" -eq 4 ] || deny "only 'campaign clean <id> <unit>'"
         outside_start "$(git_common "$root")" "$root" "${W[@]}"
         allow ;;
+      conductor:pull)   # the main checkout is closed to every session's sandbox
+        [ "${#W[@]}" -eq 2 ] || deny "only 'campaign pull'"
+        outside_start "$(git_common "$root")" "$root" "${W[@]}"
+        allow ;;
+      conductor:close-issue)   # the yes to the plan that names the issue as done covers it
+        since=$(jq -r --arg n "${W[3]:-}" '.[] | select((.issue | tostring) == $n) | .at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/done.json" 2>/dev/null)
+        [ -n "$since" ] || deny "the plan does not name #${W[3]:-} as done: only those issues are closed here"
+        said_by_person "$(word_after --words)" "$since" || deny "--words must be the person's own yes to the plan, exactly as they wrote it in this session after the issue was recorded as done"
+        allow ;;
       conductor:*) allow ;;
       unit-session:ready|unit-session:may-push|git-publisher:may-push) allow ;;
       unit-session:set)
         [ "${#W[@]}" -eq 7 ] && [ "${W[4]}" = published ] && [ "${W[5]}" = --pr ] && unit_here "${W[2]}" "${W[3]}" && allow
         deny "a unit's session only records its own pull request: campaign set <id> <unit> published --pr <n>" ;;
-      unit-session:check|unit-session:list|unit-session:status|unit-session:doctor|campaign-planner:check|campaign-planner:list|campaign-planner:status|campaign-planner:doctor)
+      unit-session:check|unit-session:list|unit-session:status|unit-session:doctor|campaign-planner:check|campaign-planner:list|campaign-planner:status|campaign-planner:doctor|campaign-decider:status|unit-checker:status)
         [ "${#W[@]}" -le 3 ] && allow ;;
     esac
     case "$sub" in --help|-h|help) slip "$role reads the record only: 'campaign list' and 'campaign status <id>'" ;; esac
@@ -1206,7 +1245,10 @@ case "${W[0]}" in
   unit)
     case "$role:${W[1]:-}" in
       unit-session:start) copy_ignored; allow ;;
-      unit-session:catch-up|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered) allow ;;
+      unit-session:catch-up|unit-session:restack|unit-session:clean|unit-session:status|unit-session:set|unit-session:ask|unit-session:answered|conductor:status|conductor:answered|campaign-decider:status|unit-checker:status|unit-checker:answered) allow ;;
+      campaign-decider:settle|unit-checker:checked) allow ;;   # their one record each, never as the person; the script looks the source up
+      *:settle) deny "only the tdd-team:campaign-decider agent answers for the campaign, and only from a source: start it with the campaign, the unit and the question" ;;
+      *:checked) deny "only the tdd-team:unit-checker agent records a check: start it with the campaign, the unit and the full sha" ;;
       unit-session:answer|conductor:answer)
         since=$(jq -r '.asked_at // empty' "$(git_common "$root")/tdd-team/campaigns/${W[2]:-}/${W[3]:-}/questions/${W[4]:-}.json" 2>/dev/null)
         [ -n "$since" ] || deny "${W[3]:-that unit} never asked ${W[4]:-that}"
@@ -1460,7 +1502,7 @@ if [ -n "$led" ]; then
 fi
 
 case "$role" in
-  requirements-analyst|campaign-planner|unit-session|conductor)
+  requirements-analyst|campaign-planner|campaign-decider|unit-checker|unit-session|conductor)
     # what earlier runs recorded: read-only
     if [ "${W[0]}" = tdd-issue ]; then
       [ "${#W[@]}" -eq 2 ] && [ "${W[1]}" = list ] && allow
@@ -1556,6 +1598,12 @@ case "$role" in
             deny "release is \"ci\" in paths.json: no 🔖 commit on branches, CI makes the release after the merge" ;;
         esac
       fi
+    fi
+    if [ "$role" = merge-guard ] && [ -n "$(paused_branch)" ]; then
+      case "${W[*]}" in "git add "*|"git commit "*|"git rebase --continue"|"git merge --continue")
+        left=$(unsolved | paste -sd ',' - | sed 's/,/, /g')
+        [ -z "$left" ] || { NO_STOP=1; deny "still in conflict: $left. Hand the files to their owners first, and stage them when no marker is left"; } ;;
+      esac
     fi
     if [ "${W[0]}" = git ]; then
       case "${W[1]}" in

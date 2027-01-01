@@ -188,6 +188,8 @@ in=""
 
 # --- check_limit ---
 echo '{"stack": "swift", "check_limit": 40}' | shared; echo '{"check_limit": 90}' | mine; is 90 "$(get .check_limit)" 'minutes for a check, here'
+for v in '{"answers": "never"}' '{"rules": "Round down"}' '{"rules": [1]}' '{"rules": [" "]}' '{"rules": ["a\nb"]}'; do echo "{\"campaign\": $v}" | mine; has 'campaign.' "$(run show)" "refused: $v"; has 'must be' "$(run show)" "and why: $v"; done
+echo '{"campaign": {"answers": "person", "rules": ["Round down", "Fix it here"]}}' | mine; is 'person Fix it here' "$(run json | jq -r '.campaign | "\(.answers) \(.rules[1])"')" 'who answers, and by which rules'
 echo '{"check_limit": 0}' | mine; has 'check_limit must be a whole number' "$(run show)" 'not none'; no_local
 
 # --- usage -----------------------------------------------------------------------------------------------

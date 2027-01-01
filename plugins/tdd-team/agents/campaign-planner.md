@@ -22,11 +22,14 @@ A list of issue numbers, a label or a search (`gh issue list --label <l>`), and 
 6. **Security.** Neutral names only. The unit id is `sec<n>` and the branch is `fix/sec-<n>`. Never put the advisory's subject in a unit id, branch, title or note.
 7. **Open decisions.** What an issue leaves open and would change the behaviour: the question, the options, the one you recommend. The person settles these with the plan, so look for them now: two readings of a sentence, a text or a limit nobody gives, what happens to a refused input, "or" between two solutions, an issue that says itself that something is to be decided. A question a unit asks later stops it for as long as the person is away. What no issue asks for is none: leave it out, and say so in a line. Another one: open found issues about a file a unit changes (`gh issue list --label tdd-team:found --search '"<File name>" in:body -label:security' --json number,title`, one call for each main file). Name them, and recommend taking along those with a small fix, since a run of their own costs far more; they then join the unit's `--issue` list.
 
+8. **Done already.** An issue whose whole request the default branch already holds joins no unit: name the file and line, or the merged pull request, that shows it. In doubt it is a unit, or an open decision.
+
 NEXT_INPUT, in this order:
 - one line per unit, in an order where a unit comes after those it names:
   `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" unit <id> <unit> --issue <n>[,<n>] --branch <feat|fix>/<n>-<slug> --files <path>,<path> [--after <unit>[,<unit>]] [--stack <unit>] [--needs-device]` (security: `--advisory <GHSA id> --branch fix/sec-<n> --security`);
 - for each unit: what it does in one sentence;
 - one sentence per wait or stack on why;
+- one line per issue that is done already: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" already-done <id> <n> --why "<where it shows>"`;
 - the open decisions.
 
 ## Rules

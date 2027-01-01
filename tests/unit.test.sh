@@ -92,6 +92,52 @@ out=$(u answer c1 u1 q2 --words sure --source "app session 8f2c"); is 0 $? "a se
 for i in 3 4 5; do u answer c1 u1 q$i --words sure --source "$L" >/dev/null; done
 is running "$(st state)" 'running again once every question has an answer'
 
+# --- the campaign agent answers, only from a source that says so -------------------------------------------------------------
+mkdir -p "$tmp/ghbin"; cat >"$tmp/ghbin/gh" <<'G'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "issue view 12" ] && { printf 'Cart\nThe counter  stops\nat zero, never below.\n'; exit 0; }
+exit 1
+G
+chmod +x "$tmp/ghbin/gh"; oldpath=$PATH; PATH="$tmp/ghbin:$PATH"
+printf '# Rules\n\nCounters never show a negative number.\n' >"$main/RULES.md"; git -C "$main" add RULES.md; git -C "$main" commit -qm rules; git -C "$main" push -q origin HEAD:main 2>/dev/null; git -C "$main" fetch -q
+echo 'The unit says negative is fine.' >"$wt/OWN.md"
+k() { find "$d/questions" -type f | wc -l | tr -d ' '; }
+settle() { u settle c1 u1 "$Q" --choice "${CH:-no}" --words 'the issue says so' "$@"; }
+ask --option 'no=Stop at zero' --option 'yes=Allow negatives' --recommended no >/dev/null; Q="q$(k)"; first=$Q
+out=$(settle --source '#12' --quote 'counters may be negative'); is 1 $? "words that are not there: $out"; has 'does not say' "$out" 'says so'
+out=$(settle --source '#13' --quote 'The counter stops at zero'); is 1 $? "an issue of another unit: $out"
+out=$(settle --source '#12' --quote 'zero'); is 1 $? "a word settles nothing: $out"
+out=$(settle --source OWN.md:1 --quote 'negative is fine'); is 1 $? "what the unit wrote itself: $out"
+out=$(settle --source RULES.md:40 --quote 'never show a negative number'); is 1 $? "not at that line: $out"
+out=$(settle --source 'common sense' --quote 'everybody does this'); is 1 $? "no source: $out"
+out=$(settle --source rule:1); is 1 $? "no such rule: $out"
+out=$(CH=maybe settle --source '#12' --quote 'stops at zero, never below'); is 1 $? "a choice not offered: $out"
+u settle c1 u1 "$Q" --words x --source '#12' >/dev/null; is 2 $? 'a choice is needed'
+is waiting "$(st state)" 'the question is still open'
+out=$(settle --source '#12' --quote 'The counter stops at zero, never below'); is 0 $? "from the issue: $out"
+is agent "$(jq -r .by "$d/answers/$Q.json")" 'recorded as the agent'"'"'s'; is running "$(st state)" 'and the unit goes on'
+out=$(u answered c1 u1 "$Q"); has 'The campaign agent chose this, not the person' "$out" 'never as the person'; has '#12' "$out" 'with its source'
+has 'of the campaign agent, not the person' "$(u status c1 u1)" 'in the status too'
+has "$Q, answered by the campaign agent" "$(CWD=$main c status c1)" 'and on the campaign page'
+out=$(settle --source '#12' --quote 'The counter stops at zero'); is 1 $? "once: $out"
+ask --option 'no=a' --option 'yes=b' >/dev/null; Q="q$(k)"
+out=$(settle --source RULES.md:3 --quote 'never show a negative number'); is 0 $? "from a file of the default branch: $out"
+ask --option 'no=a' --option 'yes=b' >/dev/null; Q="q$(k)"
+cp "$wt/.claude/paths.json" "$tmp/pj"; jq '.campaign = {answers: "person", rules: ["Round down, always"]}' "$tmp/pj" >"$wt/.claude/paths.json"
+out=$(settle --source rule:1); is 1 $? "the project keeps every answer for the person: $out"
+jq '.campaign.answers = "agent"' "$wt/.claude/paths.json" >"$tmp/pj2"; cp "$tmp/pj2" "$wt/.claude/paths.json"
+out=$(settle --source rule:2); is 1 $? "one rule only: $out"; out=$(settle --source rule:1); is 0 $? "a rule of the person: $out"; is 'Round down, always' "$(jq -r .quote "$d/answers/$Q.json")" 'kept with its words'
+cp "$tmp/pj" "$wt/.claude/paths.json"
+u ask c1 u1 --kind image --question 'Is this image right?' --why x --option no=a --option yes=b >/dev/null; Q="q$(k)"
+out=$(settle --source '#12' --quote 'The counter stops at zero'); is 1 $? "images are the person's: $out"; u answer c1 u1 "$Q" --words fine --source "$L" >/dev/null
+# the person overrules it while the unit works, and never the other way round
+out=$(u answer c1 u1 "$first" --choice yes --words 'no, allow them' --source "$L"); is 0 $? "overruled: $out"; has 'has another answer now' "$out" 'the unit hears of it'
+has 'no, allow them' "$(u answered c1 u1 "$first")" 'the person'"'"'s words'; is no "$(jq -r .choice "$d/overruled/$first.json")" 'the old one is kept aside'
+Q=$first; out=$(settle --source '#12' --quote 'The counter stops at zero'); is 1 $? "the person's answer stays: $out"
+rm "$wt/OWN.md"; PATH=$oldpath
+# the numbers below count on a unit with five questions
+for i in $(seq 6 "$(k)"); do rm -f "$d/questions/q$i.json" "$d/answers/q$i.json"; done; rm -rf "$d/overruled"
+
 # --- what the person settled with the plan reaches the unit's session when it starts ------------------------------
 out=$(CWD=$main u decide c1 u2 --question 'Should locked rows keep their badge?' --words 'keep it, but grey' --source "$L"); is 0 $? "decide: $out"
 CWD=$main u decide c1 u2 --question 'Remove both old functions?' --recommended 'yes, both' --words 'Start it' --source "$L" >/dev/null
@@ -273,7 +319,24 @@ P='git push -u origin feat/12-cart'
 pre git-publisher "$P" >/dev/null; is 2 $? 'not approved: no push'
 record '.approved = true'; out=$(pre git-publisher "$P"); is 0 $? "approved: $out"
 record ".head = \"$head\""; out=$(pre git-publisher "$P"); is 2 $? 'approved for another commit'; has 'ask again' "$out" 'says so'
-record '.approved = false | .state = "running"'
+record ".approved = false | .state = \"approval\" | .head = \"$hd\""
+# the check before the approval: one result for each commit, and what is wrong goes back to the unit
+chk() { u checked c1 u1 --head "${H:-$hd}" --result "$1" --words "$2"; }
+out=$(H=$head chk passed x); is 1 $? "another commit: $out"; chk fine x >/dev/null; is 2 $? 'passed or problems'
+out=$(chk problems 'src/a.ts:1 does nothing'); is 0 $? "problems: $out"; Q=$(grep -o 'q[0-9]*' <<<"$out" | head -1); has 'Changes asked on' "$out" 'says what to do'
+out=$(u answered c1 u1 "$Q"); is 0 $? "the unit reads it: $out"; has 'src/a.ts:1 does nothing' "$out" 'whole'; has "Not the person's words" "$out" 'and whose it is'
+out=$(chk passed x); is 1 $? "once: $out"; has 'check of' "$(CWD=$main c status c1)" 'on the campaign page'
+out=$(u answer c1 u1 "$Q" --words x --source "$L"); is 1 $? "a finding has no answer: $out"
+for i in 1 2; do git -C "$wt" commit -q --allow-empty -m "again $i"; H=$(git -C "$wt" rev-parse HEAD); record ".head = \"$H\""; out=$(chk problems 'still'); done
+has 'third time' "$out" 'then it is the person'"'"'s'; git -C "$wt" reset -q --hard "$hd"; unset H
+record ".approved = false | .state = \"running\" | .head = \"$hd\""
+# who records what
+S="settle c1 u1 q1 --choice no --words \"it says so\" --source \"#12\" --quote \"stops at zero\"" K="checked c1 u1 --head $hd --result passed --words fine"
+yes campaign-decider "$U $S"; yes campaign-decider "$U status c1 u1"; yes campaign-decider 'gh issue view 12 --json title,body'; yes campaign-decider 'git show origin/main:src/a.ts'; yes campaign-decider "$C status c1"
+yes unit-checker "$U $K"; yes unit-checker "git diff --stat origin/main...$hd"; yes unit-checker 'grep -rn x src'
+no unit-checker "$U $S"; no campaign-decider "$U $K"; no verifier "$U $S"; no committer "$U $K"
+for r in campaign-decider unit-checker; do for x in 'git push origin feat/12-cart' 'git commit -m x' "$C approve c1 u1 --head $hd --found 0 --words yes --source x" "$U $A" 'gh issue close 12' "$C set c1 u1 running" 'gh pr merge 4' "$C close-issue c1 12 --words yes --source x"; do no "$r" "$x"; done; done
+plain Bash command "$U $S" me >/dev/null; is 2 $? 'nor the unit itself'; plain Bash command "$U $K" me >/dev/null; is 2 $? 'which does not check itself'
 
 out=$(plain Bash command 'git ls-files' nobody-yet); hasnt 'No such file' "$out" 'a refusal says its reason and nothing else'
 out=$(plain Bash command 'python3 x.py' s1); hasnt 'No such file' "$out" 'nor a unit session one'
@@ -284,6 +347,14 @@ lead Bash command "$C lead c1" >/dev/null; is 0 $? 'leading a campaign'
 for x in "$C next c1" "$C status c1" "$C unit c1 u9 --issue 1 --branch feat/x --files a" "$C set c1 u1 stopped" "$C clean c1 u1" "$C close c1" "\"$T/preflight\"" "$U status c1 u1" 'git log --oneline -3' 'git worktree list' 'gh pr view 5 --json state' 'gh pr list --state all' 'gh issue view 12 --json title' "\"$T/settings\" show"; do
   out=$(lead Bash command "$x"); is 0 $? "the conductor may: $x ($out)"
 done
+lead Bash command "$U $S" >/dev/null; is 2 $? 'its own opinion is no answer'; lead Bash command "$U $K" >/dev/null; is 2 $? 'nor a check'
+for x in "$C pull" "\"$T/devices\" clean" "$C already-done c1 30 --why x"; do out=$(lead Bash command "$x"); is 0 $? "a fixed command: $x ($out)"; done
+for x in "$C pull origin" "\"$T/devices\" clean --all" "\"$T/devices\" delete --unit feat/1" 'git pull --ff-only' 'gh issue close 30' 'xcrun simctl delete all'; do lead Bash command "$x" >/dev/null; is 2 $? "not one: $x"; done
+echo '[{"issue": 30, "why": "x", "at": "2026-01-01T00:00:00Z"}]' >"$main/.git/tdd-team/campaigns/c1/done.json"
+X="$C close-issue c1 30 --words \"Start it\" --source \"$L\""
+person 'Start it' human 2025-12-31T00:00:00Z; lead Bash command "$X" >/dev/null; is 2 $? 'a yes from before the plan closes nothing'
+person 'Start it'; out=$(lead Bash command "$X"); is 0 $? "the yes to the plan does: $out"; lead Bash command "${X/30/31}" >/dev/null; is 2 $? 'only an issue the plan names'
+rm "$main/.git/tdd-team/campaigns/c1/done.json"; plain Bash command "$X" me >/dev/null; is 2 $? 'never a unit'
 D="$U decide c1 u9 --question \"Keep the badge?\" --words \"Start it\" --source \"$L\""
 echo 2026-01-01T00:00:00Z >"$main/.git/tdd-team/campaigns/c1/created"
 person 'Start it' human 2025-12-31T00:00:00Z; lead Bash command "$D" >/dev/null; is 2 $? 'words from before the plan settle nothing'
