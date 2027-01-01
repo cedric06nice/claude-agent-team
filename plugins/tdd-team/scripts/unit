@@ -88,6 +88,8 @@ common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 campaigns="$common/tdd-team/campaigns"
 here_branch=$(git symbolic-ref -q --short HEAD) || here_branch=""
 if [ -z "$id" ]; then
+  # a rebase that waits for the solution of a conflict has no branch checked out: it is still this unit's
+  if [ -z "$here_branch" ] && [ -f "$gitdir/rebase-merge/head-name" ]; then here_branch=$(cat "$gitdir/rebase-merge/head-name"); here_branch=${here_branch#refs/heads/}; fi
   # the guard calls this for every agent it stops, in a campaign or not
   [ "$gitdir" != "$common" ] && [ -n "$here_branch" ] || exit 0
   for f in "$campaigns"/*/units.json; do

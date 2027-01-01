@@ -334,5 +334,45 @@ jq -c '.t = 1000000000' "$log" >"$tmp/ev" && cp "$tmp/ev" "$log"
 hook verifier Bash 'cat src/a.swift' >/dev/null; is 2 $? 'twelve reads sent together are one slip'
 is '' "$(state)" 'and block nothing'
 
+# --- a conflict with the default branch: the rebase waits, the owners solve it, merge-guard goes on ---------
+git init -q --bare "$tmp/conf.git"; c="$tmp/conf"
+git init -q -b main "$c"; git -C "$c" remote add origin "$tmp/conf.git"
+mkdir -p "$c/.claude" "$c/src" "$c/test"; cp "$main/.claude/paths.json" "$c/.claude/"
+printf 'one\ntwo\n' >"$c/src/a.swift"; echo t >"$c/test/t.swift"; echo k >"$c/src/kept.swift"
+git -C "$c" add -A; git -C "$c" commit -qm init; git -C "$c" push -q origin main
+git -C "$c" worktree add -q -b feat/9-c "$tmp/conf-wt"; cw="$tmp/conf-wt"
+printf 'one\nmine\n' >"$cw/src/a.swift"; echo mine >"$cw/test/t.swift"; git -C "$cw" commit -qam one
+printf 'one\nmine\nmore\n' >"$cw/src/a.swift"; git -C "$cw" commit -qam two
+printf 'one\ntheirs\n' >"$c/src/a.swift"; echo theirs >"$c/test/t.swift"; git -C "$c" commit -qam main; git -C "$c" push -q origin main
+git -C "$c" fetch -q origin; git -C "$c" remote set-head origin main
+PD="$c"
+git -C "$cw" rebase origin/main >/dev/null 2>&1; is 1 $? 'the rebase stops on the conflict'
+allow implementer Edit "$cw/src/a.swift" "$cw"
+allow test-writer Edit "$cw/test/t.swift" "$cw"
+deny test-writer Edit "$cw/src/a.swift" "$cw";     has 'only the files in conflict' "$out$(hook implementer Edit "$cw/src/kept.swift" "$cw")" 'another file stays closed'
+deny implementer Write "$cw/src/new.swift" "$cw";  has 'src/new.swift' "$out" 'and no new one'
+deny merge-guard Bash 'git add src/a.swift' "$cw"; has 'still in conflict: src/a.swift, test/t.swift' "$out" 'nothing is staged with a marker in it'
+deny merge-guard Bash 'git -c core.editor=true rebase --continue' "$cw"
+printf 'one\nboth\n' >"$cw/src/a.swift"; echo both >"$cw/test/t.swift"
+allow merge-guard Bash 'git add src/a.swift test/t.swift' "$cw"; git -C "$cw" add src/a.swift test/t.swift
+allow merge-guard Bash 'git -c core.editor=true rebase --continue' "$cw"
+deny merge-guard Bash 'git -c core.editor=vi rebase --continue' "$cw"
+deny merge-guard Bash 'git -c core.editor=true rebase origin/main' "$cw"
+deny implementer Edit "$cw/src/a.swift" "$cw"     # staged, so no longer in conflict
+git -C "$cw" -c core.editor=true rebase --continue >/dev/null 2>&1; is 1 $? 'the next commit conflicts too'
+allow implementer Edit "$cw/src/a.swift" "$cw"; deny test-writer Edit "$cw/test/t.swift" "$cw"
+printf 'one\nboth\nmore\n' >"$cw/src/a.swift"; git -C "$cw" add src/a.swift
+git -C "$cw" -c core.editor=true rebase --continue >/dev/null 2>&1; is feat/9-c "$(git -C "$cw" branch --show-current)" 'the branch is whole again'
+allow implementer Write "$cw/src/new.swift" "$cw"
+git -C "$cw" switch -q --detach; deny implementer Write "$cw/src/new.swift" "$cw"; has 'HEAD is detached' "$out" 'any other detached HEAD stays closed'
+git -C "$cw" switch -q feat/9-c
+# a pushed branch is merged instead: the same rule
+printf 'one\nagain\n' >"$c/src/a.swift"; git -C "$c" commit -qam again; git -C "$c" push -q origin main; git -C "$c" fetch -q origin
+git -C "$cw" merge --no-ff origin/main >/dev/null 2>&1; is 1 $? 'the merge stops on the conflict'
+allow implementer Edit "$cw/src/a.swift" "$cw"; deny implementer Edit "$cw/src/kept.swift" "$cw"
+deny merge-guard Bash 'git commit -a --no-edit' "$cw"
+printf 'one\nend\n' >"$cw/src/a.swift"; allow merge-guard Bash 'git commit -a --no-edit' "$cw"
+PD=""
+
 echo "guard-worktree tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

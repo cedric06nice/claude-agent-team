@@ -211,6 +211,27 @@ tidy_open() {
     && [ "$(jq -r '.head // empty' "$gitdir/tdd-team/tidy.json" 2>/dev/null)" = "$(in_git rev-parse HEAD)" ]
 }
 
+# A rebase or merge of the work branch that stopped on a conflict stays open while the owners of the files solve it.
+# Until merge-guard goes on, only the files in conflict may be written: anything else would slip into someone's commit.
+paused_branch() {   # the work branch that is being integrated, or nothing
+  local b=""
+  [ -n "$gitdir" ] || return 0
+  if [ -f "$gitdir/rebase-merge/head-name" ]; then b=$(cat "$gitdir/rebase-merge/head-name")
+  elif [ -f "$gitdir/MERGE_HEAD" ]; then b=$(in_git symbolic-ref -q HEAD); fi
+  case "$b" in refs/heads/?*) printf '%s\n' "${b#refs/heads/}" ;; esac
+}
+in_conflict() {   # in_conflict FILE : git still waits for its solution
+  local f
+  while IFS= read -r -d '' f; do [ "$f" != "$1" ] || return 0; done < <(in_git diff -z --name-only --diff-filter=U)
+  return 1
+}
+unsolved() {   # the files in conflict that still hold a marker
+  local f
+  while IFS= read -r -d '' f; do
+    [ -L "$root/$f" ] || ! grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$root/$f" 2>/dev/null || printf '%s\n' "$f"
+  done < <(in_git diff -z --name-only --diff-filter=U)
+}
+
 # --- file writes -------------------------------------------------------------
 if [ "$tool" != Bash ]; then
   fp=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input")
@@ -266,6 +287,11 @@ if [ "$tool" != Bash ]; then
         wdef=$(in_git symbolic-ref --short refs/remotes/origin/HEAD || true)
         wdef=${wdef#origin/}; wdef=${wdef:-main}
         wcur=$(in_git branch --show-current || true)
+        paused=$(paused_branch)
+        if [ -n "$paused" ]; then
+          in_conflict "$rel" || deny "bringing $paused up to date stopped on a conflict: until merge-guard has finished it, only the files in conflict may be changed, not $rel"
+          wcur=$paused
+        fi
         [ -n "$wcur" ] || deny "HEAD is detached: switch to the work branch before writing $rel"
         [ "$wcur" != "$wdef" ] || deny "on the default branch $wdef: switch to the work branch before writing $rel"
       fi ;;
@@ -433,6 +459,8 @@ if [ "${W[0]}" = git ] && [ "${W[1]:-}" = -C ] && [ ${#W[@]} -gt 3 ] && [[ ${W[2
 while [ "${W[0]}" = git ] && [ "${W[1]:-}" = -c ] && [ ${#W[@]} -gt 3 ]; do
   case "${W[2]}" in core.quotepath=false|core.quotePath=false|core.pager=cat|color.ui=false|color.ui=never) W=(git "${W[@]:3}") ;; *) break ;; esac
 done
+# going on after a conflict keeps the commit's message: no editor can open here
+if [[ "${W[*]}" =~ ^git\ -c\ core[.]editor=true\ (rebase|merge)\ --continue$ ]]; then W=(git "${W[@]:3}"); fi
 
 w0=${W[0]}
 if plugin_script "${w0##*/}"; then
@@ -1556,6 +1584,12 @@ case "$role" in
             deny "release is \"ci\" in paths.json: no 🔖 commit on branches, CI makes the release after the merge" ;;
         esac
       fi
+    fi
+    if [ "$role" = merge-guard ] && [ -n "$(paused_branch)" ]; then
+      case "${W[*]}" in "git add "*|"git commit "*|"git rebase --continue"|"git merge --continue")
+        left=$(unsolved | paste -sd ',' - | sed 's/,/, /g')
+        [ -z "$left" ] || { NO_STOP=1; deny "still in conflict: $left. Hand the files to their owners first, and stage them when no marker is left"; } ;;
+      esac
     fi
     if [ "${W[0]}" = git ]; then
       case "${W[1]}" in

@@ -203,7 +203,7 @@ Run before every push, and again whenever `origin/<default>` moves while the PR 
      are in version / release-notes files, take either side (`git checkout --theirs -- <files>`) —
      step 4 recomputes them anyway.
    - Any conflict in other files → **halt** and report the files. Never resolve code or test conflicts
-     inside this procedure.
+     inside this procedure: `merge-guard` leaves the rebase or merge open, and goes on when their owners solved it.
 3. Run the test suite; take the coverage figure.
 4. Compute the version and build (§2) and the release notes (§3); write every occurrence; `git add`
    only those files.
