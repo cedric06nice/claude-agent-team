@@ -143,10 +143,11 @@ moved() {   # moved COMMIT FILE... : which of those files are not what they were
   [ $# -eq 0 ] || git diff --name-only --no-renames "$c" "$def" -- "$@" | head -3 | paste -sd ',' - | sed 's/,/, /g'
 }
 in_campaign() {   # in_campaign N : the unit that works on it
-  local f u
+  local f u w
   for f in "$common"/tdd-team/campaigns/*/units.json; do
     [ -f "$f" ] || continue
-    u=$(jq -r --argjson n "$1" '[.[] | select((.issues // [] | index($n)) and .state != "cleaned")][0].unit // empty' "$f")
+    w=0; [[ ! $f =~ /daily-[0-9]+-[0-9]+/units[.]json$ ]] || w=1   # what a daily run gave up is free again: it keeps its own list
+    u=$(jq -r --argjson n "$1" --argjson d "$w" '[.[] | select((.issues // [] | index($n)) and .state != "cleaned" and ($d == 0 or .state != "failed"))][0].unit // empty' "$f")
     [ -z "$u" ] || { f=${f%/units.json}; echo "campaign ${f##*/}/$u"; return; }
   done
 }
@@ -261,7 +262,7 @@ case "$cmd" in
       printf '%s\n' "$line" >"$tmp/i.json"
       if [ $# -gt 0 ]; then case " $* " in *" $(jq -r .number "$tmp/i.json") "*) ;; *) continue ;; esac; fi
       judge "$tmp/i.json"
-      jq -c --arg s "$STATE" --arg w "$WHY" '{number, title, state: $s, why: $w, files: (if $s == "ready" then .mark.files else [] end),
+      jq -c --arg s "$STATE" --arg w "$WHY" '{number, title, state: $s, why: $w, was: .mark.state, at: (.mark.at // ""), files: (if $s == "ready" then .mark.files else [] end),
         labels: (.labels - ["ready", "needs-answer"])}' "$tmp/i.json" >>"$tmp/out"
     done < <(jq -c '.[]' "$tmp/all.json")
     w=$(elsewhere)

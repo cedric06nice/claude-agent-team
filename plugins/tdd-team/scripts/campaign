@@ -11,6 +11,7 @@
 #   campaign next ID                                 what may start or move now, and what waits for what
 #   campaign ready ID UNIT --head SHA --found N      the unit is finished (unit check) and waits for approval
 #   campaign approve ID UNIT --head SHA --found N --words TEXT --source WHERE   the person's yes, for that very commit
+#   campaign approve ID UNIT --head SHA --found N --standing   the same from the standing yes of a daily run (for scripts/daily)
 #   campaign may-push [ID UNIT]                      exit 0 when the branch checked out here, or that unit's, may be pushed
 #   campaign set ID UNIT STATE [--note TEXT] [--pr N]
 #   campaign status|sync|doctor ID
@@ -20,7 +21,7 @@
 #   campaign close-issue ID N --words TEXT --source WHERE   close it on GitHub, after the person's yes to that plan
 #   campaign pull                                    bring the main checkout up to date, forward only and only when it is clean
 #   campaign close ID                                forget a campaign whose units are all cleaned
-#   campaign take|restacked …                        for scripts/unit only
+#   campaign take|restacked|leave …                  for scripts/unit and scripts/daily only
 #
 # Two units may touch the same files only when one comes --after the other: it then waits for the merge. A unit that
 # needs another's work but not its files may --stack on it: it starts from that unit's finished commit, and is pushed
@@ -51,14 +52,14 @@ STATES="planned running approval published merged cleaned failed stopped"
 
 [ $# -ge 1 ] || usage
 cmd=$1; shift
-id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app="" replaces="" num="" why=""
+id="" unit="" state="" issue="" adv="" branch="" files="" after="" stack="" dev=false sec=false note="" pr="" head="" found="" words="" src="" tree="" app="" standing="" replaces="" num="" why=""
 case "$cmd" in
   check|list|pull) [ $# -eq 0 ] || usage ;;
   may-push) if [ $# -gt 0 ]; then [ $# -eq 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2; fi ;;
   new) [ $# -ge 1 ] && name_ok "$1" || usage; id=$1; shift ;;
   lead|next|status|sync|doctor|close) [ $# -eq 1 ] && name_ok "$1" || usage; id=$1; shift ;;
   already-done|close-issue) [ $# -ge 2 ] && name_ok "$1" && [[ $2 =~ ^[1-9][0-9]*$ ]] || usage; id=$1 num=$2; shift 2 ;;
-  unit|set|ready|approve|clean|take|restacked)
+  unit|set|ready|approve|clean|take|restacked|leave)
     [ $# -ge 2 ] && name_ok "$1" && name_ok "$2" || usage; id=$1 unit=$2; shift 2
     if [ "$cmd" = set ]; then
       [ $# -ge 1 ] || usage; state=$1; shift
@@ -70,6 +71,7 @@ while [ $# -gt 0 ]; do
   case "$cmd:$1" in
     unit:--needs-device) dev=true; shift; continue ;;
     unit:--security) sec=true; shift; continue ;;
+    approve:--standing) standing=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || usage
   case "$cmd:$1" in
@@ -96,7 +98,8 @@ done
 case "$cmd" in
   unit) [ -n "$branch" ] && [ -n "$files" ] && { [ -n "$issue" ] || [ -n "$adv" ]; } || usage ;;
   ready) [ -n "$head" ] && [ -n "$found" ] || usage ;;
-  approve) [ -n "$head" ] && [ -n "$found" ] && [ -n "$words" ] && [ -n "$src" ] || usage ;;
+  approve) [ -n "$head" ] && [ -n "$found" ] || usage
+    if [ -n "$standing" ]; then [ -z "$words$src" ] || usage; else [ -n "$words" ] && [ -n "$src" ] || usage; fi ;;
   already-done) [ -n "$why" ] || usage ;;
   close-issue) [ -n "$words" ] && [ -n "$src" ] || usage ;;
   take) [ -n "$tree" ] || usage ;;
@@ -319,6 +322,8 @@ case "$cmd" in
       --arg w "$tree" --arg a "$app" --arg b "$base"
     write_state; echo "$base" ;;
 
+  leave) change '.worktree = null'; write_state ;;
+
   restacked) void_approval; change '.stacked_on = null | .state = "running" | .approved = false'; write_state ;;
 
   set)
@@ -354,8 +359,15 @@ case "$cmd" in
     [ "$(field "$unit" head)" = "$head" ] || die "$unit waits for approval of $(field "$unit" head | cut -c1-7), not ${head:0:7}"
     [ "$(field "$unit" found)" = "$found" ] || die "$unit has $(field "$unit" found) found item(s), not $found"
     [ -f "$cdir/$unit/checks/$head.json" ] || die "nobody has checked $unit at ${head:0:7}: start the tdd-team:unit-checker agent, show the person what it says, then record their yes"
-    mkdir -p "$cdir/$unit" && jq -n --arg u "$unit" --arg h "$head" --arg f "$found" --arg w "$words" --arg s "$src" --arg t "$(now)" \
-      '{schema: 1, unit: $u, commit: $h, found: ($f | tonumber), words: $w, source: $s, approved_at: $t}' >"$cdir/$unit/approval.json.tmp" \
+    if [ -n "$standing" ]; then
+      [[ $id =~ ^daily-[0-9]+-[0-9]+$ ]] || die "the standing yes is for the units of a daily run only"
+      [ "$(field "$unit" security)" != true ] || die "the standing yes never covers a security unit"
+      [ "$(jq -r .result "$cdir/$unit/checks/$head.json")" = passed ] || die "the check of ${head:0:7} found problems"
+      words=$("$BASH" "$here/daily" valid 2>&1) || die "${words#daily: }"
+      src="the standing yes to the daily run"
+    fi
+    mkdir -p "$cdir/$unit" && jq -n --arg st "$standing" --arg u "$unit" --arg h "$head" --arg f "$found" --arg w "$words" --arg s "$src" --arg t "$(now)" \
+      '{schema: 1, unit: $u, commit: $h, found: ($f | tonumber), words: $w, source: $s, approved_at: $t, standing: ($st != "")}' >"$cdir/$unit/approval.json.tmp" \
       && mv "$cdir/$unit/approval.json.tmp" "$cdir/$unit/approval.json" || die "cannot write the approval"
     change '.approved = true'
     write_state; echo "$unit approved at ${head:0:7}" ;;
@@ -365,6 +377,8 @@ case "$cmd" in
     [ "$(field "$unit" approved)" = true ] || die "$unit has no approval on record: campaign ready, then the person's yes"
     branch=$(field "$unit" branch); tip=$(git rev-parse -q --verify "refs/heads/$branch") || die "there is no branch $branch"
     [ "$tip" = "$(field "$unit" head)" ] || die "$unit was approved at $(field "$unit" head | cut -c1-7), and $branch is at ${tip:0:7}: ask again"
+    # the person may have stopped the daily run since
+    ! jq -e .standing "$cdir/$unit/approval.json" >/dev/null 2>&1 || words=$("$BASH" "$here/daily" valid 2>&1) || die "${words#daily: }"
     echo "$unit: ${branch} may be pushed" ;;
 
   sync|doctor)

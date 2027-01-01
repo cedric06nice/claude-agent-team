@@ -1,0 +1,370 @@
+#!/usr/bin/env bash
+# daily — the run that works ready issues without the person: one at a time, each up to its opened pull request.
+#
+#   for the person, with /tdd-team:daily in a session of their own
+#   daily propose [--issues N] [--prs N] [--failures N] [--days N]   the limits to ask a yes for (0 = no limit, for the first two)
+#   daily allow --words TEXT               the person's standing yes, in the words they typed after the proposal (the guard compares)
+#   daily stop                             take it back; nothing is pushed from then on
+#   daily status                           is it on, the run now or the last one, what was parked, which pull requests wait
+#
+#   for the run itself, in a linked worktree of its own
+#   daily begin                            start a run here, or go on with the one this worktree has
+#   daily next                             what to do now, one line first: GO ON, CHECK, WORK, FINISH or DONE
+#   daily take N                           take the issue that next named: a campaign of one unit, started here
+#   daily approve N --head SHA --found K   the standing yes for that commit, once unit-checker passed it and it merges
+#                                          cleanly beside every open pull request: PUSH; or HOLD or REDO, and why
+#   daily redo N                           back to work on it: the check found problems, or the default branch moved
+#   daily park N --reason TEXT             give it up for now: never pushed, its work is kept, the run goes on
+#   daily valid                            for campaign: print the standing yes, or fail
+#   daily open-here | left-here            for the Stop hook: the run here is not done; its session ended
+#
+# An issue is related to an open pull request when a file or folder it is about (issue-ready: "files") is one the pull
+# request changes, or holds one. An issue that names no files is related to every open pull request.
+# A parked issue is taken again only after /tdd-team:ready checked it anew, or once more when its run was cut off.
+# Files, in <git common dir>/tdd-team/daily/: terms.json, yes.json, run.json (the run now, or the last), parked.json.
+# The unit of issue N is daily-N-<try>/issue, an ordinary campaign record.
+# Exit 0 done, 1 refused or failed, 2 usage. Written for bash 3.2 (macOS /bin/bash).
+# shellcheck disable=SC2015,SC2016  # "check && check || usage" chains (usage exits); jq $names via --arg
+set -uo pipefail
+export LC_ALL=C
+
+usage() {
+  echo "usage: daily propose [--issues N] [--prs N] [--failures N] [--days N] | allow --words TEXT | stop | status" >&2
+  echo "       | begin | next | take N | approve N --head SHA --found K | redo N | park N --reason TEXT" >&2
+  exit 2
+}
+die() { echo "daily: $*" >&2; exit 1; }
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+n="" words="" reason="" head="" found="" issues=5 prs=5 failures=2 days=30
+case "$cmd" in
+  propose|allow) ;;
+  stop|status|begin|next|valid|open-here|left-here) [ $# -eq 0 ] || usage ;;
+  take|approve|redo|park) [ $# -ge 1 ] && [[ $1 =~ ^[1-9][0-9]{0,8}$ ]] || usage; n=$1; shift ;;
+  *) usage ;;
+esac
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || usage
+  case "$cmd:$1" in
+    propose:--issues) [[ $2 =~ ^[0-9]{1,2}$ ]] || usage; issues=$((10#$2)) ;;
+    propose:--prs) [[ $2 =~ ^[0-9]{1,2}$ ]] || usage; prs=$((10#$2)) ;;
+    propose:--failures) [[ $2 =~ ^[1-9]$ ]] || usage; failures=$2 ;;
+    propose:--days) [[ $2 =~ ^[1-9][0-9]?$ ]] || usage; days=$2 ;;
+    allow:--words) [ ${#2} -le 4000 ] || usage; words=$2 ;;
+    park:--reason) [[ -n ${2//[[:space:]]/} ]] && [ ${#2} -le 1000 ] || usage; reason=$2 ;;
+    approve:--head) [[ $2 =~ ^[0-9a-f]{40}$ ]] || die "--head takes the whole hash, 40 characters: git rev-parse HEAD"; head=$2 ;;
+    approve:--found) [[ $2 =~ ^[0-9]{1,3}$ ]] || usage; found=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+case "$cmd" in
+  allow) [ -n "$words" ] || usage ;;
+  park) [ -n "$reason" ] || usage ;;
+  approve) [ -n "$head" ] && [ -n "$found" ] || usage ;;
+esac
+command -v jq >/dev/null 2>&1 || die "needs jq"
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case "$l" in /*) self=$l ;; *) self=$(dirname "$self")/$l ;; esac; done
+here=$(cd "$(dirname "$self")" && pwd -P)
+# shellcheck source=plugins/tdd-team/scripts/words-lib.sh
+. "$here/words-lib.sh"
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || die "not inside a git repository"
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+tree=$(git rev-parse --show-toplevel 2>/dev/null) && tree=$(cd "$tree" && pwd -P) && cd "$tree" || die "not inside a work tree"
+store="$common/tdd-team/daily"
+run="$store/run.json" parked="$store/parked.json"
+mkdir -p "$store" || die "cannot write $store"
+
+day() { jq -nr --argjson t "$1" '$t | strftime("%Y-%m-%d")'; }
+iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+put() { cat >"$1.$$.tmp" && jq -e . "$1.$$.tmp" >/dev/null 2>&1 && mv "$1.$$.tmp" "$1" || { rm -f "$1.$$.tmp"; die "cannot write $1"; }; }
+change() { local f=$1; shift; jq "$@" "$f" | put "$f"; }   # change FILE JQ-ARGS…
+record() { "$BASH" "$here/campaign" "$@"; }   # record COMMAND … : the record, kept by scripts/campaign
+term() { jq -r --arg k "$1" '.terms[$k]' "$store/yes.json"; }
+standing() {   # standing : the person's words while their yes holds, or 1 with OFF saying why it does not
+  OFF="the person has not switched the daily run on: they do that with /tdd-team:daily"
+  [ -s "$store/yes.json" ] || return 1
+  OFF="the person stopped the daily run"
+  jq -e '.stopped_at == null' "$store/yes.json" >/dev/null || return 1
+  OFF="the yes to the daily run ended on $(day "$(jq .until "$store/yes.json")"): the person renews it with /tdd-team:daily"
+  [ "$(date +%s)" -lt "$(jq .until "$store/yes.json")" ] || return 1
+  jq -r .words "$store/yes.json"
+}
+default_ref() { git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main; }
+
+# --- the record of an issue's unit ------------------------------------------------------------------------------------------
+units_of() { printf '%s/tdd-team/campaigns/%s/units.json' "$common" "$1"; }
+unit_field() { jq -r --arg k "$2" '.[0][$k] // empty' "$(units_of "$1")" 2>/dev/null; }   # unit_field ID KEY
+records() { local f; for f in "$common"/tdd-team/campaigns/daily-*/units.json; do [ ! -f "$f" ] || { f=${f%/units.json}; f=${f##*/}; [[ ! $f =~ ^daily-[0-9]+-[0-9]+$ ]] || echo "$f"; }; done; }
+record_of() {   # record_of N : its latest record
+  local r best="" t=0
+  for r in $(records); do [[ $r =~ ^daily-$1-([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -gt "$t" ] && t=${BASH_REMATCH[1]} best=$r; done
+  echo "$best"
+}
+entry() { jq -r --argjson n "$1" --arg k "$2" '[.taken[] | select(.issue == $n)][-1][$k] // empty' "$run"; }
+mark() {   # mark N JQ-OBJECT : what became of it, in the run
+  change "$run" --argjson n "$1" --argjson o "$2" '(.taken | map(.issue == $n) | rindex(true)) as $i | .taken[$i] += $o'
+}
+at_work() { jq -r '[.taken[] | select(.result == "open")][0].issue // empty' "$run"; }
+mine() {   # the run of this worktree, still going
+  [ -s "$run" ] && [ "$(jq -r .tree "$run")" = "$tree" ] && [ "$(jq -r .ended "$run")" = null ]
+}
+need_run() { mine || die "no daily run is going on in this worktree: daily begin"; change "$run" --argjson t "$(date +%s)" '.updated = $t'; }
+need_open() {   # need_open N : N is the issue at work; sets rec and branch
+  need_run
+  [ "$(at_work)" = "$n" ] || die "#$n is not the issue at work here: daily next says what is"
+  rec=$(entry "$n" record) branch=$(unit_field "$rec" branch)
+  [ -n "$branch" ] || die "the record $rec is gone"
+}
+set_aside() {   # set_aside N KIND WHY : in parked.json
+  [ -s "$parked" ] || echo '{}' | put "$parked"
+  change "$parked" --arg n "$1" --arg k "$2" --arg w "$3" --arg r "$rec" --arg b "$branch" --arg s "${stash:-}" --arg t "$(iso)" \
+    '.[$n] = {at: $t, kind: $k, why: $w, record: $r, branch: $b, stash: (if $s == "" then null else $s end)}'
+}
+off_branch() {   # off_branch : this worktree onto the latest default branch; what is not committed is kept as a stash
+  local why b; stash=""
+  b=$(git symbolic-ref -q --short HEAD) || b=""
+  git rebase --abort >/dev/null 2>&1; git merge --abort >/dev/null 2>&1
+  if [ -n "$(git status --porcelain)" ]; then
+    why=$(git stash push -q -u -m "daily: ${b:-no branch}" 2>&1) && [ -z "$(git status --porcelain)" ] || die "cannot set the open work aside: $why"
+    stash=$(git rev-parse -q --verify refs/stash)
+  fi
+  # its simulators are made again when somebody goes on with it. The guard lets this one call out of the sandbox
+  [ -z "$b" ] || ! jq -e --arg b "$b" 'any(.[]; .unit == $b)' "$common/tdd-team/devices.json" >/dev/null 2>&1 || "$BASH" "$here/devices" delete >/dev/null 2>&1
+  why=$(git switch -q --detach "$(default_ref)" 2>&1) || die "cannot leave $b: $why"
+}
+
+# --- the open pull requests ---------------------------------------------------------------------------------------------------
+open_prs() {   # sets PRS: [{number, head, files}]; files null when they cannot be read, which relates it to everything
+  local list num sha files def; def=$(default_ref)
+  list=$(gh pr list --state open --limit 200 --json number,headRefOid 2>/dev/null) && jq -e 'type == "array"' <<<"$list" >/dev/null 2>&1 || die "cannot list the open pull requests"
+  PRS='[]'
+  while IFS=$'\t' read -r num sha; do
+    [ -n "$num" ] || continue
+    git cat-file -e "$sha^{commit}" 2>/dev/null || git fetch -q origin "refs/pull/$num/head" 2>/dev/null
+    if files=$(git diff --name-only --no-renames "$def...$sha" 2>/dev/null); then files=$(jq -Rn '[inputs | select(. != "")]' <<<"$files"); else files=null; fi
+    PRS=$(jq -c --argjson n "$num" --arg s "$sha" --argjson f "$files" '. + [{number: $n, head: $s, files: $f}]' <<<"$PRS")
+  done < <(jq -r '.[] | "\(.number)\t\(.headRefOid)"' <<<"$list")
+}
+# clash COMMIT REF : the files that conflict, one per line; git 2.38 can tell, before that every shared file counts
+clash() {
+  local out rc
+  out=$(git merge-tree --write-tree --name-only --no-messages "$1" "$2" 2>/dev/null); rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) tail -n +2 <<<"$out" | grep . ; return 0 ;;
+  esac
+  git cat-file -e "$2^{commit}" 2>/dev/null || { echo "files that cannot be read"; return 0; }
+  comm -12 <(git diff --name-only --no-renames "$1...$2" | sort) <(git diff --name-only --no-renames "$2...$1" | sort)
+}
+stands_beside() {   # stands_beside COMMIT : or 1, with BESIDE naming the pull request it conflicts with
+  local num sha f
+  while IFS=$'\t' read -r num sha; do
+    [ -n "$num" ] || continue
+    f=$(clash "$1" "$sha" | head -3 | paste -sd ',' - | sed 's/,/, /g')
+    [ -z "$f" ] || { BESIDE="pull request #$num ($f)"; return 1; }
+  done < <(jq -r '.[] | "\(.number)\t\(.head)"' <<<"$PRS")
+}
+summary() {   # what the run did, for the last message
+  jq -r '.taken[] | "#\(.issue) \(.title): " + (if .result == "pr" then "pull request #\(.pr // "?")"
+    elif .result == "held" then "finished, not pushed: \(.why)" elif .result == "parked" then "parked: \(.why)" else .result end)' "$run"
+}
+finish() {   # finish WHY : the run is over
+  change "$run" --arg t "$(iso)" --arg w "$1" '.ended = $t | .end = $w'
+  echo "DONE: $1"; summary; exit 0
+}
+
+case "$cmd" in
+  propose)
+    jq -n --arg t "$(iso)" --argjson i "$issues" --argjson p "$prs" --argjson f "$failures" --argjson d "$days" \
+      '{proposed_at: $t, issues: $i, prs: $p, failures: $f, days: $d}' | put "$store/terms.json"
+    some() { if [ "$1" = 0 ]; then echo "no limit to the $2"; else echo "at most $1 $2"; fi; }
+    echo "Limits: $(some "$issues" "issues in one run"), $(some "$prs" "of its pull requests open at once"), stop after $failures failures in a row, ends after $days days."
+    echo "The yes covers: pushing the branch of each issue it finished and checked, opening its pull request, and filing the problems it found as issues. Never a merge, a forced push, the default branch or a security issue."
+    echo "To switch it on, the person types this, or the same in their own words:"
+    echo "  Run the daily campaign here: push each checked branch and open its pull request without asking me, for $days days." ;;
+
+  allow)
+    [ -s "$store/terms.json" ] || die "propose the limits first: daily propose"
+    jq -ne --arg w "$words" '$w | test("push"; "i") and test("without asking"; "i")' >/dev/null \
+      || die "a standing yes says what it allows: the person's sentence has to hold \"push\" and \"without asking\""
+    jq --arg w "$words" --arg t "$(iso)" --argjson now "$(date +%s)" '{words: $w, allowed_at: $t, until: ($now + .days * 86400), stopped_at: null, terms: .}' "$store/terms.json" | put "$store/yes.json"
+    echo "daily: on until $(day "$(jq .until "$store/yes.json")")" ;;
+
+  stop)
+    [ -s "$store/yes.json" ] || die "$(standing >/dev/null; echo "$OFF")"
+    change "$store/yes.json" --arg t "$(iso)" '.stopped_at //= $t'; echo "daily: stopped, nothing more is pushed" ;;
+
+  valid) standing || die "$OFF" ;;
+
+  status)
+    if w=$(standing); then
+      echo "on until $(day "$(jq .until "$store/yes.json")"): \"$w\""
+      jq -r '.terms | "limits: \(.issues) issues in a run, \(.prs) open pull requests (0 = none), \(.failures) failures in a row"' "$store/yes.json"
+    else standing >/dev/null; echo "off: $OFF"; fi
+    if [ -s "$run" ]; then
+      jq -r 'if .ended then "last run, \(.started): \(.end)" else "running since \(.started) in \(.tree)" end' "$run"; summary
+    fi
+    for r in $(records); do [ "$(unit_field "$r" state)" != published ] || echo "waits for your merge: pull request #$(unit_field "$r" pr) for #$(jq -r '.[0].issues[0]' "$(units_of "$r")")"; done
+    [ ! -s "$parked" ] || jq -r 'to_entries[] | "parked #\(.key) (\(.value.at[0:10])): \(.value.why)\n  its work: branch \(.value.branch)\(if .value.stash then ", not committed: git stash apply \(.value.stash[0:10])" else "" end)"' "$parked" ;;
+
+  begin)
+    [ "$gitdir" != "$common" ] || die "the run needs a worktree of its own, and this is the main checkout: turn on Worktree on the scheduled task's page (Edit), or start the session in a new worktree"
+    standing >/dev/null || die "$OFF"
+    if mine; then change "$run" --argjson t "$(date +%s)" '.updated = $t | .left = null'; echo "daily: going on with the run of $(jq -r .started "$run")"; exit 0; fi
+    if [ -s "$run" ] && [ "$(jq -r .ended "$run")" = null ]; then
+      # one run at a time. Its agents can work for hours between two calls of this script, and say so in the unit's status
+      o=$(at_work); last=$(jq .updated "$run")
+      if [ -n "$o" ]; then
+        t=$(jq -r '.updated_at | fromdateiso8601' "$common/tdd-team/campaigns/$(entry "$o" record)/issue/status.json" 2>/dev/null); [ "${t:-0}" -le "$last" ] || last=$t; fi
+      if [ -d "$(jq -r .tree "$run")" ] && jq -e '.left == null' "$run" >/dev/null && [ $(($(date +%s) - last)) -lt 21600 ]; then
+        die "another daily run is at work in $(jq -r .tree "$run")"; fi
+      if [ -n "$o" ]; then   # cut off: its worktree and branch stay as they are
+        rec=$(entry "$o" record) branch=$(unit_field "$rec" branch)
+        record leave "$rec" issue >/dev/null 2>&1; record set "$rec" issue failed --note "its run was cut off" >/dev/null 2>&1
+        set_aside "$o" interrupted "its run was cut off, in $(jq -r .tree "$run")"
+      fi
+    fi
+    [ -z "$(git status --porcelain)" ] || die "this worktree has uncommitted work: a run starts in a clean one"
+    jq -n --arg t "$(iso)" --arg w "$tree" --argjson u "$(date +%s)" '{started: $t, updated: $u, tree: $w, ended: null, end: null, left: null, taken: [], checked: [], offer: null}' | put "$run"
+    echo "daily: run started. Now: daily next" ;;
+
+  next)
+    need_run
+    o=$(at_work)
+    if [ -n "$o" ]; then
+      rec=$(entry "$o" record) s=$(unit_field "$rec" state)
+      if [ "$s" = published ]; then mark "$o" "$(jq -nc --arg p "$(unit_field "$rec" pr)" '{result: "pr", pr: $p}')"
+      elif [ "$(unit_field "$rec" approved)" = true ]; then
+        echo "GO ON #$o: $rec/issue may be pushed: git-publisher in this worktree, then campaign set $rec issue published --pr <n>"; exit 0
+      else echo "GO ON #$o: $rec/issue is $s on $(unit_field "$rec" branch), $(jq -r '"\(.state) at \(.step) \(.reason)"' "$common/tdd-team/campaigns/$rec/issue/status.json" 2>/dev/null)"; exit 0; fi
+    fi
+    standing >/dev/null || finish "$OFF"
+    git fetch -q origin 2>/dev/null || die "cannot fetch origin: try again in a few minutes"
+    rec="" branch=""; off_branch
+    # what the person merged or closed since
+    waiting=0
+    for r in $(records); do
+      [ "$(unit_field "$r" state)" != published ] || record sync "$r" >/dev/null 2>&1
+      i=$(jq -r '.[0].issues[0]' "$(units_of "$r")")
+      case "$(unit_field "$r" state)" in
+        merged) if why=$(record clean "$r" issue 2>&1); then record close "$r" >/dev/null 2>&1; else echo "note: #$i is merged, but not cleaned up: $why"; fi ;;
+        published)
+          if [ "$(gh pr view "$(unit_field "$r" branch)" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
+            record set "$r" issue failed --note "closed without a merge" >/dev/null 2>&1
+            rec=$r branch=$(unit_field "$r" branch) stash=""; set_aside "$i" closed "the person closed pull request #$(unit_field "$r" pr) without a merge"
+          else waiting=$((waiting + 1)); fi ;;
+      esac
+    done
+    bad=$(jq '[.taken[] | select(.result != "parked" or .kind != "question") | .result == "parked"] | (length - ((rindex(false) // -1) + 1))' "$run")
+    [ "$bad" -lt "$(term failures)" ] || finish "$bad issues in a row failed, so something else may be wrong"
+    [ "$(term prs)" = 0 ] || [ "$waiting" -lt "$(term prs)" ] || finish "$waiting of its pull requests wait for the person's merge, the most at once"
+    open_prs
+    # finished before, and kept back because of a pull request
+    for r in $(records); do
+      [ "$(unit_field "$r" state)" = approval ] && [ -z "$(unit_field "$r" worktree)" ] || continue
+      i=$(jq -r '.[0].issues[0]' "$(units_of "$r")")
+      if stands_beside "$(unit_field "$r" head)"; then
+        change "$run" --argjson i "$i" '.offer = {number: $i, held: true}'
+        echo "FINISH #$i: $r/issue was finished, and the pull request in its way is gone. Now: daily take $i"; exit 0; fi
+      PRS=$(jq -c --arg h "$(unit_field "$r" head)" --argjson i "$i" --argjson f "$(git diff --name-only --no-renames "$(default_ref)...$(unit_field "$r" head)" | jq -Rn '[inputs]')" \
+        '. + [{number: "\($i) (finished, not pushed yet)", head: $h, files: $f}]' <<<"$PRS")
+    done
+    [ "$(term issues)" = 0 ] || [ "$(jq '.taken | length' "$run")" -lt "$(term issues)" ] || finish "$(jq '.taken | length' "$run") issues taken, the most for one run"
+    list=$("$BASH" "$here/issue-ready" list --json 2>"$store/list.err") || die "cannot list the issues: $(tail -1 "$store/list.err")"
+    why=$(jq -r '.note // empty' <<<"$list"); [ -z "$why" ] || die "$why"
+    [ -s "$parked" ] || echo '{}' | put "$parked"
+    # ready until a merge changed a file it is about: read it again, once in a run
+    again=$(jq -r --slurpfile r "$run" '[.issues[] | select(.state == "check" and .was == "ready" and (.why | startswith("the code changed since"))) | .number] - $r[0].checked | .[:5] | map(tostring) | join(" ")' <<<"$list")
+    if [ -n "$again" ]; then
+      change "$run" --arg a "$again" '.checked += ($a | split(" ") | map(tonumber))'
+      echo "CHECK $again: ready before, but the code they are about changed. tdd-team:issue-checker on them, issue-ready save for each, then daily next"; exit 0
+    fi
+    pick=$(jq -c --argjson prs "$PRS" --slurpfile p "$parked" --slurpfile r "$run" '
+      def norm: sub("/?[*]+.*$"; "") | sub("/$"; "");
+      def meet($a; $b): $a == $b or $a == "" or ($a | startswith($b + "/")) or ($b | startswith($a + "/"));
+      [.issues[] | select(.state == "ready")
+        | ($p[0][.number | tostring]) as $k
+        | select($k == null or .at > $k.at or ($k.kind == "interrupted" and ($k.record | endswith("-1"))))
+        | .files as $f
+        | .blocked = [$prs[] | select(.files == null or $f == [] or any(.files[]; . as $x | any($f[]; norm as $y | meet($y; $x)))) | "#\(.number)"]]
+      | sort_by(.number) | {free: ([.[] | select(.blocked == [])][0]), blocked: [.[] | select(.blocked != [])]}' <<<"$list") || die "cannot compare the issues with the pull requests"
+    if [ "$(jq -r '.free == null' <<<"$pick")" = true ]; then
+      held=$(jq -r '.blocked | length' <<<"$pick")
+      [ "$held" -gt 0 ] || finish "no ready issue is left"
+      change "$run" --arg t "$(iso)" --arg w "all $held ready issues wait for an open pull request" '.ended = $t | .end = $w'
+      echo "DONE: all $held ready issues wait for an open pull request"; summary
+      jq -r '.blocked[] | "#\(.number) \(.title): waits for \(.blocked | join(", "))"' <<<"$pick"; exit 0
+    fi
+    change "$run" --argjson o "$(jq -c .free <<<"$pick")" '.offer = $o'
+    jq -r '.free | "WORK #\(.number): \(.title). Now: daily take \(.number)"' <<<"$pick" ;;
+
+  take)
+    need_run
+    standing >/dev/null || die "$OFF"
+    o=$(at_work); [ -z "$o" ] || die "#$o is still at work here: one issue at a time"
+    [ "$(jq -r '.offer.number // empty' "$run")" = "$n" ] || die "daily next did not name #$n: run that first"
+    [ -z "$(git status --porcelain)" ] || die "this worktree has uncommitted work"
+    if jq -e '.offer.held == true' "$run" >/dev/null; then
+      rec=$(record_of "$n") title="finished before"
+      record set "$rec" issue running --note "the default branch moved" >/dev/null || die "cannot take up $rec again"
+    else
+      rec=$(record_of "$n"); try=1; [ -z "$rec" ] || try=$((${rec##*-} + 1))
+      # a parked issue that was checked again since may have had its record closed
+      t=$(jq -r --arg n "$n" '.[$n].record // empty' "$parked" 2>/dev/null); [ -z "$t" ] || [ "${t##*-}" -lt "$try" ] || try=$((${t##*-} + 1))
+      rec="daily-$n-$try" title=$(jq -r .offer.title "$run")
+      kind=feat; jq -e 'any(.offer.labels[]?; test("bug|fix"; "i"))' "$run" >/dev/null && kind=fix
+      slug=$(tr '[:upper:]' '[:lower:]' <<<"$title" | tr -cs 'a-z0-9' '-' | cut -c1-40 | sed 's/^-//; s/-[a-z0-9]*$//; s/-$//')
+      [ -n "$slug" ] && ! ai_ref "$slug" >/dev/null || slug=issue
+      branch="$kind/$n-$slug"
+      if git rev-parse -q --verify "refs/heads/$branch" >/dev/null || git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then branch="$branch-$try"; fi
+      files=$(jq -r '[.offer.files[]? | select(test("[,\n\t]|^[-/]|(^|/)[.][.](/|$)") | not)] | if . == [] then "." else join(",") end' "$run")
+      record new "$rec" >/dev/null && record unit "$rec" issue --issue "$n" --branch "$branch" --files "$files" >/dev/null || die "cannot record #$n"
+    fi
+    change "$run" --argjson n "$n" --arg r "$rec" --arg t "$title" '.offer = null | .taken += [{issue: $n, title: $t, record: $r, result: "open"}]'
+    [ ! -s "$parked" ] || change "$parked" --arg n "$n" 'del(.[$n])'
+    if ! why=$("$BASH" "$here/unit" start "$rec" issue 2>&1); then die "$rec/issue did not start: ${why#unit: }. Park it: daily park $n --reason \"<why>\""; fi
+    printf '%s\n' "$why"
+    if [ "$title" = "finished before" ]; then echo "It was finished, and the default branch moved: step 10, Full verify, then campaign ready and the check again. Unit: $rec issue"
+    else echo "Now: the tdd-team:unit skill for $rec/issue, as the daily run reads it"; fi ;;
+
+  redo)
+    need_open
+    [ "$(cat "$common/tdd-team/campaigns/$rec/issue/checks/"*.json 2>/dev/null | jq -s '[.[] | select(.result == "problems")] | length')" -lt 3 ] \
+      || die "the check found problems for the third time: daily park $n --reason \"<what is wrong>\""
+    record set "$rec" issue running >/dev/null || exit 1
+    "$BASH" "$here/unit" set "$rec" issue running --step "redo" ;;
+
+  approve)
+    need_open
+    w=$(standing) || die "$OFF. Nothing is pushed: daily park $n --reason \"finished, but the yes ended\""
+    [ "$(unit_field "$rec" state)" = approval ] && [ "$(unit_field "$rec" head)" = "$head" ] || die "$rec is not finished at ${head:0:7}: campaign ready first"
+    c="$common/tdd-team/campaigns/$rec/issue/checks/$head.json"
+    [ -f "$c" ] || die "nobody has checked ${head:0:7}: the tdd-team:unit-checker agent first"
+    [ "$(jq -r .result "$c")" = passed ] || die "the check of ${head:0:7} found problems: daily redo $n, and put them right"
+    git fetch -q origin 2>/dev/null || die "cannot fetch origin: try again in a few minutes"
+    f=$(clash "$head" "$(default_ref)" | head -3 | paste -sd ',' - | sed 's/,/, /g')
+    [ -z "$f" ] || { echo "REDO #$n: it conflicts with what was merged meanwhile ($f). daily redo $n, then step 10, Full verify and the check again"; exit 0; }
+    open_prs
+    if ! stands_beside "$head"; then
+      off_branch; record leave "$rec" issue >/dev/null || exit 1
+      mark "$n" "$(jq -nc --arg w "it conflicts with $BESIDE, and goes on once that is merged" '{result: "held", why: $w}')"
+      echo "HOLD #$n: not pushed, it conflicts with $BESIDE. A run finishes it once that is merged. File its found items now, then daily next"; exit 0
+    fi
+    record approve "$rec" issue --head "$head" --found "$found" --standing || exit 1
+    echo "PUSH #$n: file its found items, git-publisher in this worktree, then campaign set $rec issue published --pr <n>, then daily next" ;;
+
+  park)
+    need_open
+    kind=failed
+    for q in "$common/tdd-team/campaigns/$rec/issue/questions/"q*.json; do [ -f "$q" ] && [ ! -f "${q%/questions/*}/answers/${q##*/}" ] && kind=question; done
+    reason=$(tr '\n' ' ' <<<"$reason"); reason=${reason% }
+    off_branch; record leave "$rec" issue >/dev/null || exit 1
+    record set "$rec" issue failed --note "$reason" >/dev/null || exit 1
+    set_aside "$n" "$kind" "$reason"
+    mark "$n" "$(jq -nc --arg w "$reason" --arg k "$kind" '{result: "parked", kind: $k, why: $w}')"
+    echo "daily: #$n parked, its work is on $branch${stash:+ and in git stash ${stash:0:10}}. Now: daily next" ;;
+
+  open-here) ! mine || { o=$(at_work); echo "${o:+#$o is at work: }the daily run is not done"; } ;;
+  left-here) ! mine || change "$run" '.left = true' ;;
+esac

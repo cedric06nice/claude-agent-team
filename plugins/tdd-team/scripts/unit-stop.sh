@@ -23,7 +23,14 @@ if [ "$(jq -r '.hook_event_name == "Stop" and .stop_hook_active != true' <<<"$in
     exit 0
   fi
 fi
-unit=$("$BASH" "$here/unit" running-here 2>/dev/null); [ -n "$unit" ] || exit 0
+if [ "$(jq -r .hook_event_name <<<"$input")" = SessionEnd ]; then "$BASH" "$here/daily" left-here >/dev/null 2>&1; fi
+unit=$("$BASH" "$here/unit" running-here 2>/dev/null)
+if [ -z "$unit" ]; then   # a daily run ends when daily says DONE, and its session with it
+  [ "$(jq -r '.hook_event_name == "Stop" and .stop_hook_active != true' <<<"$input")" = true ] || exit 0
+  open=$("$BASH" "$here/daily" open-here 2>/dev/null); [ -n "$open" ] || exit 0
+  jq -nc --arg o "$open" --arg s "$here" '{decision: "block", reason: "\($o). Nobody answers in this session. Run \"\($s)/daily\" next and do what it says, until it prints DONE. An issue that needs an answer or cannot go on: \"\($s)/daily\" park <n> --reason …"}'
+  exit 0
+fi
 if [ "$(jq -r '.hook_event_name == "SessionEnd" or .stop_hook_active == true' <<<"$input")" = true ]; then
   "$BASH" "$here/unit" ended-here >/dev/null 2>&1
   exit 0
