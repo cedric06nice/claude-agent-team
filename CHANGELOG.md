@@ -3,6 +3,17 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.21.0] - 2027-01-01
+
+### Added
+
+- **campaign:** Answer questions, check units first
+- **drop-file:** Delete images a failed test left
+
+### Fixed
+
+- **merge-guard:** Solve conflicts while rebasing
+
 ## [3.20.1] - 2026-12-31
 
 ### Fixed
