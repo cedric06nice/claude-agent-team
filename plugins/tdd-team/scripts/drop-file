@@ -4,7 +4,8 @@
 #   drop-file PATH     PATH from the top of the checkout
 #
 # Deletes only a plain file inside this checkout that git can bring back (tracked, no uncommitted change) or that
-# an agent of this checkout created (the guard records those in <git dir>/tdd-team/created). The guard decides
+# an agent of this checkout created (the guard records those in <git dir>/tdd-team/created), or an image that git ignores
+# beside the reference images (__Snapshots__), such as the one a failed comparison leaves. The guard decides
 # which role may delete which kind of file. The deletion is left for committer to stage.
 # Exit 0 deleted, 1 refused, 2 usage. Written for bash 3.2 (macOS /bin/bash).
 set -u
@@ -24,7 +25,8 @@ dir=$(cd "$(dirname "$rel")" && pwd -P)
 if git ls-files --error-unmatch -- ":(literal)$rel" >/dev/null 2>&1; then
   git diff --quiet HEAD -- ":(literal)$rel" 2>/dev/null || die "$rel has uncommitted changes: they would be lost"
 elif ! grep -qxF -- "$rel" "$gitdir/tdd-team/created" 2>/dev/null; then
-  die "$rel is not tracked by git and no agent created it here: the person decides"
+  # an image a test run left beside the reference images, which git ignores: the next run writes it again
+  { [[ $rel == *__Snapshots__/*.png ]] && git check-ignore -q -- "$rel"; } || die "$rel is not tracked by git and no agent created it here: the person decides"
 fi
 rm -- "$rel" || die "cannot delete $rel"
 # a later file of the same name may be the person's: it must not inherit this record

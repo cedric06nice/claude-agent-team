@@ -173,6 +173,9 @@ touch -t 202101010000 "$tdd/test-run"
 png "$wt/$S/recorded.png"
 allow test-writer Bash "\"$T/drop-file\" $S/recorded.png"; out=$(drop "$S/recorded.png"); is 0 $? "an image the run recorded: $out"
 allow test-writer Bash "\"$T/drop-file\" $S/before.png"; out=$(drop "$S/before.png"); is 1 $? "one that was there before: $out"
+printf '*.failed.png\n' >>"$main/.git/info/exclude"; png "$wt/$S/home.failed.png"; png "$wt/test/other.failed.png"
+allow test-writer Bash "\"$T/drop-file\" $S/home.failed.png"; out=$(drop "$S/home.failed.png"); is 0 $? "what a failed comparison left, which git ignores: $out"
+drop test/other.failed.png >/dev/null; is 1 $? 'an ignored file anywhere else stays'
 out=$(take); is 1 $? "no folder named: $out"; has snapshot_output "$out" 'names the setting'
 cp "$wt/.claude/paths.json" "$tmp/paths.kept"
 jq '.snapshot_output = ["~/Library/Containers/com.example.App/Data/tmp/Snap shots"]' "$tmp/paths.kept" >"$wt/.claude/paths.json"
