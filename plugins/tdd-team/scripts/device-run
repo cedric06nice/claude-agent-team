@@ -37,6 +37,7 @@
 # give it a name and entitlements of its own, or it would open the person's data.
 # --changed (muter): only the mutants that touch a line this branch changed, committed or not, are tested. muter makes its
 # plan of these files, the other mutants are taken out of it, and muter runs what is left; with nothing left no test runs.
+# A moved file is not a new one: only the lines that changed on the way count.
 # A muter command or configuration this cannot rewrite is run on the whole files, and says so.
 # An xcodebuild configuration of muter runs the tests that belong to these files first (test-select --files), and all of its
 # tests only for a mutant those let through: mutation-tools/xcodebuild has how.
@@ -130,10 +131,22 @@ fi
 nothing="device-run: no mutants on the changed lines"
 whole() { lines=0; echo "device-run: whole files, not only the changed lines: $1"; }
 # changed_ranges FILE : [[first, last], …] as the file is now; a file git does not know is new from top to end. Lines that
-# are empty, a comment or an import hold no mutant, so an edit of those alone needs no run at all
+# are empty, a comment or an import hold no mutant, so an edit of those alone needs no run at all. A file that was moved
+# is held against itself where it was: only what changed on the way is new, as long as git still knows it by its content
+moves=""
+find_moves() {   # find_moves : old TAB new, of each file moved since $mb, committed or not. Works on a copy of the index
+  local t
+  t=$(mktemp -d "${TMPDIR:-/tmp}/tdd-moves.XXXXXX") || return 0
+  moves=$(cd "$root" && cp "$(git rev-parse --git-path index)" "$t/index" 2>/dev/null && export GIT_INDEX_FILE="$t/index" \
+    && git add -N -- "${files[@]}" 2>/dev/null; git -c core.quotePath=false diff --no-ext-diff -M -l0 --diff-filter=R --name-status "$mb" -- 2>/dev/null | cut -f 2,3)
+  rm -rf -- "${t:?}"
+}
 changed_ranges() {
-  if ! git -C "$root" ls-files --error-unmatch -- "$1" >/dev/null 2>&1; then echo '[[1, 1000000000]]'; return; fi
-  git -C "$root" diff -U0 --no-color --no-ext-diff --no-renames "$mb" -- "$1" | awk '
+  local was
+  was=$(F=$1 awk -F '\t' '$2 == ENVIRON["F"] { print $1; exit }' <<<"$moves")
+  if [ -z "$was" ] && ! git -C "$root" ls-files --error-unmatch -- "$1" >/dev/null 2>&1; then echo '[[1, 1000000000]]'; return; fi
+  if [ -n "$was" ]; then git -C "$root" show "$mb:$was" | git -C "$root" diff -U0 --no-color --no-ext-diff --no-index -- - "$1"
+  else git -C "$root" diff -U0 --no-color --no-ext-diff --no-renames "$mb" -- "$1"; fi | awk '
     /^@@ / { split($3, a, ","); n = substr(a[1], 2) + 0; hunk = 1; next }
     hunk && /^\+/ { if ($0 !~ /^\+[ \t]*(\/\/.*|import[ \t].*)?\r?$/) print "[" n "," n "]"; n++ }' | jq -sc .
 }
@@ -169,7 +182,7 @@ look_for_mutants() {   # look_for_mutants FOLDER : 0 when there is no mutant on 
 if [ $lines = 1 ]; then
   base=$(git -C "$root" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || base=origin/main
   if mb=$(git -C "$root" merge-base "$base" HEAD 2>/dev/null); then
-    ranges='{}'
+    ranges='{}'; find_moves
     for ((i = 0; i < ${#ids[@]}; i++)); do
       case "/${ids[$i]}" in */Package.swift) continue ;; esac   # muter never plans a package's manifest
       ranges=$(jq -c --arg f "${ids[$i]}" --argjson r "$(changed_ranges "${files[$i]}")" '.[$f] = $r' <<<"$ranges") || die "cannot read the changed lines of ${files[$i]}"
