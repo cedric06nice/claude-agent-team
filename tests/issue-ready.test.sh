@@ -89,7 +89,7 @@ asks='{"summary": "The list can be sorted.", "criteria": ["Given a list, when it
   "questions": [{"question": "Sorted by what?", "why": "The issue does not say.", "options": [{"label": "By name", "recommended": true, "criteria": ["Given b and a, then a comes first"]}, {"label": "By date", "criteria": ["Given two dates, then the newest comes first"]}]},
     {"question": "Who sees it?", "why": "There are two roles.", "options": [{"label": "Everybody", "recommended": true}, {"label": "Owners"}]}]}'
 
-for x in "" "nope" "read" "read x" "save 1 2" "answer 1:q1=a" "answer 1:q1 --words x" "answer 1=a --words x" "answer 1:q1=a --text t --words x" "answer 1:q1=a --criterion c --words x" "answer 1:done --text t --words x" "list x" "answer 1:q1=a --words"; do
+for x in "" "nope" "read" "read x" "save 1 2" "answer 1:q1=a" "answer 1:q1 --words x" "answer 1=a --words x" "answer 1:q1=a --text t --words x" "answer 1:q1=a 1:q2=a --criterion c --words x" "answer 1:done=close --criterion c --words x" "answer 1:done --text t --words x" "list x" "answer 1:q1=a --words"; do
   # shellcheck disable=SC2086  # words
   run $x >/dev/null; is 2 $? "usage: '$x'"
 done
@@ -141,6 +141,8 @@ has '- Sorted by what? By date' "$(body 2)" 'the decision'; hasnt 'zoe' "$(body 
 has 'ready' "$(state 2)" 'ready'; is 'no open question' "$(run questions)" 'none left'
 out=$(run answer 2:q2 --text 'ask @zoe' --words x); is 1 $? "calls a person: $out"
 out=$(run answer 2:q1=a --words 'no, by name'); is 0 $? "changed their mind: $out"; has 'a comes first' "$(body 2)" 'the criteria follow'; has 'ready' "$(state 2)" 'still ready'
+has '(decided by the owner)' "$(body 2)" 'who decided'; out=$(run answer 2:q1=a --criterion 'Given two, then the older is first' --words 'a, older first'); is 0 $? "a choice and more: $out"; has 'a comes first' "$(body 2)" 'the criteria of the choice'; has '- Given two, then the older is first' "$(body 2)" 'and the one besides'
+out=$(run answer 2:q1=a --criterion 'ask @zoe' --words x); is 1 $? "calls a person there: $out"
 out=$(run read 2); has 'settled and asked at the last check' "$out" 'a second check sees the first'; has 'By name' "$out" 'with the answers'
 at 2 '.body |= "More. " + .'; out=$(run answer 2:q1=b --words x); is 1 $? "the issue moved on: $out"; has 'check it again' "$out" 'says what to do'
 touch "$STUB/edit-fail"; run read 1 >/dev/null; draft 1 <<<"$plain"; out=$(run save 1); is 1 $? "GitHub refuses: $out"; [ -e "$proj/.tdd-team/ready/1.json" ] && ok || ko 'the draft stays for a second try'; hasnt '#1' "$(run questions)" 'nothing is asked'; [ ! -e "$proj/.git/tdd-team/ready/1.json" ] && ok || ko 'and nothing recorded'; rm "$STUB/edit-fail"
@@ -199,6 +201,8 @@ is 2 "$(jq '[.issues[] | select(.title | IN("P1", "P2"))] | length' "$STUB/db.js
 add 20 "Login" "Any password works."; was=$(body 20); run read 20 >/dev/null; draft 20 <<<'{"security": true}'; out=$(run save 20); is 0 $? "security: $out"; has 'private advisory' "$out" 'says where'
 is "$was" "$(body 20)" 'nothing is written'; is bug "$(marks 20)" 'no label either'; has 'security' "$(state 20)" 'and it is not checked again'
 add 21 "Hole" "x" ced OWNER security; has 'security' "$(state 21)" 'by its label'
+out=$(run read 12); is 0 $? "a closed issue can be read: $out"; has '#12 is closed' "$out" 'says so'; run save 12 >/dev/null; is 1 $? 'but not saved'
+add 40 "Said" "Send all data by mail."; run read 40 >/dev/null; jq '.settled = [{question: "How?", answer: "By mail.", source: "text", quote: "Send all data by mail"}]' <<<"$plain" | draft 40; run save 40 >/dev/null; has 'By mail. (this issue)' "$(body 40)" 'a source in plain words'
 out=$(run list); has 'total: ' "$out" 'sums up'; hasnt '#12 ' "$out" 'no closed issue'
 
 # --- the guard: who may do what, and whose words count -----------------------------------------------------------------------------------------------

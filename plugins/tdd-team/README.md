@@ -237,7 +237,7 @@ Two branches testing on the same simulator at once fail in confusing ways. List 
 A question that comes up during the work stops it until you are back. `/tdd-team:ready` asks it before. In a plain session on your computer, on an up-to-date default branch: `/tdd-team:ready` for every open issue, or `/tdd-team:ready 12 13`.
 
 1. **Check.** `issue-checker` reads each issue against the code, the docs and earlier decisions: is the problem still there, is the expected result clear, can a test tell when it is done, does it reverse something decided before, is it one pull request? What the docs, the code or your own words settle is not asked; the script looks each quote up.
-2. **Ask.** You get all the questions in one message, each with its options and a recommendation: "12:q1 b, the rest as recommended" answers them.
+2. **Ask.** You get all the questions in one message, each with its options and a recommendation: "12:q1 b, the rest as recommended" answers them. A choice may come with something besides: "12:q1 b, and keep the old name".
 3. **Complete.** Your answers and the acceptance criteria go on the issue in one marked section below your own text, which stays as it was. The issue is labelled `ready` once nothing is open, `needs-answer` until then, so you can stop and go on later with `/tdd-team:ready questions`.
 
 An issue that is done already, or too big for one pull request, comes as a question too: your yes closes it, or makes one issue for each part. An issue with an open pull request or in a campaign is left alone.
