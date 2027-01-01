@@ -3,6 +3,12 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.22.0] - 2027-01-01
+
+### Added
+
+- **ready:** Get issues ready before a campaign
+
 ## [3.21.0] - 2027-01-01
 
 ### Added
