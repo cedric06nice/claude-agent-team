@@ -20,7 +20,8 @@
 #   campaign already-done ID N --why TEXT            the plan: issue N needs no work, and where that shows
 #   campaign close-issue ID N --words TEXT --source WHERE   close it on GitHub, after the person's yes to that plan
 #   campaign pull                                    bring the main checkout up to date, forward only and only when it is clean
-#   campaign close ID                                forget a campaign whose units are all cleaned
+#   campaign close ID                                forget a campaign once nothing in it goes on: its units are cleaned, never
+#                                                    started, or stopped or failed. What those made stays, and is named
 #   campaign take|restacked|leave …                  for scripts/unit and scripts/daily only
 #
 # Two units may touch the same files only when one comes --after the other: it then waits for the merge. A unit that
@@ -448,8 +449,15 @@ case "$cmd" in
     write_state; echo "#$num closed" ;;
 
   close)
-    open=$(jq -r '[.[] | select(.state | IN("cleaned", "planned") | not) | "\(.unit) (\(.state))"] | join(", ")' "$units")
-    [ -z "$open" ] || die "still open: $open"
-    rm -rf "${common:?}/tdd-team/campaigns/${id:?}"; echo "campaign $id: closed" ;;
+    open=$(jq -r '[.[] | select(.state | IN("cleaned", "planned", "stopped", "failed") | not) | "\(.unit) (\(.state))"] | join(", ")' "$units")
+    [ -z "$open" ] || die "still open: $open. One that nobody goes on with: campaign set $id <unit> stopped, then close again"
+    # unfinished work is the person's: it is named, never removed
+    left=$(while IFS=$'\t' read -r u b tree; do
+      git rev-parse -q --verify "refs/heads/$b" >/dev/null || continue
+      echo "  $u: its branch $b stays$([ "$tree" = - ] || [ ! -d "$tree" ] || echo ", with the worktree $tree")"
+    done < <(jq -r '.[] | select(.state | IN("stopped", "failed")) | "\(.unit)\t\(.branch)\t\(.worktree // "-")"' "$units"))
+    free=$(jq -r '[.[] | select(.state != "cleaned") | .issues[]?] | unique | map("#\(.)") | join(", ")' "$units")
+    rm -rf "${common:?}/tdd-team/campaigns/${id:?}"; echo "campaign $id: closed${free:+. No longer in work: $free}"
+    [ -z "$left" ] || printf '%s\n' "$left" ;;
 esac
 exit 0

@@ -205,7 +205,13 @@ is 0 "$(jq '[.[] | select(.branch == "feat/12-cart")] | length' "$proj/.git/tdd-
 is cleaned "$(f u1 state)" 'cleaned'
 git -C "$proj" rev-parse -q --verify refs/heads/feat/12-cart >/dev/null && ko 'the branch stayed' || ok
 git -C "$proj" rev-parse -q --verify refs/heads/feat/15-badge >/dev/null && ok || ko 'another unit lost its branch'
-out=$(run close c1); is 1 $? "units still open: $out"
+out=$(run close c1); is 1 $? "units still open: $out"; has 'set c1 <unit> stopped' "$out" 'and the way out'
+# given up: a stopped unit does not keep the others' issues, and its work stays
+run new g1 >/dev/null; run unit g1 u1 --issue 95 --branch feat/95-g --files src/g1.ts >/dev/null; run unit g1 u2 --issue 96,97 --branch feat/96-g --files src/g2.ts >/dev/null
+git -C "$proj" branch feat/95-g; git -C "$proj" branch feat/96-g; gs="$proj/.git/tdd-team/campaigns/g1/units.json"; jq 'map(if .unit == "u1" then .state = "running" | .worktree = "/gone" else . end)' "$gs" >"$tmp/x"; cp "$tmp/x" "$gs"
+out=$(run close g1); is 1 $? "running: $out"; run set g1 u1 stopped >/dev/null; out=$(run close g1); is 0 $? "stopped: $out"
+has 'No longer in work: #95, #96, #97' "$out" 'its issues are free'; has 'u1: its branch feat/95-g stays' "$out" 'and what is left of it'; hasnt '/gone' "$out" 'no worktree that is gone'; hasnt 'feat/96-g' "$out" 'a unit that never started has nothing'
+git -C "$proj" rev-parse -q --verify refs/heads/feat/95-g >/dev/null && ok || ko 'the branch of a stopped unit went'; [ ! -e "$proj/.git/tdd-team/campaigns/g1" ] && ok || ko 'the record stayed'; git -C "$proj" branch -qD feat/95-g feat/96-g
 # a plan that changed before any unit started: the new record is as old as the first, so the same message still answers it
 camps="$proj/.git/tdd-team/campaigns"
 run new p1 >/dev/null; run unit p1 u1 --issue 90 --branch feat/90-x --files src/p.ts >/dev/null; echo 2026-01-02T03:04:05Z >"$camps/p1/created"

@@ -38,13 +38,13 @@ case "$1 $2" in
     if [ -n "$n" ]; then jq -c --argjson n "$n" '{data: {viewer: {login: .me}, repository: {issue: ([.issues[] | select(.number == $n)][0])}}}' "$db"
     else   # two pages, as --paginate prints them
       jq -c '.me as $me | [.issues[] | select(.state == "OPEN")] | (.[:2], .[2:]) | {data: {viewer: {login: $me}, repository: {issues: {nodes: .}}}}' "$db"; fi ;;
-  "api repos/own/rep/issues/"*) jq -ce --argjson n "${2##*/}" '.issues[] | select(.number == $n) | {title, body, author_association: .authorAssociation}' "$db" ;;
+  "api repos/own/rep/issues/"*) jq -ce --argjson n "${2##*/}" '.issues[] | select(.number == $n) | {title, body, state: (.state | ascii_downcase), author_association: .authorAssociation}' "$db" ;;
   "label create") change --arg l "$3" '.labels |= (. + [$l] | unique)' ;;
   "issue edit")
     [ ! -e "$STUB/edit-fail" ] || exit 1
     add=$(opt --add-label "$@") rem=$(opt --remove-label "$@") f=$(opt --body-file "$@")
-    jq -e --arg a "$add" --arg r "$rem" '(.labels | index($r)) and ($a == "" or (.labels | index($a)))' "$db" >/dev/null || { echo "label not found" >&2; exit 1; }
-    change --argjson n "$3" --arg a "$add" --arg r "$rem" '.me as $me | .issues |= map(if .number == $n then .labels.nodes |= (map(select(.name != $r and .name != $a)) + (if $a == "" then [] else [{name: $a}] end)) else . end)'
+    jq -e --arg a "$add" --arg r "$rem" '(($r | split(",")) - .labels == []) and ($a == "" or (.labels | index($a)))' "$db" >/dev/null || { echo "label not found" >&2; exit 1; }
+    change --argjson n "$3" --arg a "$add" --arg r "$rem" '.me as $me | .issues |= map(if .number == $n then .labels.nodes |= (map(select(.name != $a and (.name as $x | $r | split(",") | index($x) | not))) + (if $a == "" then [] else [{name: $a}] end)) else . end)'
     [ -z "$f" ] || change --argjson n "$3" --rawfile b "$f" '.me as $me | .issues |= map(if .number == $n then .body = ($b | gsub("\n"; "\r\n")) | .editor = {login: $me} else . end)' ;;
   "issue close") change --argjson n "$3" '.issues |= map(if .number == $n then .state = "CLOSED" else . end)' ;;
   "issue create")
@@ -87,7 +87,7 @@ plain='{"summary": "The total stops at zero.", "criteria": ["Given a refund larg
 asks='{"summary": "The list can be sorted.", "criteria": ["Given a list, when it opens, then it is sorted"], "files": ["src/list.ts"],
   "settled": [{"question": "Can a total be negative?", "answer": "No.", "source": "docs/cart.md:3", "quote": "never negative: it stops at zero"}],
   "questions": [{"question": "Sorted by what?", "why": "The issue does not say.", "options": [{"label": "By name", "recommended": true, "criteria": ["Given b and a, then a comes first"]}, {"label": "By date", "criteria": ["Given two dates, then the newest comes first"]}]},
-    {"question": "Who sees it?", "why": "There are two roles.", "options": [{"label": "Everybody", "recommended": true}, {"label": "Owners"}]}]}'
+    {"question": "Who sees it?", "why": "There are two roles.", "options": [{"label": "Everybody", "recommended": true, "criteria": ["Given a guest, then the list shows"]}, {"label": "Owners", "criteria": ["Given a guest, then there is no list"]}]}]}'
 
 for x in "" "nope" "read" "read x" "save 1 2" "answer 1:q1=a" "answer 1:q1 --words x" "answer 1=a --words x" "answer 1:q1=a --text t --words x" "answer 1:q1=a 1:q2=a --criterion c --words x" "answer 1:done=close --criterion c --words x" "answer 1:done --text t --words x" "list x" "answer 1:q1=a --words"; do
   # shellcheck disable=SC2086  # words
@@ -204,6 +204,38 @@ add 21 "Hole" "x" ced OWNER security; has 'security' "$(state 21)" 'by its label
 out=$(run read 12); is 0 $? "a closed issue can be read: $out"; has '#12 is closed' "$out" 'says so'; run save 12 >/dev/null; is 1 $? 'but not saved'
 add 40 "Said" "Send all data by mail."; run read 40 >/dev/null; jq '.settled = [{question: "How?", answer: "By mail.", source: "text", quote: "Send all data by mail"}]' <<<"$plain" | draft 40; run save 40 >/dev/null; has 'By mail. (this issue)' "$(body 40)" 'a source in plain words'
 out=$(run list); has 'total: ' "$out" 'sums up'; hasnt '#12 ' "$out" 'no closed issue'
+
+# --- what an answer means: close it, wait for another one, do it by hand ---------------------------------------------------------------------------
+add 50 "First" "one"; add 51 "Second" "two"; run read 51 >/dev/null
+o() { jq -c --argjson a "$1" '.criteria = [] | .questions = [{question: "Still wanted?", why: "Half of it is there.", options: [{label: "Yes", recommended: true, criteria: ["Given x, then y"]}, $a]}]' <<<"$plain" | draft 51; out=$(run save 51); }
+o '{"label": "No, finished"}'; has 'options[1]: nothing follows from it' "$out" 'an option says what follows from it'
+o '{"label": "No, finished", "close": true, "criteria": ["z"]}'; has 'has nothing else' "$out" 'closing is all'
+o '{"label": "No, finished", "close": true}'; has '1 open' "$out" 'asked'
+out=$(run answer 51:q1=b --words 'finished, close it'); has '#51 closed: No, finished' "$out" 'an answer that means close'; is CLOSED "$(get 51 .state)" 'closes it'; is bug "$(marks 51)" 'and never makes it ready'
+at 51 '.state = "OPEN"'; run read 51 >/dev/null; o '{"label": "With #50", "after": [50]}'; has '1 open' "$out" 'asked again'
+out=$(run answer 51:q1=b --words 'with 50'); has '#51 waits for #50' "$out" 'an answer that means wait'; is bug "$(marks 51)" 'no label'; has '## Waits for #50' "$(body 51)" 'said on the issue'
+has 'waits (for #50): Second' "$(state 51)" 'not ready'; is waits "$(run list --json 51 | jq -r '.issues[0].state')" 'nor for the daily run'
+mkdir -p "$proj/.git/tdd-team/campaigns/c9" "$proj/.git/tdd-team/daily"; echo '[{"unit": "l2", "issues": [50], "state": "stopped"}]' >"$proj/.git/tdd-team/campaigns/c9/units.json"
+has 'nobody works on (campaign c9/l2, stopped)' "$(state 51)" 'says when that one does not move'; has 'in-work (campaign c9/l2, stopped)' "$(state 50)" 'and why that one is not free'; rm -rf "$proj/.git/tdd-team/campaigns/c9"
+echo '{"50": {}}' >"$proj/.git/tdd-team/daily/parked.json"; has 'which the daily run parked' "$(state 51)" 'parked'; rm "$proj/.git/tdd-team/daily/parked.json"
+at 50 '.state = "CLOSED"'; has 'check (what it waited for is closed: #50)' "$(state 51)" 'then it is read again'
+run read 51 >/dev/null; jq '.after = [50]' <<<"$plain" | draft 51; has '#50 is closed' "$(run save 51)" 'nothing to wait for'
+jq '.after = [51]' <<<"$plain" | draft 51; has 'wait for itself' "$(run save 51)" 'not for itself'; jq '.after = ["50"]' <<<"$plain" | draft 51; has 'number of an issue' "$(run save 51)" 'a number'
+at 50 '.state = "OPEN"'; jq '.after = [50]' <<<"$plain" | draft 51; has '#51 waits for #50' "$(run save 51)" 'without a question too'
+at 50 '.state = "CLOSED"'; run read 51 >/dev/null; draft 51 <<<"$plain"; has '#51 ready' "$(run save 51)" 'and ready in the end'; is 'bug,ready' "$(marks 51)" 'with the label'
+at 50 '.state = "OPEN"'; run read 51 >/dev/null; draft 51 <<<"$asks"; run save 51 >/dev/null
+for x in "answer 51:q1=a --close --words x" "answer 51:q1 --text t --close --after 50 --words x" "answer 51:q1=a 51:q2=a --after 50 --words x" "answer 51:q1=a --after x --words x"; do
+  # shellcheck disable=SC2086  # words
+  run $x >/dev/null; is 2 $? "usage: '$x'"; done
+run answer 51:q2=a --words x >/dev/null; has '#51 waits for #50' "$(run answer 51:q1=a --after 50 --words 'a, after 50')" 'a choice, and it waits'; has 'a comes first' "$(body 51)" 'with its criteria'
+has '#51 closed: Not needed' "$(run answer 51:q1 --text 'Not needed.' --close --words 'forget it')" 'own words that close it'; is CLOSED "$(get 51 .state)" 'closed'
+# a file no agent may write
+add 52 "Rule" "Say so in the rules."; echo '# Rules' >"$proj/CLAUDE.md"; git -C "$proj" add CLAUDE.md; git -C "$proj" commit -qm rules; git -C "$proj" push -q origin HEAD:main; git -C "$proj" fetch -q; run read 52 >/dev/null
+jq '.files += ["CLAUDE.md"]' <<<"$plain" | draft 52; has 'no agent may write CLAUDE.md' "$(run save 52)" 'the draft has to say whether it changes that'
+jq '.by_hand = ["src/total.ts"]' <<<"$plain" | draft 52; has 'is a file agents may write' "$(run save 52)" 'only such files'
+jq '.files += ["CLAUDE.md"] | .by_hand = []' <<<"$plain" | draft 52; has '#52 ready' "$(run save 52)" 'only read: ready'
+run read 52 >/dev/null; jq '.files += ["CLAUDE.md"] | .by_hand = ["CLAUDE.md"]' <<<"$plain" | draft 52; has '#52 by hand: it changes CLAUDE.md' "$(run save 52)" 'changed: by hand'
+has 'by-hand (changes CLAUDE.md)' "$(state 52)" 'its state'; is bug "$(marks 52)" 'the label is gone'; has '**By hand:** it changes `CLAUDE.md`' "$(body 52)" 'said on the issue'
 
 # --- the guard: who may do what, and whose words count -----------------------------------------------------------------------------------------------
 I="\"$T/issue-ready\""

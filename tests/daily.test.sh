@@ -149,10 +149,13 @@ wt="$tmp/wt2"; has 'WORK #22' "$(d next)" 'once more'; d take 22 >/dev/null; is 
 work2() { T=2 work 22 src/c.ts C2; T=2 checked 22 >/dev/null; }; work2; d approve 22 --head "$H" --found 1 >/dev/null; pr 72 "$(git -C "$wt" branch --show-current)"; c set daily-22-2 issue published --pr 72 >/dev/null; gone 22
 jq '.terms.prs = 2' "$tmp/yes" >"$store/yes.json"; has 'DONE: 2 of its pull requests wait' "$(d next)" 'the most pull requests at once'
 jq '.terms.issues = 1' "$tmp/yes" >"$store/yes.json"; issue 30 'One' '["src/d.ts"]'; issue 31 'Two' '["src/e.ts"]'
-d begin >/dev/null; d next >/dev/null; d take 30 >/dev/null; d park 30 --reason x >/dev/null; has 'DONE: 1 issues taken' "$(d next)" 'the most issues in a run'; cp "$tmp/yes" "$store/yes.json"
+d begin >/dev/null; d next >/dev/null; d take 30 >/dev/null; d park 30 --reason x >/dev/null; out=$(d next); has 'DONE: 1 issue taken, the most for one run' "$out" 'the most issues in a run'; has 'not a failure. 1 more issue is ready and free. The next run goes on' "$out" 'what is left'; has 'type the sentence' "$out" 'and how to raise it'; has 'the most for one run' "$(d status)" 'the status too'; cp "$tmp/yes" "$store/yes.json"
 state 72 CLOSED; d begin >/dev/null; d next >/dev/null; has 'closed pull request #72 without a merge' "$(d status)" 'closed by the person: not tried again'
 gone 31; issue 40 'Moved' '["src/a.ts"]' check 'the code changed since: src/a.ts'; d begin >/dev/null
 has 'CHECK 40' "$(d next)" 'ready before: read it again'; has 'no ready issue is left' "$(d next)" 'once in a run'
+gone 40; issue 41 'After' '["src/a.ts"]' check 'what it waited for is closed: #7'; issue 42 'Waits' '[]' waits 'for #203'; issue 43 'Rules' '[]' by-hand 'changes CLAUDE.md'
+jq '(.issues[] | select(.number == 41)).was = "waits"' "$GH/issues.json" >"$GH/x"; mv "$GH/x" "$GH/issues.json"; d begin >/dev/null; has 'CHECK 41' "$(d next)" 'its turn came: read it again'
+out=$(d next); has 'no ready issue is left' "$out" 'the others are not taken'; has '#42 Waits: waits for #203' "$out" 'but named'; has '#43 Rules: by hand, changes CLAUDE.md' "$out" 'with the reason'
 jq '.issues = [] | .note = "the code here is not origin/main"' "$GH/issues.json" >"$GH/x"; mv "$GH/x" "$GH/issues.json"; d begin >/dev/null; has 'not origin/main' "$(d next)" 'a note stops it'
 
 # --- the guard: whose yes, and what the run may do ------------------------------------------------------------------------------------------
