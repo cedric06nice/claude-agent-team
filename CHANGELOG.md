@@ -3,6 +3,15 @@
 All notable changes to this project. Generated from commit history at each release commit: do not edit by hand.
 Format: Keep a Changelog 1.1.0. Versions follow Semantic Versioning.
 
+## [3.23.1] - 2027-01-02
+
+### Fixed
+
+- **daily:** Ask the limits first, explain a full run
+- **ready:** Closing, waiting or by hand is not ready
+- **campaign:** Close one with stopped units, free issues
+- **publish:** Accept a branch without a release commit
+
 ## [3.23.0] - 2027-01-01
 
 ### Added
