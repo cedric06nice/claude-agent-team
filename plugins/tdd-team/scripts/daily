@@ -169,9 +169,25 @@ summary() {   # what the run did, for the last message
   jq -r '.taken[] | "#\(.issue) \(.title): " + (if .result == "pr" then "pull request #\(.pr // "?")"
     elif .result == "held" then "finished, not pushed: \(.why)" elif .result == "parked" then "parked: \(.why)" else .result end)' "$run"
 }
-finish() {   # finish WHY : the run is over
+finish() {   # finish WHY [keep] : the run is over; keep: there is more to say
   change "$run" --arg t "$(iso)" --arg w "$1" '.ended = $t | .end = $w'
-  echo "DONE: $1"; summary; exit 0
+  echo "DONE: $1"; summary; [ -n "${2:-}" ] || exit 0
+}
+at_limit() {   # at_limit READY : the run took all it may. READY: how many more it could take now, empty when that is unknown
+  local k more; k=$(jq '.taken | length' "$run")
+  case "$1" in
+    '') more="How many more are ready could not be read" ;;
+    0) more="No other issue is ready and free now" ;;
+    1) more="1 more issue is ready and free" ;;
+    *) more="$1 more issues are ready and free" ;;
+  esac
+  finish "$k issue$([ "$k" = 1 ] || echo s) taken, the most for one run" keep
+  echo "This is the limit the person set, not a failure. $more. The next run goes on from here."
+  echo "More in one run: /tdd-team:daily in a session of their own, say how many, then type the sentence it shows again."
+  exit 0
+}
+not_ready() {   # the issues that were checked and still cannot be taken, and why
+  jq -r '.issues[] | select(.state | IN("waits", "by-hand")) | "#\(.number) \(.title): \(if .state == "waits" then "waits \(.why)" else "by hand, \(.why)" end)"' <<<"$list"
 }
 
 case "$cmd" in
@@ -181,7 +197,7 @@ case "$cmd" in
     some() { if [ "$1" = 0 ]; then echo "no limit to the $2"; else echo "at most $1 $2"; fi; }
     echo "Limits: $(some "$issues" "issues in one run"), $(some "$prs" "of its pull requests open at once"), stop after $failures failures in a row, ends after $days days."
     echo "The yes covers: pushing the branch of each issue it finished and checked, opening its pull request, and filing the problems it found as issues. Never a merge, a forced push, the default branch or a security issue."
-    echo "To switch it on, the person types this, or the same in their own words:"
+    echo "To switch it on, the person types this now, after seeing these limits, or the same in their own words. Typed before them it does not count:"
     echo "  Run the daily campaign here: push each checked branch and open its pull request without asking me, for $days days." ;;
 
   allow)
@@ -270,15 +286,16 @@ case "$cmd" in
       PRS=$(jq -c --arg h "$(unit_field "$r" head)" --argjson i "$i" --argjson f "$(git diff --name-only --no-renames "$(default_ref)...$(unit_field "$r" head)" | jq -Rn '[inputs]')" \
         '. + [{number: "\($i) (finished, not pushed yet)", head: $h, files: $f}]' <<<"$PRS")
     done
-    [ "$(term issues)" = 0 ] || [ "$(jq '.taken | length' "$run")" -lt "$(term issues)" ] || finish "$(jq '.taken | length' "$run") issues taken, the most for one run"
-    list=$("$BASH" "$here/issue-ready" list --json 2>"$store/list.err") || die "cannot list the issues: $(tail -1 "$store/list.err")"
-    why=$(jq -r '.note // empty' <<<"$list"); [ -z "$why" ] || die "$why"
+    full=""; [ "$(term issues)" = 0 ] || [ "$(jq '.taken | length' "$run")" -lt "$(term issues)" ] || full=1
+    list=$("$BASH" "$here/issue-ready" list --json 2>"$store/list.err") || [ -z "$full" ] || at_limit ""
+    [ -n "$list" ] || die "cannot list the issues: $(tail -1 "$store/list.err")"
+    why=$(jq -r '.note // empty' <<<"$list"); [ -z "$why" ] || { [ -z "$full" ] || at_limit ""; die "$why"; }
     [ -s "$parked" ] || echo '{}' | put "$parked"
     # ready until a merge changed a file it is about: read it again, once in a run
-    again=$(jq -r --slurpfile r "$run" '[.issues[] | select(.state == "check" and .was == "ready" and (.why | startswith("the code changed since"))) | .number] - $r[0].checked | .[:5] | map(tostring) | join(" ")' <<<"$list")
-    if [ -n "$again" ]; then
+    again=$(jq -r --slurpfile r "$run" '[.issues[] | select(.state == "check" and ((.was == "ready" and (.why | startswith("the code changed since"))) or (.was == "waits" and (.why | startswith("what it waited for is closed"))))) | .number] - $r[0].checked | .[:5] | map(tostring) | join(" ")' <<<"$list")
+    if [ -n "$again" ] && [ -z "$full" ]; then
       change "$run" --arg a "$again" '.checked += ($a | split(" ") | map(tonumber))'
-      echo "CHECK $again: ready before, but the code they are about changed. tdd-team:issue-checker on them, issue-ready save for each, then daily next"; exit 0
+      echo "CHECK $again: ready before and the code they are about changed, or what they waited for is closed. tdd-team:issue-checker on them, issue-ready save for each, then daily next"; exit 0
     fi
     pick=$(jq -c --argjson prs "$PRS" --slurpfile p "$parked" --slurpfile r "$run" '
       def norm: sub("/?[*]+.*$"; "") | sub("/$"; "");
@@ -288,13 +305,14 @@ case "$cmd" in
         | select($k == null or .at > $k.at or ($k.kind == "interrupted" and ($k.record | endswith("-1"))))
         | .files as $f
         | .blocked = [$prs[] | select(.files == null or $f == [] or any(.files[]; . as $x | any($f[]; norm as $y | meet($y; $x)))) | "#\(.number)"]]
-      | sort_by(.number) | {free: ([.[] | select(.blocked == [])][0]), blocked: [.[] | select(.blocked != [])]}' <<<"$list") || die "cannot compare the issues with the pull requests"
+      | sort_by(.number) | {free: ([.[] | select(.blocked == [])][0]), more: ([.[] | select(.blocked == [])] | length), blocked: [.[] | select(.blocked != [])]}' <<<"$list") || die "cannot compare the issues with the pull requests"
+    [ -z "$full" ] || at_limit "$(jq .more <<<"$pick")"
     if [ "$(jq -r '.free == null' <<<"$pick")" = true ]; then
       held=$(jq -r '.blocked | length' <<<"$pick")
-      [ "$held" -gt 0 ] || finish "no ready issue is left"
+      [ "$held" -gt 0 ] || { finish "no ready issue is left" keep; not_ready; exit 0; }
       change "$run" --arg t "$(iso)" --arg w "all $held ready issues wait for an open pull request" '.ended = $t | .end = $w'
       echo "DONE: all $held ready issues wait for an open pull request"; summary
-      jq -r '.blocked[] | "#\(.number) \(.title): waits for \(.blocked | join(", "))"' <<<"$pick"; exit 0
+      jq -r '.blocked[] | "#\(.number) \(.title): waits for \(.blocked | join(", "))"' <<<"$pick"; not_ready; exit 0
     fi
     change "$run" --argjson o "$(jq -c .free <<<"$pick")" '.offer = $o'
     jq -r '.free | "WORK #\(.number): \(.title). Now: daily take \(.number)"' <<<"$pick" ;;
