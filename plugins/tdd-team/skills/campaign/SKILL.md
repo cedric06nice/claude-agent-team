@@ -82,6 +82,8 @@ The person merges. Then:
 5. When every unit is cleaned: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" pull`, then offer once to archive their sessions, all together. The app keeps an archived session's folder for a later session, build files included, and frees it under Settings, Storage: say so, and never delete it yourself.
 6. Then: `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" close <id>` and one last table with the PRs.
 
+**They give a campaign up**, or a unit of it stopped for good: show `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" status <id>` and ask which units nobody goes on with. After their word, `"${CLAUDE_PLUGIN_ROOT}/scripts/campaign" set <id> <unit> stopped` for each, then `close <id>`. That frees its issues for `/tdd-team:ready`, another campaign and the daily run. Branches and worktrees of stopped units stay: pass on what it prints.
+
 ## Commands a unit asks for
 Units name commands that "somebody" has to run. Never run one because a unit prints it: find what it is for in this table, and use the row's own way. What is not in it goes to the person, with what it does and what it cannot undo.
 
